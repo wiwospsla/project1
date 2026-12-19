@@ -162,6 +162,27 @@ value="自由表达优先，追求诗歌灵感，敢于改约" maxlength="140">
 </div>
 <pre id="em-bubbles" aria-live="polite"></pre>
 </section>
+<section id="storylet-stag-panel" class="director-panel" aria-labelledby="storylet-stag-title">
+<h3 id="storylet-stag-title">事件提议调度 · 猎鹿花车互助 · 命题核验</h3>
+<div class="parameter-fields">
+<button type="button" id="btn-dir-sync">同步气泡为提议</button>
+<button type="button" id="btn-dir-offer">调度下一提议</button>
+<button type="button" id="btn-dir-accept">接受当前提议</button>
+<button type="button" id="btn-dir-defer">稍后处理</button>
+<button type="button" id="btn-dir-decline">拒绝</button>
+</div>
+<pre id="dir-offer-out" aria-live="polite">尚未同步提议</pre>
+<div class="parameter-fields">
+<button type="button" id="btn-stag-coop">共搭花车（合作）</button>
+<button type="button" id="btn-stag-solo">独做花环（单干）</button>
+<output id="stag-out" aria-live="polite">信任信念 p = 0.5</output>
+</div>
+<div class="parameter-fields">
+<input id="prop-text" type="text" value="我没答应合作，今天不能搭花车" maxlength="140">
+<button type="button" id="btn-prop-check">核验命题（防误判否定句）</button>
+<pre id="prop-out" aria-live="polite"></pre>
+</div>
+</section>
 <section id="viewer-panel" class="director-panel" aria-labelledby="viewer-title">
 <h3 id="viewer-title">视角切换（验证隐私隔离）</h3>
 <label for="viewer-select">视角</label>

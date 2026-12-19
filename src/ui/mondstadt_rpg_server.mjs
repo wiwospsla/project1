@@ -30,6 +30,16 @@ import {
   computeEmergenceHash,
   projectBubbleLanes
 } from '../core/emergence_engine.mjs';
+import {
+  createDirectorState,
+  collectSignalFromBubble,
+  offerNextStorylet,
+  resolveOffer,
+  evaluateStagHuntRound,
+  updateTrustBelief,
+  extractCandidateProposition,
+  evaluatePropositionChain
+} from '../core/event_director.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -215,6 +225,22 @@ export function createMondstadtRpgServer({
       emergenceHash: computeEmergenceHash(emergenceState),
       lanes: projectBubbleLanes(emergenceState, { focusId: String(focusId || '') }),
     };
+  }
+  let directorState = getKv('director_state', createDirectorState());
+  let trustBelief = getKv('director_trust', 0.5);
+  function saveDirector(state, belief = trustBelief) {
+    transaction(() => {
+      setKv('director_state', state);
+      setKv('director_trust', belief);
+    });
+    directorState = state;
+    trustBelief = belief;
+  }
+  function directorSnapshot() {
+    return { ok: true, director: directorState, trustBelief };
+  }
+  function festivalQualities() {
+    return { duskCommitted: Boolean(festivalState.commitments?.dusk), act: festivalState.act };
   }
   let textMapping = getKv('text_mapping', { ...DEFAULT_TEXT_MAPPING });
   let assetSlots = getKv('asset_slots', {});
@@ -448,8 +474,7 @@ export function createMondstadtRpgServer({
       if (method === 'POST' && pathname === '/api/duel/rules') {
         const body = await readBody(request);
         const state = applyDuelOptions(duelState, body);
-        setKv('duel_state', state);
-        duelState = state;
+        saveDuel(state, null);
         return sendJson(response, 200, { ok: true, duel: duelSnapshot() });
       }
 
@@ -538,6 +563,79 @@ export function createMondstadtRpgServer({
       if (method === 'POST' && pathname === '/api/emergence/reset') {
         saveEmergence(createDefaultWindblumeEmergence());
         return sendJson(response, 200, emergenceSnapshot(''));
+      }
+
+      if (method === 'GET' && pathname === '/api/director/state') {
+        return sendJson(response, 200, directorSnapshot());
+      }
+
+      if (method === 'POST' && pathname === '/api/director/sync') {
+        let state = directorState;
+        for (const b of emergenceState.bubbles) {
+          state = collectSignalFromBubble(state, {
+            eventId: b.id,
+            stream: b.stream,
+            tick: b.tick,
+            priority: b.scale === 'macro' ? 5 : 2,
+            deadlineTick: b.tick + 20,
+            label: b.sourceId + ' → ' + (b.targetId || '风花回响'),
+            requires: {},
+            effects: { sourceId: b.sourceId, targetId: b.targetId }
+          });
+        }
+        saveDirector(state);
+        return sendJson(response, 200, directorSnapshot());
+      }
+
+      if (method === 'POST' && pathname === '/api/director/offer') {
+        const res = offerNextStorylet(directorState, {
+          tick: emergenceState.tick,
+          qualities: festivalQualities(),
+          stateVersion: festivalState.eventLog.length
+        });
+        if (!res.ok) {
+          return sendJson(response, 200, { ok: false, code: res.code, ...directorSnapshot() });
+        }
+        saveDirector(res.state);
+        return sendJson(response, 200, { ok: true, offer: res.offer, ...directorSnapshot() });
+      }
+
+      if (method === 'POST' && pathname === '/api/director/resolve') {
+        const { eventId, choice = 'accept' } = await readBody(request);
+        const res = resolveOffer(directorState, {
+          eventId,
+          choice,
+          qualities: festivalQualities(),
+          stateVersion: festivalState.eventLog.length
+        });
+        if (!res.ok) {
+          return sendJson(response, 400, { ok: false, code: res.code, ...directorSnapshot() });
+        }
+        saveDirector(res.state);
+        return sendJson(response, 200, { ok: true, choice: res.choice, effects: res.effects ?? null, ...directorSnapshot() });
+      }
+
+      if (method === 'POST' && pathname === '/api/director/stag-hunt') {
+        const { playerAction, partnerAction = 'cooperate', outcome = null } = await readBody(request);
+        let round;
+        try {
+          round = evaluateStagHuntRound(playerAction, partnerAction);
+        } catch {
+          return sendJson(response, 400, { ok: false, code: 'INVALID_STAG_HUNT_ACTION' });
+        }
+        const derivedOutcome = outcome ?? (partnerAction === 'cooperate' ? 'promise_kept' : 'promise_broken');
+        const nextBelief = updateTrustBelief(trustBelief, derivedOutcome);
+        saveDirector(directorState, nextBelief);
+        return sendJson(response, 200, { ok: true, round, trustBelief: nextBelief, derivedOutcome });
+      }
+
+      if (method === 'POST' && pathname === '/api/director/proposition') {
+        const { rawText = '', facts = {} } = await readBody(request);
+        return sendJson(response, 200, {
+          ok: true,
+          candidate: extractCandidateProposition(rawText),
+          evaluation: evaluatePropositionChain({ facts })
+        });
       }
 
       if (method === 'POST' && pathname === '/api/text-mapping') {

@@ -1,4 +1,7 @@
-const state = { viewerId: 'player', opSeq: 1, fest: null, assets: null, textMapping: null, em: null, emFocusId: '' };
+const state = {
+  viewerId: 'player', opSeq: 1, fest: null, assets: null, textMapping: null, em: null, emFocusId: '',
+  dir: null, activeOffer: null, trustBelief: 0.5
+};
 function nextOp(prefix) { return `${prefix}_${Date.now()}_${state.opSeq++}`; }
 function el(tag, text, attrs = {}) {
   const node = document.createElement(tag);
@@ -90,6 +93,68 @@ async function updateEmergence(path, body) {
   renderEmergence();
   return '自然涌现状态已更新。';
 }
+function renderDirectorPanel() {
+  $('stag-out').textContent = '信任信念 p = ' + Number(state.trustBelief ?? 0.5).toFixed(2);
+  const o = state.activeOffer;
+  $('dir-offer-out').textContent = o
+    ? `当前提议：${o.label} (${o.eventId}) | 截止 Tick ${o.deadlineTick}`
+    : `待处理提议数：${Object.keys(state.dir?.pendingOffers ?? {}).length}`;
+}
+function updateDirectorState(data) {
+  state.dir = data.director ?? data.dir ?? data.state ?? data;
+  state.trustBelief = data.trustBelief ?? state.dir.trustBelief ?? state.trustBelief ?? 0.5;
+  const activeOfferId = state.dir.activeOfferId;
+  const offers = state.dir.pendingOffers ?? {};
+  state.activeOffer = activeOfferId == null ? null
+    : offers[activeOfferId] ?? Object.values(offers).find(o => o.eventId === activeOfferId) ?? null;
+}
+async function loadDirector() {
+  const data = await req('/api/director/state', { cache: 'no-store' });
+  updateDirectorState(data);
+  renderDirectorPanel();
+}
+async function dirSync() {
+  const data = await post('/api/director/sync', {});
+  updateDirectorState(data);
+  renderDirectorPanel();
+  return $('dir-offer-out').textContent;
+}
+async function dirOffer() {
+  const data = await post('/api/director/offer', {});
+  updateDirectorState(data);
+  state.activeOffer = data.offer ?? null;
+  renderDirectorPanel();
+  return $('dir-offer-out').textContent;
+}
+async function dirResolve(choice) {
+  const eventId = state.activeOffer?.eventId;
+  if (!eventId) return '当前没有可处理的提议';
+  const data = await post('/api/director/resolve', { eventId, choice });
+  updateDirectorState(data);
+  state.activeOffer = null;
+  renderDirectorPanel();
+  return $('dir-offer-out').textContent;
+}
+async function playStag(playerAction) {
+  const partnerAction = (state.trustBelief ?? 0.5) >= 0.5 ? 'cooperate' : 'solo';
+  const data = await post('/api/director/stag-hunt', { playerAction, partnerAction });
+  state.trustBelief = data.trustBelief;
+  renderDirectorPanel();
+  return `本局 (${playerAction} vs ${partnerAction}) → 收益 ${data.round.playerPayoff}:${data.round.partnerPayoff}` +
+    ` · 新信念 p=${Number(data.trustBelief).toFixed(2)}`;
+}
+async function checkProposition() {
+  const rawText = $('prop-text').value;
+  const data = await post('/api/director/proposition', {
+    rawText, facts: { promised: false, present: true, materialsReady: true }
+  });
+  const polarity = data.candidate?.polarity ?? data.proposition?.polarity ?? data.polarity ?? 'unknown';
+  const confirmed = data.candidate?.confirmed === true;
+  const result = data.evaluation?.derivation ?? data.derived ?? data.derivation ?? data.result ?? data;
+  const output = `极性：${plain(polarity)} / 自动确认=${confirmed} / 推导结果：${plain(result)}`;
+  $('prop-out').textContent = output;
+  return output;
+}
 async function loadAll() {
   const [festData, snapData] = await Promise.all([
     req(`/api/festival/state?viewerId=${encodeURIComponent(state.viewerId)}`, { cache: 'no-store' }),
@@ -101,6 +166,9 @@ async function loadAll() {
   renderAll();
   if ($('emergence-panel')) {
     await loadEmergence().catch(e => { $('em-status').textContent = e.message ?? String(e); });
+  }
+  if ($('storylet-stag-panel')) {
+    await loadDirector().catch(e => { $('dir-offer-out').textContent = e.message ?? String(e); });
   }
 }
 function renderAll() {
@@ -353,6 +421,16 @@ function init() {
       deltaP: 35,
       focusId: state.emFocusId
     }));
+  }
+  if ($('storylet-stag-panel')) {
+    bindOp('btn-dir-sync', 'dir-offer-out', dirSync);
+    bindOp('btn-dir-offer', 'dir-offer-out', dirOffer);
+    bindOp('btn-dir-accept', 'dir-offer-out', () => dirResolve('accept'));
+    bindOp('btn-dir-defer', 'dir-offer-out', () => dirResolve('defer'));
+    bindOp('btn-dir-decline', 'dir-offer-out', () => dirResolve('decline'));
+    bindOp('btn-stag-coop', 'stag-out', () => playStag('cooperate'));
+    bindOp('btn-stag-solo', 'stag-out', () => playStag('solo'));
+    bindOp('btn-prop-check', 'prop-out', checkProposition);
   }
   $('viewer-select').addEventListener('change', viewerChange);
   pending = loadAll().catch(report);
