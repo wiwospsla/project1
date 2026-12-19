@@ -1,4 +1,4 @@
-const state = { viewerId: 'player', opSeq: 1, fest: null, assets: null, textMapping: null };
+const state = { viewerId: 'player', opSeq: 1, fest: null, assets: null, textMapping: null, em: null, emFocusId: '' };
 function nextOp(prefix) { return `${prefix}_${Date.now()}_${state.opSeq++}`; }
 function el(tag, text, attrs = {}) {
   const node = document.createElement(tag);
@@ -36,6 +36,60 @@ let pending = Promise.resolve();
 function enqueue(task, onError = report) { pending = pending.then(task).catch(onError); return pending; }
 function onClick(node, action) { node.addEventListener('click', e => { e.preventDefault(); action(); }); }
 function btn(text, action) { const node = el('button', text, { type: 'button' }); onClick(node, action); return node; }
+async function loadEmergence() {
+  const data = await req(`/api/emergence/state?focusId=${encodeURIComponent(state.emFocusId)}`, { cache: 'no-store' });
+  state.em = data;
+  renderEmergence();
+  return '自然涌现状态已刷新。';
+}
+function renderEmergence() {
+  const lanes = state.em?.lanes ?? {};
+  const metrics = lanes.metrics ?? {};
+  const hash = String(state.em?.emergenceHash || '').slice(0, 8);
+  $('em-metrics').textContent =
+    `Tick ${lanes.tick} · 堆 ${metrics.heapSize} · 累计气泡 ${metrics.totalPopped} · 哈希 ${hash}`;
+  const streams = lanes.streams ?? lanes;
+  const names = { story: '故事流', event: '事件流', task: '任务流' };
+  const target = $('em-route-target');
+  const previousTarget = target.value;
+  const options = [];
+  const rows = Object.entries(names).map(([key, name]) => {
+    const stream = Array.isArray(streams)
+      ? streams.find(s => (s.name ?? s.stream ?? s.id ?? s.key) === key)
+      : streams[key];
+    const row = el('div', null, { class: 'em-lane' });
+    row.append(el('strong', name, { class: 'em-lane-label' }));
+    for (const n of stream?.nodes ?? []) {
+      const text = `${n.label} [${n.p}/${n.threshold}] → ${n.targetId || '终点'}`;
+      const bubble = el('button', text, {
+        type: 'button',
+        class: 'em-bubble ' + (n.scale === 'macro' ? 'em-macro' : 'em-micro')
+      });
+      onClick(bubble, () => {
+        state.emFocusId = n.id;
+        $('em-node-id').value = n.id;
+        target.value = n.id;
+        $('em-status').textContent = `${n.label} (${n.id}) · 当前速率 ${n.rate} · 目标 ${n.targetId || '终点'}`;
+      });
+      row.append(bubble);
+      options.push(el('option', n.label + ' (' + n.id + ')', { value: n.id }));
+    }
+    return row;
+  });
+  $('em-lanes').replaceChildren(...rows);
+  target.replaceChildren(...options);
+  if (options.some(option => option.value === previousTarget)) target.value = previousTarget;
+  const bubbles = lanes.latestBubbles ?? state.em?.latestBubbles ?? lanes.bubbles ?? state.em?.bubbles ?? [];
+  $('em-bubbles').textContent = bubbles.map(b =>
+    `#${b.id} t=${b.tick} [${b.stream}/${b.scale}] ${b.sourceId} (p=${b.pAtPop}) → ${b.targetId || '无'}`
+  ).join('\n');
+}
+async function updateEmergence(path, body) {
+  const data = await post(path, body);
+  state.em = data;
+  renderEmergence();
+  return '自然涌现状态已更新。';
+}
 async function loadAll() {
   const [festData, snapData] = await Promise.all([
     req(`/api/festival/state?viewerId=${encodeURIComponent(state.viewerId)}`, { cache: 'no-store' }),
@@ -45,6 +99,9 @@ async function loadAll() {
   state.assets = snapData.assets ?? snapData.snapshot?.assets ?? snapData.snap?.assets ?? {};
   state.textMapping = snapData.textMapping ?? snapData.snapshot?.textMapping ?? snapData.snap?.textMapping ?? {};
   renderAll();
+  if ($('emergence-panel')) {
+    await loadEmergence().catch(e => { $('em-status').textContent = e.message ?? String(e); });
+  }
 }
 function renderAll() {
   const fest = state.fest ?? {};
@@ -275,6 +332,28 @@ function init() {
   bindOp('btn-auto-tick', 'phil-status', autoTick);
   bindOp('btn-tm-apply', 'tm-status', applyTM);
   bindOp('btn-ov-run', 'ov-out', runOverlay);
+  if ($('emergence-panel')) {
+    bindOp('btn-em-refresh', 'em-status', loadEmergence);
+    bindOp('btn-em-step5', 'em-status', () => updateEmergence('/api/emergence/step', {
+      ticks: 5, focusId: state.emFocusId
+    }));
+    bindOp('btn-em-step20', 'em-status', () => updateEmergence('/api/emergence/step', {
+      ticks: 20, focusId: state.emFocusId
+    }));
+    bindOp('btn-em-reset', 'em-status', () => updateEmergence('/api/emergence/reset'));
+    bindOp('btn-em-tune', 'em-status', () => updateEmergence('/api/emergence/tune', {
+      id: $('em-node-id').value,
+      deltaRate: Number($('em-delta-rate').value || 0),
+      focusId: state.emFocusId
+    }));
+    bindOp('btn-em-route', 'em-status', () => updateEmergence('/api/emergence/route', {
+      scope: 'event',
+      id: $('em-node-id').value,
+      targetId: $('em-route-target').value,
+      deltaP: 35,
+      focusId: state.emFocusId
+    }));
+  }
   $('viewer-select').addEventListener('change', viewerChange);
   pending = loadAll().catch(report);
 }

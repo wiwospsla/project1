@@ -139,6 +139,29 @@ value="自由表达优先，追求诗歌灵感，敢于改约" maxlength="140">
 <button type="button" id="btn-ov-run">运行叠置筛选诊断</button>
 <pre id="ov-out" aria-live="polite"></pre>
 </section>
+<section id="emergence-panel" class="director-panel" aria-labelledby="emergence-title">
+<h3 id="emergence-title">自然发生器 · 三流气泡×渠道调参</h3>
+<div class="parameter-fields">
+<button type="button" id="btn-em-refresh">刷新气泡泳道</button>
+<button type="button" id="btn-em-step5">推进 5 拍</button>
+<button type="button" id="btn-em-step20">推进 20 拍</button>
+<button type="button" id="btn-em-reset">重置势能场</button>
+</div>
+<div id="em-metrics" class="badge">Tick 0 · 堆 0 · 累计气泡 0</div>
+<div id="em-lanes" class="em-lanes" role="group" aria-label="三流气泡泳道"></div>
+<div id="em-drawer" class="em-drawer" aria-label="节点与渠道调参抽屉">
+<label for="em-node-id">选中节点</label>
+<input id="em-node-id" type="text" readonly value="">
+<label for="em-delta-rate">调整注入速率 (deltaRate)</label>
+<input id="em-delta-rate" type="number" value="5" step="1">
+<button type="button" id="btn-em-tune">注入速率/势能</button>
+<label for="em-route-target">渠道流向目标 (channel)</label>
+<select id="em-route-target"></select>
+<button type="button" id="btn-em-route">修改流向渠道</button>
+<output id="em-status" aria-live="polite"></output>
+</div>
+<pre id="em-bubbles" aria-live="polite"></pre>
+</section>
 <section id="viewer-panel" class="director-panel" aria-labelledby="viewer-title">
 <h3 id="viewer-title">视角切换（验证隐私隔离）</h3>
 <label for="viewer-select">视角</label>

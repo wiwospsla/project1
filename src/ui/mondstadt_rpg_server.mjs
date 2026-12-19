@@ -22,6 +22,14 @@ import {
   configureFestivalActor,
   stepFestivalAutonomousTick
 } from '../core/festival_kernel.mjs';
+import {
+  createDefaultWindblumeEmergence,
+  injectPotential,
+  setChannelRoute,
+  stepEmergenceToTick,
+  computeEmergenceHash,
+  projectBubbleLanes
+} from '../core/emergence_engine.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -196,6 +204,18 @@ export function createMondstadtRpgServer({
   let duelState = getKv('duel_state', createDuelState({ seed: 42 }));
   let lastSettlement = getKv('last_settlement', null);
   let festivalState = getKv('festival_state', createFestivalState({ seed: 42 }));
+  let emergenceState = getKv('emergence_state', createDefaultWindblumeEmergence());
+  function saveEmergence(state) {
+    setKv('emergence_state', state);
+    emergenceState = state;
+  }
+  function emergenceSnapshot(focusId = '') {
+    return {
+      ok: true,
+      emergenceHash: computeEmergenceHash(emergenceState),
+      lanes: projectBubbleLanes(emergenceState, { focusId: String(focusId || '') }),
+    };
+  }
   let textMapping = getKv('text_mapping', { ...DEFAULT_TEXT_MAPPING });
   let assetSlots = getKv('asset_slots', {});
 
@@ -214,6 +234,7 @@ export function createMondstadtRpgServer({
       ok: true,
       worldHash: computeFestivalHash(festivalState),
       act: festivalState.act,
+      config: festivalState.config,
       actors: festivalState.actors || {},
       view
     };
@@ -473,10 +494,50 @@ export function createMondstadtRpgServer({
         return sendJson(response, 200, result);
       }
 
+      if (method === 'POST' && pathname === '/api/festival/config') {
+        const body = await readBody(request);
+        const wt = body.witnessThreshold;
+        if (!Number.isSafeInteger(wt) || wt < 1 || wt > 20) {
+          return sendJson(response, 400, { ok: false, code: 'INVALID_WITNESS_THRESHOLD' });
+        }
+        const nextConfig = Object.freeze({ ...festivalState.config, witnessThreshold: wt });
+        saveFestival(Object.freeze({ ...festivalState, config: nextConfig }));
+        return sendJson(response, 200, festivalSnapshot('player'));
+      }
+
       if (method === 'POST' && pathname === '/api/festival/reset') {
         const { seed = 42, config = {} } = await readBody(request, true);
         saveFestival(createFestivalState({ seed, config }));
         return sendJson(response, 200, festivalSnapshot('player'));
+      }
+
+      if (method === 'GET' && pathname === '/api/emergence/state') {
+        const focusId = parsedUrl.searchParams.get('focusId');
+        return sendJson(response, 200, emergenceSnapshot(focusId));
+      }
+
+      if (method === 'POST' && pathname === '/api/emergence/tune') {
+        const { id, deltaP = 0, deltaRate = 0, setRate = null, focusId = '' } = await readBody(request);
+        saveEmergence(injectPotential(emergenceState, { id, deltaP, deltaRate, setRate }));
+        return sendJson(response, 200, emergenceSnapshot(focusId));
+      }
+
+      if (method === 'POST' && pathname === '/api/emergence/route') {
+        const { scope = 'event', id = '*', targetId, deltaP = 20, deltaRate = 0, focusId = '' } = await readBody(request);
+        saveEmergence(setChannelRoute(emergenceState, { scope, id, targetId, deltaP, deltaRate }));
+        return sendJson(response, 200, emergenceSnapshot(focusId));
+      }
+
+      if (method === 'POST' && pathname === '/api/emergence/step') {
+        const { ticks = 1, focusId = '' } = await readBody(request, true);
+        const step = Math.max(1, Math.min(500, Math.trunc(Number(ticks) || 1)));
+        saveEmergence(stepEmergenceToTick(emergenceState, emergenceState.tick + step));
+        return sendJson(response, 200, emergenceSnapshot(focusId));
+      }
+
+      if (method === 'POST' && pathname === '/api/emergence/reset') {
+        saveEmergence(createDefaultWindblumeEmergence());
+        return sendJson(response, 200, emergenceSnapshot(''));
       }
 
       if (method === 'POST' && pathname === '/api/text-mapping') {
