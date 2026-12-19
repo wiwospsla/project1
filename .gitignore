@@ -1,0 +1,9 @@
+﻿node_modules/
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/user_data.json
+assets/asset_*
+config/app_config.json
+*.tmp
+.DS_Store

@@ -1,0 +1,281 @@
+const state = { viewerId: 'player', opSeq: 1, fest: null, assets: null, textMapping: null };
+function nextOp(prefix) { return `${prefix}_${Date.now()}_${state.opSeq++}`; }
+function el(tag, text, attrs = {}) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+  if (text != null) node.textContent = String(text);
+  return node;
+}
+const $ = id => document.getElementById(id);
+function fmt(v) { return typeof v === 'string' ? v : JSON.stringify(v ?? null, null, 2); }
+function plain(v) {
+  if (v == null) return '';
+  if (Array.isArray(v)) return v.map(plain).filter(Boolean).join(' / ');
+  if (typeof v === 'object') {
+    const t = v.text ?? v.message ?? v.line ?? v.summary ?? v.description ?? v.reason;
+    return t == null ? fmt(v) : plain(t);
+  }
+  return String(v);
+}
+function report(e) { $('dialogue-text').textContent = e.message ?? String(e); }
+async function req(path, opts) {
+  const res = await fetch(path, opts);
+  if (!res.ok) {
+    const detail = await res.json().catch(() => null);
+    const reason = detail?.code ?? detail?.error ?? detail?.message;
+    throw new Error(`${path} 失败 (${res.status})${reason == null ? '' : `：${fmt(reason)}`}`);
+  }
+  const data = res.status === 204 ? {} : await res.json();
+  if (data.error) throw new Error(fmt(data.error));
+  return data;
+}
+function post(path, body = {}) {
+  return req(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+}
+let pending = Promise.resolve();
+function enqueue(task, onError = report) { pending = pending.then(task).catch(onError); return pending; }
+function onClick(node, action) { node.addEventListener('click', e => { e.preventDefault(); action(); }); }
+function btn(text, action) { const node = el('button', text, { type: 'button' }); onClick(node, action); return node; }
+async function loadAll() {
+  const [festData, snapData] = await Promise.all([
+    req(`/api/festival/state?viewerId=${encodeURIComponent(state.viewerId)}`, { cache: 'no-store' }),
+    req('/snapshot', { cache: 'no-store' })
+  ]);
+  state.fest = festData.festival ?? festData.fest ?? festData;
+  state.assets = snapData.assets ?? snapData.snapshot?.assets ?? snapData.snap?.assets ?? {};
+  state.textMapping = snapData.textMapping ?? snapData.snapshot?.textMapping ?? snapData.snap?.textMapping ?? {};
+  renderAll();
+}
+function renderAll() {
+  const fest = state.fest ?? {};
+  const view = fest.view ?? {};
+  const assets = state.assets ?? {};
+  const slots = assets.slots ?? {};
+  if (slots.bg?.url) $('stage-bg').src = slots.bg.url;
+  if (slots.portrait?.url) $('rival-portrait').src = slots.portrait.url;
+  if (slots.avatar?.url) $('player-avatar').src = slots.avatar.url;
+  const actNum = fest.currentAct ?? fest.act ?? 1;
+  const actNames = ['', '启', '会', '散'];
+  if ($('festival-act')) $('festival-act').textContent = `第 ${actNum} 幕 · ${actNames[actNum] ?? ''}`;
+  const commits = view.visibleCommitments ?? {};
+  const slotTags = Object.entries(commits).map(([s, c]) => `${s}:${c.inviteId}`).join(', ') || '空闲';
+  if ($('festival-slot')) $('festival-slot').textContent = `已约: ${slotTags}`;
+  if ($('viewer-label')) $('viewer-label').textContent = `视角: ${state.viewerId}`;
+  $('dialogue-text').textContent = plain(view.summaryLine) || '风花节邀约正在进行中。';
+  const causalEl = $('dialogue-causal');
+  if (view.causalTrace == null) { causalEl.hidden = true; causalEl.textContent = ''; }
+  else { causalEl.hidden = false; causalEl.textContent = plain(view.causalTrace); }
+  renderInvites(view.visibleInvites ?? []);
+  renderDetail(view);
+  const governor = $('governor-hud');
+  if (!governor.hidden) {
+    const hash = String(fest.worldHash ?? '').slice(0, 8);
+    $('world-hash-badge').textContent = hash ? `世界哈希: ${hash}` : '';
+  }
+}
+function renderInvites(invites) {
+  const cards = invites.map(inv => {
+    const card = el('div', null, { class: 'invite-card' });
+    const title = el('div', inv.title ?? inv.eventTitle ?? inv.id, { class: 'invite-title' });
+    const slotBadge = el('span', `时段 ${inv.slot ?? '?'}`, { class: 'slot-badge' });
+    const rumorEl = el('div', `传闻：${plain(inv.rumor ?? '无')}`, { class: 'invite-rumor' });
+    const nodes = [title, slotBadge, rumorEl];
+    if (inv.visibility === 'private') nodes.push(el('span', '私密', { class: 'privacy-badge' }));
+    const committed = inv.committed ?? false;
+    const observed = inv.observed ?? false;
+    if (committed || observed) {
+      const truthEl = el('div', `真相：${plain(inv.truth ?? '未知')}`, { class: 'invite-truth' });
+      nodes.push(truthEl);
+    }
+    const btnWrap = el('div', null, { class: 'invite-buttons' });
+    btnWrap.append(
+      btn('听传闻', () => sendAction('OBSERVE_RUMOR', inv.id)),
+      btn('答应', () => sendAction('ACCEPT_INVITE', inv.id)),
+      btn('改约至此', () => sendAction('RESCHEDULE_INVITE', inv.id)),
+      btn('见证', () => sendAction('WITNESS_EVENT', null, inv.id))
+    );
+    nodes.push(btnWrap);
+    card.replaceChildren(...nodes);
+    return card;
+  });
+  $('invite-list').replaceChildren(...cards);
+}
+function renderDetail(view) {
+  const commitments = Object.entries(view.visibleCommitments ?? {});
+  const memory = view.memoryLines ?? [];
+  const causal = view.causalTrace;
+  const facts = view.visibleFacts ?? [];
+  $('detail-commitments').textContent = commitments.length
+    ? commitments.map(([s, c]) => `${s} → ${c.inviteId} (${c.actorId})`).join('\n') : '暂无约定。';
+  $('detail-memory').textContent = memory.length ? memory.map(plain).join('\n') : '暂无回响记忆。';
+  $('detail-causal').textContent = causal ? plain(causal) : '当前已隐藏因果链。';
+  $('detail-facts').textContent = facts.length
+    ? facts.map(f => `${f.kind}: ${f.inviteId ?? f.targetRef ?? f.poemId ?? f.act ?? ''}`).join('\n') : '暂无可见事实。';
+}
+async function sendAction(type, inviteId = null, targetRef = null) {
+  const opId = nextOp(type);
+  const body = { opId, actorId: state.viewerId, type };
+  if (inviteId != null) body.inviteId = inviteId;
+  if (targetRef != null) body.targetRef = targetRef;
+  try {
+    await post('/api/festival/action', body);
+    await loadAll();
+  } catch (e) {
+    if (e.message && e.message.includes('400')) {
+      const msg = e.message.includes('SLOT_ALREADY_COMMITTED')
+        ? '该时段已有约定，请先点"改约至此"明确承担爽约后果。'
+        : e.message;
+      $('dialogue-text').textContent = msg;
+    } else { throw e; }
+  }
+}
+function submitPoem() {
+  const text = $('poem-input').value.trim();
+  const tagsRaw = $('poem-tags').value.trim();
+  const tags = tagsRaw ? tagsRaw.split(/[,，]/).map(s => s.trim()).filter(Boolean) : [];
+  if (!text) { report(new Error('请输入诗文内容。')); return; }
+  enqueue(async () => {
+    const opId = nextOp('SUBMIT_POEM');
+    await post('/api/festival/action', { opId, actorId: state.viewerId, type: 'SUBMIT_POEM', text, tags });
+    await loadAll();
+    $('poem-input').value = '';
+    $('poem-tags').value = '';
+  });
+}
+function advanceAct() {
+  enqueue(async () => {
+    const opId = nextOp('ADVANCE_ACT');
+    await post('/api/festival/action', { opId, actorId: state.viewerId, type: 'ADVANCE_ACT' });
+    await loadAll();
+  });
+}
+function resetFest() {
+  enqueue(async () => { await post('/api/festival/reset'); await loadAll(); });
+}
+function toggleDetail() {
+  const drawer = $('detail-drawer');
+  const btn = $('btn-toggle-detail');
+  drawer.hidden = !drawer.hidden;
+  btn.setAttribute('aria-expanded', String(!drawer.hidden));
+}
+function toggleDirector() {
+  const hud = $('governor-hud');
+  const btn = $('btn-toggle-director');
+  hud.hidden = !hud.hidden;
+  if (hud.hidden) hud.inert = true; else {
+    hud.inert = false;
+    hud.removeAttribute('inert');
+    const hash = String(state.fest?.worldHash ?? '').slice(0, 8);
+    if (hash && $('world-hash-badge')) $('world-hash-badge').textContent = `世界哈希: ${hash}`;
+  }
+  btn.setAttribute('aria-expanded', String(!hud.hidden));
+}
+function readBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = String(reader.result);
+      const comma = data.indexOf(',');
+      if (comma < 0) reject(new Error('无法读取文件数据。'));
+      else resolve(data.slice(comma + 1));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('文件读取失败。'));
+    reader.onabort = () => reject(new Error('文件读取已取消。'));
+    reader.readAsDataURL(file);
+  });
+}
+function bindOp(btnId, statusId, operation) {
+  const ctrl = $(btnId);
+  const status = $(statusId);
+  onClick(ctrl, () => {
+    if (ctrl.disabled) return;
+    ctrl.disabled = true;
+    status.textContent = '处理中…';
+    enqueue(async () => {
+      try { status.textContent = await operation(); } finally { ctrl.disabled = false; }
+    }, e => { status.textContent = e.message ?? String(e); });
+  });
+}
+async function uploadAsset() {
+  const slot = $('asset-slot').value;
+  const file = $('asset-file').files?.[0];
+  if (!file) throw new Error('请先选择图片文件。');
+  const dataBase64 = await readBase64(file);
+  const data = await post('/api/assets/upload', { slot, filename: file.name, mime: file.type, dataBase64 });
+  const assets = data.assets ?? data.snapshot?.assets ?? data.snap?.assets ?? {};
+  const updated = assets.slots?.[slot] ?? data.asset ?? data.slot ?? {};
+  const url = updated.url ?? data.url;
+  if (url) {
+    const prev = state.assets ?? {};
+    const slots = { ...prev.slots, ...assets.slots, [slot]: { url } };
+    state.assets = { ...prev, ...assets, slots };
+    if (slot === 'bg') $('stage-bg').src = url;
+    if (slot === 'portrait') $('rival-portrait').src = url;
+    if (slot === 'avatar') $('player-avatar').src = url;
+  } else { await loadAll(); }
+  return `素材上传成功：${file.name}`;
+}
+async function applyPhil() {
+  const actorId = $('phil-actor').value.trim();
+  const philosophyText = $('phil-text').value.trim();
+  if (!actorId || !philosophyText) throw new Error('请填写角色ID和哲学文本。');
+  const data = await post('/api/festival/actor', { actorId, philosophyText });
+  const matched = (data.matchedRules ?? []).map(r => `${r.rule}(${r.dim}+${r.delta})`);
+  const weights = data.actor?.philosophy ?? {};
+  const lines = [`匹配规则：${matched.length ? matched.join(', ') : '无'}`, `哲学权重：${fmt(weights)}`];
+  return lines.join('\n');
+}
+async function autoTick() {
+  const actorId = $('phil-actor').value.trim();
+  if (!actorId) throw new Error('请填写角色ID。');
+  const data = await post('/api/festival/auto-tick', { actorId });
+  await loadAll();
+  const d = data.autonomousDecision ?? {};
+  return `自动演化完成：${d.actorId ?? actorId} → ${d.actionType ?? 'UNKNOWN'}`;
+}
+function readNum(input) {
+  const value = Number(input.value);
+  if (!input.reportValidity() || !input.value.trim() || !Number.isFinite(value)) throw new Error('请输入有效的数值。');
+  return value;
+}
+async function applyTM() {
+  const pov = $('tm-pov').value;
+  const causalLayer = $('tm-causal').value;
+  const detailLevel = $('tm-detail').value;
+  const memoryWindow = readNum($('tm-memory'));
+  const focusFilter = $('tm-focus').value;
+  const data = await post('/api/text-mapping', { pov, causalLayer, detailLevel, memoryWindow, focusFilter });
+  await loadAll();
+  const hash = String(state.fest?.worldHash ?? '').slice(0, 8);
+  return `文本映射已更新，世界哈希: ${hash}`;
+}
+async function runOverlay() {
+  const condText = $('ov-conds').value.trim();
+  if (!condText) throw new Error('请输入条件JSON。');
+  const conditions = JSON.parse(condText);
+  const data = await post('/api/festival/overlay', { conditions, opts: { mode: 'explain' } });
+  return fmt(data);
+}
+function viewerChange() { state.viewerId = $('viewer-select').value; enqueue(() => loadAll()); }
+function init() {
+  if (new URLSearchParams(window.location.search).get('debug') === '1') {
+    const hud = $('governor-hud');
+    hud.hidden = false;
+    hud.inert = false;
+    hud.removeAttribute('inert');
+    $('btn-toggle-director').setAttribute('aria-expanded', 'true');
+  }
+  onClick($('btn-submit-poem'), submitPoem);
+  onClick($('btn-advance-act'), advanceAct);
+  onClick($('btn-fest-reset'), resetFest);
+  onClick($('btn-toggle-detail'), toggleDetail);
+  onClick($('btn-toggle-director'), toggleDirector);
+  bindOp('btn-asset-upload', 'asset-status', uploadAsset);
+  bindOp('btn-phil-apply', 'phil-status', applyPhil);
+  bindOp('btn-auto-tick', 'phil-status', autoTick);
+  bindOp('btn-tm-apply', 'tm-status', applyTM);
+  bindOp('btn-ov-run', 'ov-out', runOverlay);
+  $('viewer-select').addEventListener('change', viewerChange);
+  pending = loadAll().catch(report);
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true }); else init();

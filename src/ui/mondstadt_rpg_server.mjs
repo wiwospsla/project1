@@ -1,0 +1,544 @@
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createMondstadtSession, observeProjection, dispatchCommand } from '../shell/mondstadt_session.mjs';
+import {
+  createDuelState,
+  DEFAULT_TEXT_MAPPING,
+  stepDuelTurn,
+  computeDuelHash,
+  projectDuelTheater,
+  applyDuelOptions
+} from '../core/duel_layer_b.mjs';
+import {
+  createFestivalState,
+  applyFestivalAction,
+  computeFestivalHash,
+  projectFestivalView,
+  overlayMatchEvents,
+  configureFestivalActor,
+  stepFestivalAutonomousTick
+} from '../core/festival_kernel.mjs';
+
+const FILE = fileURLToPath(import.meta.url);
+const ROOT = resolve(dirname(FILE), '..', '..');
+const STATIC = join(dirname(FILE), 'static');
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_ASSET_BYTES = 2 * 1024 * 1024;
+
+const defaultConfig = {
+  uiMode: 'rpg_theater',
+  theme: 'mondstadt_parchment',
+  typewriterMs: 18,
+  showGovernorHud: true
+};
+
+const assets = new Map([
+  ['/', ['mondstadt_rpg.html', 'text/html']],
+  ['/index.html', ['mondstadt_rpg.html', 'text/html']],
+  ['/mondstadt_rpg.css', ['mondstadt_rpg.css', 'text/css']],
+  ['/mondstadt_rpg.js', ['mondstadt_rpg.js', 'application/javascript']]
+]);
+
+const assetExtensions = new Map([
+  ['image/png', '.png'],
+  ['image/jpeg', '.jpg'],
+  ['image/webp', '.webp'],
+  ['image/gif', '.gif']
+]);
+
+const assetMimes = new Map([...assetExtensions].map(([mime, ext]) => [ext, mime]));
+const allowedSlots = new Set(['bg', 'portrait', 'avatar']);
+
+const mappingChoices = {
+  pov: ['observer', 'first_person', 'tactical'],
+  causalLayer: ['hidden', 'summary', 'full'],
+  detailLevel: ['terse', 'normal', 'rich'],
+  focusFilter: ['all', 'damage', 'resource', 'intent', 'promise', 'witness', 'rumor']
+};
+
+function ensureFile(filePath, obj) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  if (!existsSync(filePath)) writeFileSync(filePath, JSON.stringify(obj, null, 2));
+}
+
+function sendJson(response, status, obj) {
+  const body = JSON.stringify(obj);
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(body);
+}
+
+async function readBody(request, allowEmpty = false) {
+  let body = '';
+  let size = 0;
+  request.setEncoding('utf8');
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += Buffer.byteLength(chunk, 'utf8');
+    if (size > MAX_BODY_BYTES) {
+      request.resume();
+      throw new RangeError('BODY_TOO_LARGE');
+    }
+    body += chunk;
+  }
+  if (allowEmpty && !body.trim()) return {};
+  const value = JSON.parse(body);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new SyntaxError('Expected a JSON object');
+  }
+  return value;
+}
+
+function mergeTextMapping(current, updates) {
+  const next = { ...current };
+  for (const [key, choices] of Object.entries(mappingChoices)) {
+    if (!Object.hasOwn(updates, key)) continue;
+    if (!choices.includes(updates[key])) return null;
+    next[key] = updates[key];
+  }
+  if (Object.hasOwn(updates, 'memoryWindow')) {
+    const value = updates.memoryWindow;
+    if (!Number.isFinite(value)) return null;
+    next.memoryWindow = Math.max(1, Math.min(10, Math.trunc(value)));
+  }
+  return next;
+}
+
+export function createMondstadtRpgServer({
+  configPath = resolve(ROOT, 'config', 'app_config.json'),
+  dataPath = resolve(ROOT, 'data', 'user_data.json'),
+  dbPath = resolve(ROOT, 'data', 'rp_store.sqlite'),
+  assetsDir = resolve(ROOT, 'assets'),
+  sessionOptions = {}
+} = {}) {
+  const session = createMondstadtSession(sessionOptions);
+
+  function saveUserData(session) {
+    const { worldHash, tick, eventSeq, paramVersion, eventLog } = session;
+    const data = { worldHash, tick, eventSeq, paramVersion, eventLog };
+    mkdirSync(dirname(dataPath), { recursive: true });
+    writeFileSync(dataPath, JSON.stringify(data, null, 2));
+  }
+
+  function readConfig() {
+    return JSON.parse(readFileSync(configPath, 'utf8'));
+  }
+
+  function snapshot() {
+    return {
+      rpg: observeProjection('rpg_theater', session),
+      governor: observeProjection('governor_cockpit', session)
+    };
+  }
+
+  ensureFile(configPath, defaultConfig);
+  saveUserData(session);
+  mkdirSync(dirname(dbPath), { recursive: true });
+  mkdirSync(assetsDir, { recursive: true });
+
+  const assetRoot = resolve(assetsDir);
+  const db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('CREATE TABLE IF NOT EXISTS rp_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS uploaded_assets (
+      asset_id TEXT PRIMARY KEY,
+      slot TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      mime TEXT NOT NULL,
+      path TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+  `);
+
+  const selectKv = db.prepare('SELECT value FROM rp_kv WHERE key = ?');
+  const upsertKv = db.prepare(`
+    INSERT INTO rp_kv (key, value) VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `);
+  const insertAsset = db.prepare(`
+    INSERT INTO uploaded_assets (asset_id, slot, filename, mime, path, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  const selectAssetMime = db.prepare('SELECT mime FROM uploaded_assets WHERE path = ?');
+  const selectAssets = db.prepare(`
+    SELECT asset_id AS assetId, slot, filename, mime, '/assets/' || path AS url, created_at AS createdAt
+    FROM uploaded_assets
+    ORDER BY created_at DESC, rowid DESC
+  `);
+
+  function getKv(key, fallback) {
+    const row = selectKv.get(key);
+    return row ? JSON.parse(row.value) : fallback;
+  }
+
+  function setKv(key, obj) {
+    upsertKv.run(key, JSON.stringify(obj));
+  }
+
+  function transaction(callback) {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      callback();
+      db.exec('COMMIT;');
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // SQLite may have already rolled back the transaction.
+      }
+      throw error;
+    }
+  }
+
+  let duelState = getKv('duel_state', createDuelState({ seed: 42 }));
+  let lastSettlement = getKv('last_settlement', null);
+  let festivalState = getKv('festival_state', createFestivalState({ seed: 42 }));
+  let textMapping = getKv('text_mapping', { ...DEFAULT_TEXT_MAPPING });
+  let assetSlots = getKv('asset_slots', {});
+
+  function saveFestival(state) {
+    setKv('festival_state', state);
+    festivalState = state;
+  }
+
+  function festivalSnapshot(viewerId = 'player') {
+    const view = projectFestivalView(festivalState, {
+      viewerId: String(viewerId || 'player'),
+      skin: skinFromSlots(),
+      textMapping
+    });
+    return {
+      ok: true,
+      worldHash: computeFestivalHash(festivalState),
+      act: festivalState.act,
+      actors: festivalState.actors || {},
+      view
+    };
+  }
+
+  function saveDuel(state, settlement) {
+    transaction(() => {
+      setKv('duel_state', state);
+      setKv('last_settlement', settlement);
+    });
+    duelState = state;
+    lastSettlement = settlement;
+  }
+
+  function skinFromSlots() {
+    return {
+      bg: assetSlots.bg?.url,
+      portrait: assetSlots.portrait?.url,
+      avatar: assetSlots.avatar?.url
+    };
+  }
+
+  function duelSnapshot() {
+    return {
+      ...duelState,
+      stateHash: computeDuelHash(duelState),
+      lastSettlement,
+      theater: lastSettlement ? projectDuelTheater(lastSettlement, { skin: skinFromSlots(), textMapping }) : null
+    };
+  }
+
+  function listAssets() {
+    return selectAssets.all();
+  }
+
+  function serveAsset(response, rawPath) {
+    let assetFile;
+    try {
+      assetFile = decodeURIComponent(rawPath.slice('/assets/'.length));
+    } catch {
+      return sendJson(response, 400, { ok: false, code: 'INVALID_ASSET_PATH' });
+    }
+
+    if (!assetFile || assetFile.includes('..') || /[\\/:\0]/.test(assetFile) || assetFile !== basename(assetFile)) {
+      return sendJson(response, 400, { ok: false, code: 'INVALID_ASSET_PATH' });
+    }
+
+    const filePath = resolve(assetRoot, basename(assetFile));
+    if (dirname(filePath) !== assetRoot) {
+      return sendJson(response, 400, { ok: false, code: 'INVALID_ASSET_PATH' });
+    }
+
+    const mime = selectAssetMime.get(assetFile)?.mime ?? assetMimes.get(extname(assetFile).toLowerCase());
+    if (!assetExtensions.has(mime)) {
+      return sendJson(response, 404, { ok: false, code: 'NOT_FOUND' });
+    }
+
+    const stats = lstatSync(filePath, { throwIfNoEntry: false });
+    if (stats?.isSymbolicLink()) {
+      return sendJson(response, 400, { ok: false, code: 'INVALID_ASSET_PATH' });
+    }
+    if (!stats?.isFile()) {
+      return sendJson(response, 404, { ok: false, code: 'NOT_FOUND' });
+    }
+
+    const content = readFileSync(filePath);
+    response.writeHead(200, {
+      'Content-Type': mime,
+      'Content-Length': content.length,
+      'X-Content-Type-Options': 'nosniff'
+    });
+    return response.end(content);
+  }
+
+  function uploadAsset(response, body) {
+    const { slot, filename, mime, dataBase64 } = body;
+    const ext = assetExtensions.get(mime);
+    if (!ext) {
+      return sendJson(response, 400, { ok: false, code: 'INVALID_MIME' });
+    }
+    if (!allowedSlots.has(slot)) {
+      return sendJson(response, 400, { ok: false, code: 'INVALID_SLOT' });
+    }
+    if (typeof dataBase64 !== 'string' || !dataBase64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)) {
+      return sendJson(response, 400, { ok: false, code: 'INVALID_BASE64' });
+    }
+
+    const bytes = Buffer.from(dataBase64, 'base64');
+    if (!bytes.length || bytes.toString('base64') !== dataBase64) {
+      return sendJson(response, 400, { ok: false, code: 'INVALID_BASE64' });
+    }
+    if (bytes.length > MAX_ASSET_BYTES) {
+      return sendJson(response, 400, { ok: false, code: 'ASSET_TOO_LARGE' });
+    }
+
+    const assetId = 'asset_' + crypto.randomBytes(6).toString('hex');
+    const storedName = `${assetId}${ext}`;
+    const filePath = resolve(assetRoot, storedName);
+    const name = typeof filename === 'string' ? basename(filename.replace(/\\/g, '/')).replace(/\0/g, '') : '';
+    const safeName = !name || name === '.' || name === '..' ? storedName : name;
+    const url = '/assets/' + storedName;
+    const nextSlots = {
+      ...assetSlots,
+      [slot]: { assetId, filename: safeName, mime, url }
+    };
+
+    writeFileSync(filePath, bytes, { flag: 'wx' });
+    try {
+      transaction(() => {
+        insertAsset.run(assetId, slot, safeName, mime, storedName, Date.now());
+        setKv('asset_slots', nextSlots);
+      });
+    } catch (error) {
+      try {
+        unlinkSync(filePath);
+      } catch {
+        // Preserve the original database error if cleanup fails.
+      }
+      throw error;
+    }
+
+    assetSlots = nextSlots;
+    return sendJson(response, 200, { ok: true, assetId, slot, url, mime, slots: assetSlots });
+  }
+
+  const server = http.createServer(async (request, response) => {
+    try {
+      const { method } = request;
+      const rawPath = request.url.split(/[?#]/, 1)[0];
+
+      if (method === 'GET' && rawPath.startsWith('/assets/')) {
+        return serveAsset(response, rawPath);
+      }
+
+      const parsedUrl = new URL(request.url, 'http://127.0.0.1');
+      const { pathname } = parsedUrl;
+
+      if (method === 'GET' && pathname.startsWith('/assets/')) {
+        return sendJson(response, 400, { ok: false, code: 'INVALID_ASSET_PATH' });
+      }
+
+      if (method === 'GET' && pathname === '/favicon.ico') {
+        response.writeHead(204);
+        return response.end();
+      }
+
+      if (method === 'GET' && assets.has(pathname)) {
+        const [filename, mime] = assets.get(pathname);
+        const content = readFileSync(join(STATIC, filename));
+        response.writeHead(200, { 'Content-Type': `${mime}; charset=utf-8` });
+        return response.end(content);
+      }
+
+      if (method === 'GET' && pathname === '/snapshot') {
+        return sendJson(response, 200, {
+          ok: true,
+          ...snapshot(),
+          text: observeProjection('text_cli', session),
+          config: readConfig(),
+          duel: duelSnapshot(),
+          textMapping,
+          assets: { slots: assetSlots, list: listAssets() }
+        });
+      }
+
+      if (method === 'POST' && pathname === '/command') {
+        const { mappingType = 'rpg_theater', command } = await readBody(request);
+        const res = dispatchCommand(session, mappingType, command);
+        saveUserData(session);
+        return sendJson(response, res.ok ? 200 : 400, { ...res, snapshot: snapshot() });
+      }
+
+      if (method === 'POST' && pathname === '/config') {
+        const updates = await readBody(request);
+        const config = readConfig();
+        for (const key of Object.keys(defaultConfig)) {
+          if (Object.hasOwn(updates, key)) config[key] = updates[key];
+        }
+        writeFileSync(configPath, JSON.stringify(config, null, 2));
+        return sendJson(response, 200, { ok: true, config });
+      }
+
+      if (method === 'POST' && pathname === '/api/assets/upload') {
+        return uploadAsset(response, await readBody(request));
+      }
+
+      if (method === 'POST' && pathname === '/api/duel/action') {
+        const { action, wager = 0 } = await readBody(request);
+        const res = stepDuelTurn(duelState, { action, wager });
+        if (!res.ok) {
+          return sendJson(response, 400, { ok: false, code: res.code, duel: duelSnapshot() });
+        }
+
+        saveDuel(res.state, res.settlement);
+        const duel = duelSnapshot();
+        return sendJson(response, 200, {
+          ok: true,
+          settlement: res.settlement,
+          theater: duel.theater,
+          duel
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/duel/reset') {
+        const { seed = 42, rules = {} } = await readBody(request, true);
+        const state = applyDuelOptions(createDuelState({ seed }), { rules });
+        saveDuel(state, null);
+        return sendJson(response, 200, { ok: true, duel: duelSnapshot() });
+      }
+
+      if (method === 'POST' && pathname === '/api/duel/rules') {
+        const body = await readBody(request);
+        const state = applyDuelOptions(duelState, body);
+        setKv('duel_state', state);
+        duelState = state;
+        return sendJson(response, 200, { ok: true, duel: duelSnapshot() });
+      }
+
+      if (method === 'GET' && pathname === '/api/festival/state') {
+        const viewerId = parsedUrl.searchParams.get('viewerId') || 'player';
+        return sendJson(response, 200, festivalSnapshot(viewerId));
+      }
+
+      if (method === 'POST' && pathname === '/api/festival/action') {
+        const body = await readBody(request);
+        const res = applyFestivalAction(festivalState, body);
+        if (!res.ok) {
+          return sendJson(response, 400, { ok: false, code: res.code, ...festivalSnapshot(body.actorId || 'player') });
+        }
+        saveFestival(res.state);
+        return sendJson(response, 200, {
+          ok: true, settlement: res.settlement, ...festivalSnapshot(body.actorId || 'player')
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/festival/actor') {
+        const body = await readBody(request);
+        const res = configureFestivalActor(festivalState, body);
+        if (!res.ok) return sendJson(response, 400, { ok: false, code: res.code });
+        saveFestival(res.state);
+        return sendJson(response, 200, { ok: true, actor: res.actor, matchedRules: res.matchedRules, ...festivalSnapshot('player') });
+      }
+
+      if (method === 'POST' && pathname === '/api/festival/auto-tick') {
+        const body = await readBody(request, true);
+        const res = stepFestivalAutonomousTick(festivalState, body);
+        if (!res.ok) return sendJson(response, 400, { ok: false, code: res.code });
+        saveFestival(res.state);
+        return sendJson(response, 200, {
+          ok: true, autonomousDecision: res.autonomousDecision, settlement: res.settlement, ...festivalSnapshot('player')
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/festival/overlay') {
+        const body = await readBody(request);
+        const result = overlayMatchEvents(festivalState, body.conditions || [], body.opts || {});
+        return sendJson(response, 200, result);
+      }
+
+      if (method === 'POST' && pathname === '/api/festival/reset') {
+        const { seed = 42, config = {} } = await readBody(request, true);
+        saveFestival(createFestivalState({ seed, config }));
+        return sendJson(response, 200, festivalSnapshot('player'));
+      }
+
+      if (method === 'POST' && pathname === '/api/text-mapping') {
+        const updates = await readBody(request);
+        const next = mergeTextMapping(textMapping, updates);
+        if (!next) {
+          return sendJson(response, 400, { ok: false, code: 'INVALID_TEXT_MAPPING' });
+        }
+        setKv('text_mapping', next);
+        textMapping = next;
+        return sendJson(response, 200, { ok: true, textMapping, duel: duelSnapshot() });
+      }
+
+      return sendJson(response, 404, { ok: false, code: 'NOT_FOUND' });
+    } catch (error) {
+      if (error instanceof RangeError && error.message === 'BODY_TOO_LARGE') {
+        return sendJson(response, 413, { ok: false, code: 'BODY_TOO_LARGE' });
+      }
+      const invalid = error instanceof SyntaxError;
+      return sendJson(response, invalid ? 400 : 500, {
+        ok: false,
+        code: invalid ? 'INVALID_JSON' : 'INTERNAL_ERROR'
+      });
+    }
+  });
+
+  let stopPromise;
+
+  return {
+    start(port = 0, host = '127.0.0.1') {
+      return new Promise((resolveStart, reject) => {
+        server.once('error', reject);
+        server.listen(port, host, () => {
+          server.off('error', reject);
+          resolveStart({ port: server.address().port, host });
+        });
+      });
+    },
+    stop() {
+      if (stopPromise) return stopPromise;
+      stopPromise = new Promise((resolveStop, reject) => {
+        function finish(error) {
+          try {
+            db.close();
+          } catch (closeError) {
+            return reject(error ?? closeError);
+          }
+          if (error) return reject(error);
+          resolveStop();
+        }
+
+        if (!server.listening) return finish();
+        server.close(finish);
+      });
+      return stopPromise;
+    },
+    getSession: () => session
+  };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const server = createMondstadtRpgServer();
+  const { port } = await server.start(Number(process.env.PORT || 18921));
+  console.log(`MONDSTADT_RPG_READY http://127.0.0.1:${port}/`);
+}

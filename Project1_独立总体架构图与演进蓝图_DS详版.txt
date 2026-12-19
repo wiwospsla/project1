@@ -1,0 +1,197 @@
+# 《Project1（P1）独立总体架构图与演进蓝图（DS 详版）》
+
+> 严格声明：本文**只为 `D:\project1`** 单独成文。`D:\newtype_v3` 的帝国/统御官/公司/统御意象与 P1 的"救济机构 30 分钟危机"内核毫无关系；下文只在第 4 节末尾点明**哪 2–3 个抽象接口层可以借鉴 NewType 经验**，其余一概不混。
+
+---
+
+## 一、P1 的唯一存在目的与底层哲学
+
+**USER 原话 [17] 给出的定盘星**："ai 不会讲故事，那就把整个故事/游戏/模拟娱乐的骨架外化，只读就好了，至于怎么写那是事实→语言编码的事情。"
+
+把这句话翻译成 P1 独有的四条底层公理（这是 P1 与 NewType 的**分水岭**，也是全部代码实况的由来）：
+
+1. **确定性骨架是唯一真理源（single source of truth）**。`src/core/kernel.mjs` 的 `step(state, event)` 是纯函数、整数域、`isData` 校验、`canonicalStringify+sha256` 可复现。任何"故事"、"心跳"、"情绪债务"、"光锥延迟"都必须能塌缩成内核事件序列；不确定于内核的东西**一律不得进入世界观层**。
+2. **LLM 不是故事作者，是事实的高频语言编码器**。见 `src/shell/hfg_adapter.mjs`：`routeTier` 只在阈值命中（`debt>=5000 / auditTriggered / jointBurst==1`）时把控制权交给 LLM，但结果先过 `validateCandidateProposal`（白名单 opcode、禁 minting、K_i 认知防泄漏 `COGNITIVE_LEAK`、dry-run `unfoldOperator`），再走 `finish` 落到确定事件。**LLM 是可选插槽，`hasLlm=false` 时 `routeTier` 立刻降级 L0 离线**。
+3. **轻量级开源 = 内置能力 + 零外部依赖**。`README.md` 明写：原生 Node.js ESM，`node:sqlite`、`node:crypto`、`node:test`，13 个测试全绿，`play.mjs` 交互即玩。这是"随便加角色就能观察一生"的物质前提。
+4. **断点续接与局部放大 = 账本即断续器**。`save_store.mjs` 的 `scenario_saves`+`scenario_cold_pages` 双表 + `writeScenarioInTx`（在 `dispatchBatchWithTx` 的单一 `BEGIN IMMEDIATE` 里 events+snapshots+存档同事务）实现"崩溃不留半笔、篡改即拒读"。`loadScenario` 命中损坏即打错误码退出码 1，绝不改写原文件——这是 USER [3] "断点续接+局部/更改放大后连接意图"的结构底座。
+
+**一句话总结 P1 的定位**：**一个极简的、确定性的、事件溯源的"人生可观察模拟内核"，外层挂一个可插拔的语言编码器与 SQLite 存档壳**。它不是叙事引擎，是叙事引擎的**脊椎**。
+
+---
+
+## 二、P1 独立分层架构图
+
+```
+┌────────────────────────────────────────────────────────────────────────────┐
+│                          一层：CLI 薄接入（薄壳）                            │
+│  src/cli/play.mjs                                                          │
+│   ├─ mode=play    ·relief30m 交互（6幕12决策，HfgSession+SQLite存档）        │
+│   ├─ mode=text-trigger · 自然语言 → 六层解析 → 三流触发预演（只读隔离）      │
+│   └─ legacy 模式  · 直接驱动 createShell / buildActionEvents               │
+└────────────────────────────────────────────────────────────────────────────┘
+                                    ▲ 单向调用
+┌────────────────────────────────────────────────────────────────────────────┐
+│  二层：场景（纯规则，无副作用，可替换，是"人生"的剧本编辑器）                 │
+│  src/scenarios/relief_30m.mjs   ── plan()表 / evaluateEnding() / observe()  │
+│  src/scenarios/relief_bridge.mjs── bridgeReliefToStreams()（把场景真实debt/  │
+│                                     resentment overlay 到三流，绝不反向写回） │
+└────────────────────────────────────────────────────────────────────────────┘
+                                    ▲ 单向调用
+┌────────────────────────────────────────────────────────────────────────────┐
+│  三层：Shell（持久化 + 编码器）                                             │
+│  src/shell/sqlite_shell.mjs     —— events/snapshots 双表 WAL 单事务         │
+│                                    dispatch / dispatchBatchWithTx（原子批） │
+│  src/shell/save_store.mjs       —— scenario_saves + scenario_cold_pages 分页│
+│                                    writeScenarioInTx / loadScenario / 损坏  │
+│                                    即拒读（HASH_MISMATCH / CORRUPT_DB 等）  │
+│  src/shell/hfg_adapter.mjs      —— routeTier L0/L1/L2/L3 + validateCandidate│
+│                                    + replayRecorded（离线可复演）            │
+│                                    + computePrefixCacheKey（静态可缓存）     │
+└────────────────────────────────────────────────────────────────────────────┘
+                                    ▲ 单向调用
+┌────────────────────────────────────────────────────────────────────────────┐
+│  四层：Streams（三流 + 仲裁 + 文本触发）                                    │
+│  src/streams/protocol.mjs       —— 硬契约层 CONTRACT_PRIORITY (3/2/1)       │
+│                                    createProposal / isDominated / pareto /  │
+│                                    detectConflicts / runArbitration         │
+│  src/streams/author.mjs         —— 人心流：debt / relations / foreshadows    │
+│                                    computeSuspense / proposeAuthor / observe │
+│  src/streams/game.mjs           —— 无骰帕累托博弈流：                       │
+│                                    TABLE / computeLegalActions / frontier   │
+│                                    updateNpcBeliefs / buildActionEvents     │
+│  src/streams/simulation.mjs     —— 异速光锥：pendingDelays / jointBurst     │
+│                                    applyGameToSim / computeThirdOrderDiff   │
+│  src/streams/arbiter.mjs        —— stepThreeStreams + stepAutonomousTick    │
+│                                    projectThreeStreams（只读玩家视角）      │
+│  src/streams/text_trigger.mjs   —— evaluateTextTrigger / applyFiveDimRewards│
+│                                    隔离预演（before/after sha256 相等才通过）│
+└────────────────────────────────────────────────────────────────────────────┘
+                                    ▲ 单向调用
+┌────────────────────────────────────────────────────────────────────────────┐
+│  五层：IR（算子中间表示 + 六层解析 + 逆向三学）                              │
+│  src/ir/operator_ir.mjs         —— OPCODES 白名单 / compileOperator /       │
+│                                    inferOperators（4×3 REGISTRY）            │
+│                                    falsifyHypothesis（held-out 反例证伪）    │
+│  src/ir/life_triggers.mjs       —— parseTextToLogic（六层：指称/谓词/逻辑/  │
+│                                    时间/认知/未知空位）                     │
+│                                    deriveMinimalParams（外部覆盖冲突报错）    │
+│                                    build{Author,Game,Sim}LifeProposals      │
+│                                    REWARD_5D（material/relation/info/       │
+│                                    capability/institution）                │
+└────────────────────────────────────────────────────────────────────────────┘
+                                    ▲ 单向调用
+┌────────────────────────────────────────────────────────────────────────────┐
+│  六层：Core（纯内核，只读视图，唯一真理源）                                 │
+│  src/core/adt.mjs               —— ok/err/skip / isData / canonicalStringify│
+│                                    / sha256 / deepClone / deepFreeze        │
+│  src/core/origin_body.mjs       —— KINDS(5) / PRIMITIVES(8) / LODS(3)      │
+│                                    createOrigin / foldToCold / unfoldFromCold│
+│                                    computeNextWakeup（冷热压缩/校验哈希）    │
+│  src/core/kernel.mjs            —— 6 处理器：REGISTER_ORIGIN / ADD_HYPEREDGE│
+│                                    MUTATE_RESOURCE / FOLD_ORIGIN /           │
+│                                    ADVANCE_TICK / RECORD_FACT               │
+│                                    incrementalDerive / scratchDerive        │
+│                                    step / recomputeFromScratch（重放校验）  │
+│  src/core/views.mjs             —— projectFourViews（world/author/game/sim）│
+│                                    全部 deepFreeze deepClone；按 perspectiveId│
+│                                    与 discourseCursor 严格隔离可见性         │
+└────────────────────────────────────────────────────────────────────────────┘
+```
+
+**单向依赖 DAG**（`README.md` 原话）：`core → streams → ir → scenarios → shell → cli`。
+
+补充说明几个**已落地的关键不变量**（读代码亲证，非脑补）：
+
+- 内核 6 个 handler 之外**没有旁路写状态**：`sqlite_shell.dispatchBatchWithTx` 先 `step` 干跑全部事件，任一 reject 就整批 `ROLLBACK`；
+- 三流所有提案在 `createProposal` 里就被 `deepFreeze(deepClone(...))` 冻结，`runArbitration` 按 `priority` 分层、层内只看 `isDominated`、互为非支配者只能进 `groups`（前沿），绝不硬打分；
+- `simulation.mjs` 的 `applyGameToSim` 只由 **kernel 已扣的 worldState** 派生 `c1/c2/c3` 三条件，`jointBurst` 唯一一次落地受 `burstKeys` 去重保护（"至多二阶"硬红线，`BURST_DIFFUSION=3000`）；
+- `life_triggers.mjs` 的 `deriveMinimalParams` 里 `PARAM_CONFLICT` 是"外部 overlay 与解析值冲突立即报错"，`unknowns` 显式列出 `motivation/returnTick/resourceLeft` 三个未填槽——**这是"局部放大"的锚点**。
+
+---
+
+## 三、对照 18 个源码，直指当前 P1 的真实缺口与硬伤
+
+下面每一条都精确到 `文件名.函数名`，并按 USER [9]"随便加角色就能观察一生"和 [13]、[3]"断点续接+局部放大"及 `P2_SPHERE_WORLD_ROADMAP.md` 的验收项逐条对照。
+
+### A. "随便加角色就能观察一生"——多角色路径远未打通
+
+1. **`play.mjs` 的 `setPlay` 硬编码 PLAYER='aran'**：主路径 `SCENARIO` 里 `aran/lin/council` 三个 origin 写死，`person()` 里 `'aran'/'lin'/'council'` 三个字面量。**加第 4 个角色就得动 CLI 文件本身**——与"轻量级可插拔"正面冲突。
+2. **`relief_30m.mjs` 的 `KEYWORDS` 与 `ACTION_IDS` 全是 6 个硬编码**：`ACTION_IDS`、`plan()` 的 if-else 链锁定 6 决策，新角色/新行动一律走不进 `observe`/`evaluateEnding`。`SUBJECTS`、`BELIEF` 两张表也各锁 6 项。**目前没有"故事骨架 → 数据驱动场景表"的迁移层**，这正是 P2-A "rMCS 多逻辑域 + N 类客体格式"缺失的入口。
+3. **`origin_body.mjs` 的 `KINDS=['CHARACTER','NARRATOR','POV','INSTITUTION','FACTION']` 中 `NARRATOR/POV` 从未在任何代码里被 create**，也没有 `rule` 域的 origin（对比 P2-A 要"非人客体改变因果进程"——当前只有资源/义务，没有 DEVS 独立时钟、没有"水/天气/法律"式客体）。`philosophyLenses`、`tensions`、`deformation9` 等字段在 `createOrigin` 里被接受但**在 kernel 里没有任何 handler 消费它们**（`ADVANCE_TICK` 只看 obligations），属于"字段占了但语义空转"。
+
+### B. "断点续接与局部放大"——目前只到"整段重放"级别
+
+4. **没有"局部放大"入口**：`loadScenario` 只能整体恢复 `scenarioState`；`buildColdPages` 的冷热分页只是把 `observations` 按 `hotLimit=3` 切到 `scenario_cold_pages`，**但 `play.mjs` 的 `runRelief` 从未调用读冷页**（`loadScenario` 返回 `coldPages` 但 CLI 不消费）。即"局部放大看历史某一段"的链路**在代码里断了**。
+5. **`discourseCursor` 只在 `views.mjs:authorView` 里过滤 `eventLog`，但 `play.mjs` 从不传 `discourseCursor`**——四视图的"作者可指定回看时点"能力**造了但没接线**。USER [13]"意图上的断点重连和局部放大"目前只有"断点续接"落地。
+6. **`replayRecorded` 的 `recordedLog`** 只在 `hfg_adapter.mjs` 内部累积、从不落盘；一旦进程崩，LLM 层候选日志即丢。`replayRecorded`（离线重演 `HfgSession` 的关键能力）因此**在跨进程场景下形同虚设**。
+
+### C. 三流与文本触发的硬伤
+
+7. **`arbiter.mjs:streamProposals`**（内置 game/sim 提案）与 **`life_triggers.mjs` 的 `buildGameLifeProposals`**（文本触发提案）对 **同一个 `writeSet='game:life:...'`** 家族使用**两套 id 命名与两套 `idempotencyKey` 契约**，`runArbitration` 的 `dedupe` 只能按 `idempotencyKey` 去重，两套 key 前缀（`game:` vs `life:G4:`）**无法统一去重**——同一 tick 内文本触发与常规动作同时命中时，语义可能重复但仲裁不会发现。
+8. **`text_trigger.mjs` 的 `evaluateTextTrigger` 不写世界**（隔离预演 good），但 `relief_bridge.mjs:bridgeReliefToStreams` 只是把场景真实 debt/resentment **以赋值方式**写入 `streamState.author`——**这里没有走 `createProposal`、没有进仲裁、没有幂等键**。调用两次只靠"赋值而非累加"避免双计，但**一旦债被外部覆盖就不再可重放**（`stateHash` 会因 `streamState` 旁路注入而与 `replay` 结果背离）。这是 P1 目前**唯一的"影子状态"**，违背核心公理 1。
+9. **`AUTHOR` 关系键 `pairKey` 用 `|` 拼接**，而 origin `id` 是任意字符串（`createOrigin` 只校验 `isId`）——**若未来有 origin 名含 `|`，`pairKey` 会歧义**。目前只靠约定。
+10. **`protocol.mjs:runArbitration` 的 `READ_WRITE_CONFLICT` 判定依赖 `claimed` 的迭代顺序**（priority 降序 + id 升序），同一 priority 层内 `components` 的悬挂节点顺序未显式约束——虽然 `byId` 稳定化了，但**若某天新增流或改 priority 表，仲裁结果的可复现性需要靠契约测试兜底，目前测试不覆盖跨层读写冲突路径**。
+
+### D. Shell / 存档硬伤
+
+11. **`save_store.mjs` 的 `writeScenarioInTx` 注释明写"Cold pages are internally rebuilt on every save; external references to page_id are not guaranteed stable"**——当"局部放大"需要引用冷页时，**page_id 不稳定=引用失效**。USER "局部放大"这条路必须先在 schema 层加稳定键（如 `(save_id, seq)` 唯一约束已存在，但 `page_id` 是自增）。
+12. **`sqlite_shell.mjs` 的 `openReadOnlyDb` 返回的读连接虽有 `readers[]` 收集并在 `close` 时关闭，但 `replayWorld` 每次都新开连接**（`play.mjs:replayWorld`），**长会话会产生 O(n) 只读连接**（虽每次 `db.close` 在前述 `readers` 里兜底——但 `play.mjs` 的 `replayWorld` 里 `db` 未显式 close）。桌面交互没影响，多角色观察（一小时代握）会饮鸩止渴。
+13. **`play.mjs` 的 `persistAtomic`** 走 `dispatchBatchWithTx`，但 `runRelief` 里 `const resumed = existsSync(args.db)` 之后 `if (!resumed && shell.getSeq() > 0) throw`——**若 db 存在但只有 `events` 表无 `scenario_saves`（README 明说的合法错误路径），当前 `runRelief` 会走进 `loadScenario` 拿 `CORRUPT_DB/MISSING_SCHEMA` 退出**——语义正确，**但 `legacy` 模式走的是 `createShell` 而不是 `save_store`，两条启动路径对"db 已有事件"的处理口径不一致**。
+14. **HFG `computePrefixCacheKey` 造好了但 `callLlm` 从未传递结果**——`hfg_adapter.mjs` 里 `callLlm` 调用只传 `{ tier, cmd, view }`，`computePrefixCacheKey` 无调用者。**缓存前缀优化写了没接线**。
+
+### E. P2 路线的空白（对照 `P2_SPHERE_WORLD_ROADMAP.md`）
+
+15. **P2-A 的"rMCS 多逻辑域各自独立成立、冲突保留来源"**：当前 `PHILOSOPHY`/`LOGIC`/`THINKING` 三学只在 `operator_ir.mjs:inferOperators` 里对**个体观测日志**做逆向归类，**没有"多域同时成立、冲突共存"的一等公民表示**（`tensions` 字段造了但无消费）。
+16. **P2-B 的"DEVS 独立时钟 + 自体事件"**：`origin_body.mjs` 里 `localClock.rate` 已定义且 `createOrigin` 校验 `>=1`，但 `kernel.mjs:onAdvance` **从不按 `rate` 换算**（一律 `worldTick+delta`）——异速时钟目前是空字段。
+17. **P2-C 的"神经树状级联 / 未知者留史"**：`simulation.mjs` 的 `pendingDelays` 只对 `SECRET_AID` 一类事件做 2-tick 延迟，**没有通用级联**（需要把 `ADVANCE_TICK` 内所有 due 的 obligation 按来源派生级联），也**没有"不知情者留史"的表示**（`knowledge` 表只记录已知时刻，未记录的 origin 不落"未知"痕）。
+18. **P2-D 的"单次水域/环境变化贯穿三流 + 分支重演"**：目前 `replayRecorded` 能做单分支重演，但**没有分支 API**（没有"从 seq=X 分叉到 state Y 再继续"的入口）。
+
+---
+
+## 四、P1 独立演进路线（与 NewType 严格分离）
+
+分 5 个阶段（P1-S0…P1-S4），每阶段都能独立汇报、独立退火，不依赖 NewType 施工状态。**路线图内不再提"帝国/统御官"**，全部围绕"轻量化×可插拔×可断点续接×可局部放大×可观察一生"。
+
+### P1-S0 冻结现状 + 契约测试兜底（1 周）
+- 目标：把散落在 `play.mjs`/`relief_30m.mjs` 里的 6 条硬编码路径（`ACTION_IDS`/`KEYWORDS`/`SUBJECTS`/`BELIEF`/`person()`/`SCENARIO`）**抽成 `scenarios/relief30m.schema.json`**，用 `node:test` 补齐三流读写冲突、跨层仲裁、`PARAM_CONFLICT`、`COGNITIVE_LEAK`、`REPLAY_MISMATCH` 五类契约测试；把 `bridgeReliefToStreams` 改成**幂等写入（携带 `idempotencyKey`）+ 走 `runArbitration` + 落 `recordedLog`**，消除影子状态（对应缺口 #8）。
+- 验收：`replayWorld` 重放后 `stateHash` 与存档一致；`bridgeReliefToStreams` 二次调用 `stateHash` 不变且 `arbitration.accepted` 为空。
+
+### P1-S1 场景可插拔（"随便加角色就能观察"的第一形态）
+- 目标：见缺口 #1–#3。新增 `src/scenarios/scenario_loader.mjs`：读 `*.schema.json`（origin 表 + 行动表 + 结局表 + 关键词表 + 三流 overlay 表）→ 生成 `createScenario` 闭包；`play.mjs` 只调 `loader.load(name)`，`person()`/`KEYWORDS` 一律从 schema 取。**新增一个角色 = 加一段 JSON，不动 JS**。
+- 验收：新增第三个场景文件（如"双人协作 20 分钟"），只用 schema 改动跑通 `npm start -- --scenario xxx`。
+
+### P1-S2 局部放大与断点续接接线（补全缺口 #4–#6、#11）
+- 目标：
+  - `views.mjs:authorView` 的 `discourseCursor` 在 `play.mjs` 新增子命令 `zoom <seq> <tick>`——`projectFourViews(state, { discourseCursor: tick })` 返回一份冻结历史视图，`save_store` 的冷页要能按 `(save_id, seq)` 定址（补稳定键：**新增 `cold_page_stable_key TEXT UNIQUE` 列**），`loadScenario` 增加 `loadColdPage(saveId, seq)` 与 `loadScenarioAt(saveId, cursor)`。
+  - `hfg_adapter.mjs:recordedLog` 落 SQLite 表 `hfg_candidates(save_id, seq, tier, candidate_json, verdict)`——重启后 `replayRecorded` 用 DB 里的日志而非内存。
+  - `computePrefixCacheKey` **在 `callLlm` 里传递**进 `llm({ prefixCacheKey, ... })` 形参（这是缺口 #14 的直接修补）。
+- 验收：一段会话通过 `zoom 42 7` 拿到历史视图，其 `stateHash` 与 `eventLog` 对应行一致；进程 kill 后新进程 `replayRecorded` 从 DB 读候选日志保持 `REPLAY_MISMATCH` 为 0。
+
+### P1-S3 多域共存 + DEVS 异速时钟 + 通用级联（P2-A/B 落地）
+- 目标：对应缺口 #15–#17。
+  - `origin_body.mjs` 增设 `ruleDomains: [{ domainId, evaluator }]`（纯函数引用，`evaluator(world, origin) → { allow, reason }`，不写状态）；`kernel.mjs` 六个 handler 之外新增 `ASSERT_DOMAIN_CONFLICT` 处理器，把"两域同时成立但结论相反"记为**一等事实**（`status: 'contested'`），`views.world.facts` 原样保留双方 provenance——满足 P2-A "冲突保留来源不强行合总分"。
+  - `kernel.mjs:onAdvance` 改成按每个 origin 的 `localClock.rate` 累加 `localTick += delta / rate`（整数倍余数进 `pendingFraction`），兑现 DEVS 异速。
+  - `simulation.mjs` 增加 `cascadeFromDues(worldState, arrived)`：任一 arrived 事实若命中其他 origin 的 `obligations[].payload.cascadeKey`，重复调度——**有 `burstKeys` 限阶，仍守"至多二阶"红线**。
+  - 未知者留史：`knowledge` 表新增并行 `unknowns` 表（哪些 origin 在某 tick 之前**不知道** factId），冷页摘要里带上。
+- 验收：单个 `RECORD_FACT` 事件触发至少 2 tick 的连锁唤醒（`OBLIGATION_FIRED` 数 ≥3）；一场"水源污染"事实从 `POST_FACT` 起能贯穿 sim 的 due 唤醒、game 的 K_i 差集、author 的 suspense 三路。
+
+### P1-S4 三流闭环 + 分支重演 + 开源发布（P2-C/D 落地，与 NewType 直接分道）
+- 目标：
+  - `arbiter.mjs:stepThreeStreams` 增设 `branchFrom(seq)` 形参：以 `stateAtSeq`（由 `recomputeFromScratch(init, events[0..seq])` 计算，缓存进 `snapshots` 表）为起点，允许外部注入分叉事件——`unfoldOperator` 已支持白名单 opcode，直接复用。
+  - `life_triggers.mjs:parseTextToLogic` 的六层解析表保留，但**未知槽位（`unknowns`）开放为"局部放大锚点 API"**：`zoom` 时可指定 `unknown: { slot: 'returnTick', value: 5 }` 强制代入，`deriveMinimalParams` 已能处理 overlay 冲突——把这条路径在 CLI 打开展示"用户补一笔，骨架照抄"。
+  - 打包：`package.json` 加 `"bin": { "p1": "./src/cli/play.mjs" }`，README 增一节"用 schema 写你自己的 30 分钟"。
+- 验收：`--branch <seq> --inject '<op json>'` 能在一份存档上做两条互斥分支并存；两条分支重放 `stateHash` 各自稳定。
+
+### 三条可以从 NewType 沿用的**纯接口经验**（唯一跨项目条款）
+
+写在这里以明确边界——**只借接口形态，不借业务语义**：
+
+1. **`createProposal` 的字段契约校验表（`FIELD_CHECKS`）**：NewType 那边的 proposal 也是"declarative spec → 校验 → 冻结"的形态，P1 已在 `protocol.mjs` 落地同一模式；将来若要做"多策略/多代理提案"的统一入口，可以照搬 NewType 的 proposal 版本号 + `evidenceIds` 溯源形状。
+2. **`replayRecorded` 的日志重演契约**：NewType 侧对"长链重放"有更成熟的 `replayByTrace` 经验，P1 在 S2 落 DB 化 `hfg_candidates` 时，可直接沿用其"先验指纹→命中即缓存→否则重放"的三段式。
+3. **`validateCandidateProposal` 的白名单 + 认知泄漏双层挡板**：NewType 对"agent 越权产出证据"的对策（见 USER [7] `pao_bridge 防自产证据/TOCTOU`）在 P1 里就是当前的 `MINTING_KEYS` + `COGNITIVE_LEAK` 双重守卫；未来新增 opcode 时**必须同步更新 `OPCODES` 和 dry-run 分支**，这条工程纪律可直接沿用 NewType 的"契约校验器 + 结构化日志"经验。
+
+**除以上三条接口经验外，P1 与 NewType 再无共享代码、共享实体、共享运行形态。** P1 的落地物永远是"一个 6 幕场景 JSON + 一条确定性骨架 + 一个可选语言编码器 + 一份 WAL 存档"；NewType 那边无论是帝国、统御官还是长链代理，都与本图无关。
+
+---
+
+**尾声一句**：USER 说的"把骨架外化，只读就好了，事实→语言编码"——P1 目前**已经用 18 个文件做到了 70%**：`kernel.step` 是骨架、`projectFourViews` 是只读、`hfg_adapter.routeTier` 是语言编码器的接线口。缺的是把"随便加角色/局部放大/异速域/分支重演"这四个动作**从硬编码里挖出来变成 schema 与 API**。按 P1-S0→S4 五步走完，P1 就是那份"轻量级开源、可断点、可放大、可观察一生"的世界引擎——**独立地**，不拉 NewType 一寸地。

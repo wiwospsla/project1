@@ -1,0 +1,12 @@
+{
+  "name": "project1",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "dependencies": {},
+  "scripts": {
+    "start": "node src/cli/play.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

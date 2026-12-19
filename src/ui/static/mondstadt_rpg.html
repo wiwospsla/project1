@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>蒙德风花节剧场</title>
+<link rel="stylesheet" href="./mondstadt_rpg.css">
+<script type="module" src="./mondstadt_rpg.js"></script>
+</head>
+<body>
+<main id="theater" class="rpg-theater festival-theater" aria-label="蒙德风花节剧场">
+<section id="festival-stage" class="festival-stage" aria-label="风花节舞台">
+<img id="stage-bg" class="stage-bg" alt="" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<img id="rival-portrait" class="rival-portrait" alt="对话对象立绘"
+src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<img id="player-avatar" class="player-avatar" alt="玩家头像"
+src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<div id="festival-strip" class="festival-strip" role="banner">
+<span id="festival-act" class="festival-act">第 1 幕 · 启</span>
+<span id="festival-slot" class="festival-slot">黄昏时段</span>
+<span id="viewer-label" class="viewer-label">视角: player</span>
+</div>
+</section>
+<section id="dialogue-box" class="dialogue-box" aria-labelledby="dialogue-speaker">
+<strong id="dialogue-speaker">风花节剧场</strong>
+<p id="dialogue-text" aria-live="polite" aria-atomic="true">
+风花节开始了。你可以答应邀约，改约时段，听传闻，或见证他人约定。
+</p>
+<p id="dialogue-causal" class="dialogue-causal" aria-live="polite" hidden></p>
+</section>
+<section id="festival-command-bar" class="festival-command-bar" aria-label="风花节指令">
+<div id="invite-list" class="invite-list" role="group" aria-label="当前邀约"></div>
+<div id="poem-bar" class="poem-bar" role="group" aria-labelledby="poem-label">
+<span id="poem-label">献上风花诗签</span>
+<input id="poem-input" type="text" placeholder="写一句风花诗签" maxlength="140">
+<input id="poem-tags" type="text" placeholder="意象标签，逗号分隔如 poem,wind" maxlength="140">
+<button type="button" id="btn-submit-poem">献上诗签</button>
+</div>
+<div class="festival-tools" role="group" aria-label="剧场与显示设置">
+<button type="button" id="btn-advance-act">推进幕次</button>
+<button type="button" id="btn-fest-reset">重开节庆</button>
+<button type="button" id="btn-toggle-detail" aria-controls="detail-drawer" aria-expanded="false">结算详情</button>
+<button type="button" id="btn-toggle-director" aria-controls="governor-hud" aria-expanded="false">导演 / 素材 / 调参</button>
+</div>
+</section>
+<section id="detail-drawer" class="detail-drawer" aria-labelledby="detail-title" hidden>
+<h2 id="detail-title">结算详情</h2>
+<section aria-labelledby="detail-commitments-title">
+<h3 id="detail-commitments-title">当前约定</h3>
+<div id="detail-commitments" aria-live="polite">节庆刚刚开始，选择行动后将在这里显示约定。</div>
+</section>
+<section aria-labelledby="detail-memory-title">
+<h3 id="detail-memory-title">记忆窗回响</h3>
+<div id="detail-memory" aria-live="polite">记忆窗尚未记录任何回响。</div>
+</section>
+<section aria-labelledby="detail-causal-title">
+<h3 id="detail-causal-title">因果链</h3>
+<div id="detail-causal" aria-live="polite">因果链将在这里显示事件的缘由。</div>
+</section>
+<section aria-labelledby="detail-facts-title">
+<h3 id="detail-facts-title">有权看到的事实</h3>
+<div id="detail-facts" aria-live="polite">根据当前视角，你可以看到的事实将在这里显示。</div>
+</section>
+</section>
+<aside id="governor-hud" class="governor-hud director-mode" aria-labelledby="director-title" hidden inert>
+<header class="director-header">
+<h2 id="director-title">导演 / 素材 / 调参模式</h2>
+<p>管理本地素材、配置主体哲学、调整文本映射，或检查叠置特征。再次点击导演按钮可收起此面板。</p>
+<output id="world-hash-badge" class="badge">Tick 0 · Hash —</output>
+</header>
+<section id="asset-upload-panel" class="director-panel" aria-labelledby="asset-upload-title">
+<h3 id="asset-upload-title">本地素材上传与槽位绑定</h3>
+<label for="asset-slot">素材槽位</label>
+<select id="asset-slot" name="assetSlot">
+<option value="bg">背景</option>
+<option value="portrait">立绘</option>
+<option value="avatar">头像</option>
+</select>
+<label for="asset-file">选择本地图片</label>
+<input id="asset-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif">
+<button type="button" id="btn-asset-upload">上传并绑定槽位</button>
+<output id="asset-status"></output>
+</section>
+<section id="actor-phil-panel" class="director-panel" aria-labelledby="actor-phil-title">
+<h3 id="actor-phil-title">主体逻辑/哲学输入解析与自动演化</h3>
+<label for="phil-actor">选择主体</label>
+<select id="phil-actor" name="philActor">
+<option value="venti">温迪</option>
+<option value="jean">琴</option>
+<option value="kaeya">凯亚</option>
+<option value="flora">芙罗拉</option>
+<option value="player">玩家</option>
+</select>
+<label for="phil-text">主体逻辑/哲学</label>
+<input id="phil-text" type="text" placeholder="输入主体逻辑/哲学，如：自由表达优先，追求诗歌灵感，敢于改约"
+value="自由表达优先，追求诗歌灵感，敢于改约" maxlength="140">
+<button type="button" id="btn-phil-apply">解析并配置主体</button>
+<button type="button" id="btn-auto-tick">按哲学自动演化一拍</button>
+<output id="phil-status" aria-live="polite"></output>
+</section>
+<section id="text-mapping-panel" class="director-panel" aria-labelledby="text-mapping-title">
+<h3 id="text-mapping-title">文本映射 · 五维参数</h3>
+<div class="parameter-fields">
+<label for="tm-pov">叙述视角</label>
+<select id="tm-pov" name="pov">
+<option value="observer" selected>旁观者</option>
+<option value="first_person">第一人称</option>
+<option value="tactical">战术视角</option>
+</select>
+<label for="tm-causal">因果说明</label>
+<select id="tm-causal" name="causalLayer">
+<option value="hidden">隐藏</option>
+<option value="summary" selected>摘要</option>
+<option value="full">完整</option>
+</select>
+<label for="tm-detail">叙述详略</label>
+<select id="tm-detail" name="detail">
+<option value="terse">简短</option>
+<option value="normal" selected>标准</option>
+<option value="rich">丰富</option>
+</select>
+<label for="tm-memory">记忆回合数（1 至 10）</label>
+<input id="tm-memory" name="memory" type="number" min="1" max="10" step="1" value="3" required>
+<label for="tm-focus">叙述重点</label>
+<select id="tm-focus" name="focus">
+<option value="all" selected>全部</option>
+<option value="promise">约定</option>
+<option value="witness">见证</option>
+<option value="rumor">传闻</option>
+</select>
+</div>
+<button type="button" id="btn-tm-apply">应用文本映射</button>
+<output id="tm-status" aria-live="polite"></output>
+</section>
+<section id="overlay-panel" class="director-panel" aria-labelledby="overlay-title">
+<h3 id="overlay-title">叠置特征索引诊断</h3>
+<label for="ov-conds">叠置条件（JSON）</label>
+<input id="ov-conds" type="text" value='[{"feature":"slot","value":"dusk"},{"feature":"tag","value":"music"}]' maxlength="280">
+<button type="button" id="btn-ov-run">运行叠置筛选诊断</button>
+<pre id="ov-out" aria-live="polite"></pre>
+</section>
+<section id="viewer-panel" class="director-panel" aria-labelledby="viewer-title">
+<h3 id="viewer-title">视角切换（验证隐私隔离）</h3>
+<label for="viewer-select">视角</label>
+<select id="viewer-select" name="viewer">
+<option value="player" selected>玩家</option>
+<option value="actor_b">角色 B</option>
+</select>
+</section>
+</aside>
+</main>
+<script type="module">
+const byId=(id)=>document.getElementById(id);
+const director=byId("governor-hud");
+const drawer=byId("detail-drawer");
+const directorButton=byId("btn-toggle-director");
+const detailButton=byId("btn-toggle-detail");
+function setPanel(button,panel,open){
+panel.hidden=!open;
+if(panel===director)panel.inert=!open;
+button.setAttribute("aria-expanded",String(open));
+}
+function bindPanel(button,panel){
+let wasHidden=panel.hidden;
+button.addEventListener("click",()=>{wasHidden=panel.hidden;},true);
+button.addEventListener("click",()=>{
+if(panel.hidden===wasHidden){setPanel(button,panel,wasHidden);}
+else{setPanel(button,panel,!panel.hidden);}
+});
+}
+bindPanel(detailButton,drawer);
+bindPanel(directorButton,director);
+if(new URLSearchParams(window.location.search).get("debug")==="1"){
+setPanel(directorButton,director,true);
+}
+byId("btn-tm-apply").addEventListener("click",()=>{
+if(!byId("tm-memory").checkValidity())return;
+byId("dialogue-causal").hidden=byId("tm-causal").value==="hidden";
+});
+</script>
+</body>
+</html>
