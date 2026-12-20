@@ -1,0 +1,64 @@
+{
+  "schema": "shared.lifecycle_contract.v1",
+  "version": 6,
+  "repo": "project1_rp",
+  "levels": ["L0", "L1", "L2", "L3", "L4"],
+  "modes": ["SUSPEND", "EXPLORE", "CORRECT", "COMMIT", "AUDIT", "REFLECT"],
+  "modeContracts": {
+    "SUSPEND": { "entry": "blocked", "exit": "unblocked" },
+    "EXPLORE": { "entry": "unknown", "exit": "evidence" },
+    "CORRECT": { "entry": "failed_or_broken_promise", "exit": "verifiedFix" },
+    "COMMIT": { "entry": "ready", "exit": "actionReceipt" },
+    "AUDIT": { "entry": "executed", "exit": "auditResult" },
+    "REFLECT": { "entry": "passed", "exit": "regressionTest" }
+  },
+  "theories": [
+    {
+      "id": "windblume_non_combat",
+      "doc": "双仓全盘复盘与P1三流随时博弈总论.txt",
+      "stage": "S4_BUILD",
+      "handler": "src/core/festival_kernel.mjs",
+      "test": "test/festival.double-booking.test.mjs",
+      "status": "wired"
+    },
+    {
+      "id": "emergence_potential_field",
+      "doc": "NewType_P1_多发生器自然发生算法与气泡分支总案.txt",
+      "stage": "S4_BUILD",
+      "handler": "src/core/emergence_engine.mjs",
+      "test": "test/emergence.engine.test.mjs",
+      "status": "wired"
+    },
+    {
+      "id": "event_director_stag_hunt",
+      "doc": "双仓全盘复盘与P1三流随时博弈总论.txt",
+      "stage": "S5_VERIFY",
+      "handler": "src/core/event_director.mjs",
+      "test": "test/event_director_and_minigame.test.mjs",
+      "status": "wired"
+    },
+    {
+      "id": "independent_event_chunks_bgm",
+      "doc": "NewType_世界层_表征_潜意识_主体缺失总论.txt",
+      "stage": "S6_VETO",
+      "handler": "src/ui/mondstadt_rpg_server.mjs",
+      "test": "test/festival.chunks_and_bgm.test.mjs",
+      "status": "wired"
+    }
+  ],
+  "maturityAttestation": {
+    "honestDerivedLevel": "L2",
+    "verifiedDimensions": [
+      "correctness",
+      "persistence_recovery",
+      "independent_chunks_backup",
+      "local_assets_bgm",
+      "ux_real_pointer"
+    ],
+    "knownGaps": [
+      "default_player_screen_missing_direct_storylet_and_stag_hunt",
+      "no_multi_user_auth_or_online_sync",
+      "legacy_duel_layer_b_retained_for_existing_tests"
+    ]
+  }
+}
