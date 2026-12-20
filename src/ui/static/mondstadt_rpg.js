@@ -630,6 +630,44 @@ function bindTheater() {
     if ($('btn-quick-coop')) bindOp('btn-quick-coop', 'quick-play-out', () => quickStag('cooperate'));
     if ($('btn-quick-solo')) bindOp('btn-quick-solo', 'quick-play-out', () => quickStag('solo'));
   }
+  loadDailyRhythm();
+  if ($('btn-txt-preview')) {
+    bindOp('btn-txt-preview', 'txt-draft-status', async () => {
+      const text = $('txt-draft-input')?.value || '';
+      const d = await post('/api/festival/txt-draft/preview', { text });
+      state.lastTxtDraft = d;
+      const confBtn = $('btn-txt-confirm');
+      if (confBtn) confBtn.disabled = !(d.proposals && d.proposals.length > 0);
+      return `预览完成：提案 ${d.summary.proposalCount} 条 ｜ 原文保留 ${d.summary.rawCount} 条（未改存档）`;
+    });
+  }
+  if ($('btn-txt-confirm')) {
+    bindOp('btn-txt-confirm', 'txt-draft-status', async () => {
+      const prop = state.lastTxtDraft?.proposals?.[0];
+      if (!prop) throw new Error('请先预览生成有效提案。');
+      const r = await post('/api/festival/txt-draft/confirm', { proposal: prop });
+      await loadAll();
+      await loadDailyRhythm();
+      return `已安全导入独立事件：${r.inviteId}`;
+    });
+  }
+}
+async function loadDailyRhythm() {
+  const out = $('daily-rhythm-out');
+  if (!out) return;
+  try {
+    const t = Math.floor((Date.now() / 60000) % 10000);
+    const d = await req(`/api/festival/daily?t=${t}`, { cache: 'no-store' });
+    const s = d.snapshot || {};
+    const chips = [
+      ['活力', s.vitality], ['松弛', s.ease], ['熟稔', s.warmth], ['传闻余热', s.buzz],
+      ['主干态', d.branch?.mode || 'DAILY']
+    ].map(([k, v]) => el('span', `${k}: ${v}`, { class: 'rm-chip ' + (v === 'GAME' ? 'warn' : 'on') }));
+    out.replaceChildren(...chips);
+    if ($('daily-mood-line')) $('daily-mood-line').textContent = s.moodLine || '微风拂过广场，日常稳态运行中。';
+  } catch (e) {
+    if ($('daily-mood-line')) $('daily-mood-line').textContent = e.message || String(e);
+  }
 }
 function init() {
   bindTheater();

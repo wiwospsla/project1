@@ -46,6 +46,13 @@ import {
   extractCandidateProposition,
   evaluatePropositionChain
 } from '../core/event_director.mjs';
+import {
+  createDailyRhythmState,
+  applyDailyEvent,
+  snapshotDailyRhythm,
+  advanceStoryOrGame,
+  parseCasualTxtToDraft
+} from '../core/slice_of_life.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -240,6 +247,11 @@ export function createMondstadtRpgServer({
   }
   let directorState = getKv('director_state', createDirectorState());
   let trustBelief = getKv('director_trust', 0.5);
+  let dailyState = getKv('daily_rhythm_state', createDailyRhythmState({ t0: 0 }));
+  function saveDaily(next) {
+    setKv('daily_rhythm_state', next);
+    dailyState = next;
+  }
   function saveDirector(state, belief = trustBelief) {
     transaction(() => {
       setKv('director_state', state);
@@ -498,6 +510,56 @@ export function createMondstadtRpgServer({
       if (method === 'GET' && pathname === '/api/festival/narrative-graph') {
         const actorFilter = parsedUrl.searchParams.get('actorFilter') || 'all';
         return sendJson(response, 200, computeNarrativeDispatchChain(festivalState, { actorFilter }));
+      }
+
+      if (method === 'GET' && pathname === '/api/festival/daily') {
+        const t = Number(parsedUrl.searchParams.get('t') || 0);
+        const snap = snapshotDailyRhythm(dailyState, t);
+        const branch = advanceStoryOrGame({
+          hasConflict: Boolean(festivalState.facts?.some((f) => f.kind === 'BROKEN_PROMISE')),
+          slot: festivalState.commitments?.dusk ? 'dusk' : 'morning',
+          trustBelief
+        });
+        return sendJson(response, 200, { ok: true, snapshot: snap, branch });
+      }
+
+      if (method === 'POST' && pathname === '/api/festival/daily/event') {
+        const body = await readBody(request);
+        const next = applyDailyEvent(dailyState, body);
+        saveDaily(next);
+        return sendJson(response, 200, { ok: true, snapshot: snapshotDailyRhythm(next, body.t || 0) });
+      }
+
+      if (method === 'POST' && pathname === '/api/festival/txt-draft/preview') {
+        const body = await readBody(request);
+        const draft = parseCasualTxtToDraft(String(body.text ?? ''));
+        return sendJson(response, draft.ok ? 200 : 400, draft);
+      }
+
+      if (method === 'POST' && pathname === '/api/festival/txt-draft/confirm') {
+        const body = await readBody(request);
+        const prop = body.proposal;
+        if (!prop || !prop.inviteId || !prop.quote) {
+          return sendJson(response, 400, { ok: false, code: 'INVALID_PROPOSAL' });
+        }
+        const invObj = {
+          id: String(prop.inviteId),
+          title: String(prop.title || prop.quote.slice(0, 18)),
+          slot: prop.slot === 'dusk' ? 'dusk' : 'morning',
+          visibility: 'public',
+          rumor: String(prop.rumor || prop.quote),
+          truth: String(prop.quote),
+          tags: ['txt_import']
+        };
+        const tempState = Object.freeze({
+          ...festivalState,
+          invites: Object.freeze([...festivalState.invites.filter((i) => i.id !== invObj.id), invObj])
+        });
+        const exp = exportEventSnapshotChunk(tempState, { inviteId: invObj.id });
+        const imp = exp.ok ? importEventSnapshotChunk(festivalState, exp.chunk) : exp;
+        if (!imp.ok) return sendJson(response, 400, imp);
+        saveFestival(imp.state);
+        return sendJson(response, 200, { ok: true, inviteId: imp.inviteId, ...festivalSnapshot('player') });
       }
 
       if (method === 'POST' && pathname === '/api/festival/action') {
