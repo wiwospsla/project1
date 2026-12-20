@@ -171,6 +171,13 @@ async function loadAll() {
     await loadDirector().catch(e => { $('dir-offer-out').textContent = e.message ?? String(e); });
   }
 }
+function playBgm(url, refresh = false) {
+  const player = $('bgm-player');
+  if (!player || !url) return;
+  if (!refresh && player.getAttribute('src') === url) return;
+  player.src = url;
+  player.play()?.catch(() => {});
+}
 function renderAll() {
   const fest = state.fest ?? {};
   const view = fest.view ?? {};
@@ -179,6 +186,7 @@ function renderAll() {
   if (slots.bg?.url) $('stage-bg').src = slots.bg.url;
   if (slots.portrait?.url) $('rival-portrait').src = slots.portrait.url;
   if (slots.avatar?.url) $('player-avatar').src = slots.avatar.url;
+  if (slots.bgm?.url) playBgm(slots.bgm.url);
   const actNum = fest.currentAct ?? fest.act ?? 1;
   const actNames = ['', '启', '会', '散'];
   if ($('festival-act')) $('festival-act').textContent = `第 ${actNum} 幕 · ${actNames[actNum] ?? ''}`;
@@ -205,9 +213,9 @@ function renderInvites(invites) {
     const slotBadge = el('span', `时段 ${inv.slot ?? '?'}`, { class: 'slot-badge' });
     const rumorEl = el('div', `传闻：${plain(inv.rumor ?? '无')}`, { class: 'invite-rumor' });
     const nodes = [title, slotBadge, rumorEl];
-    if (inv.visibility === 'private') nodes.push(el('span', '私密', { class: 'privacy-badge' }));
     const committed = inv.committed ?? false;
     const observed = inv.observed ?? false;
+    if (inv.visibility === 'private') nodes.push(el('span', '私密', { class: 'privacy-badge' }));
     if (committed || observed) {
       const truthEl = el('div', `真相：${plain(inv.truth ?? '未知')}`, { class: 'invite-truth' });
       nodes.push(truthEl);
@@ -337,6 +345,7 @@ async function uploadAsset() {
     if (slot === 'bg') $('stage-bg').src = url;
     if (slot === 'portrait') $('rival-portrait').src = url;
     if (slot === 'avatar') $('player-avatar').src = url;
+    if (slot === 'bgm') playBgm(url, true);
   } else { await loadAll(); }
   return `素材上传成功：${file.name}`;
 }
@@ -381,6 +390,44 @@ async function runOverlay() {
   const data = await post('/api/festival/overlay', { conditions, opts: { mode: 'explain' } });
   return fmt(data);
 }
+function fetchChunk(inviteId) {
+  return req(`/api/festival/chunk/export?inviteId=${encodeURIComponent(inviteId)}`, { cache: 'no-store' });
+}
+async function exportChunk() {
+  const data = await fetchChunk($('chunk-invite-id').value);
+  $('chunk-json').value = JSON.stringify(data.chunk, null, 2);
+  return '已导出 ' + data.chunk.inviteId + ' (sha=' + data.chunk.sha256.slice(0, 8) + ')';
+}
+async function detachChunk() {
+  const inviteId = $('chunk-invite-id').value;
+  await post('/api/festival/chunk/detach', { inviteId });
+  await loadAll();
+  return '已摘出 ' + inviteId;
+}
+async function importChunk() {
+  const chunk = JSON.parse($('chunk-json').value);
+  const data = await post('/api/festival/chunk/import', { chunk });
+  await loadAll();
+  return '已安全导入 ' + data.inviteId;
+}
+async function mergeChunks() {
+  const [c1, c2] = await Promise.all([
+    fetchChunk('inv_dusk_bard'),
+    fetchChunk('inv_morning_poem')
+  ]);
+  const data = await post('/api/festival/chunk/merge', {
+    chunks: [c1.chunk, c2.chunk], bundleTitle: '风花双事件合辑'
+  });
+  const bundle = data.bundle ?? data;
+  $('chunk-json').value = JSON.stringify(bundle, null, 2);
+  return '已合并 2 个独立事件包';
+}
+async function splitChunk() {
+  const bundle = JSON.parse($('chunk-json').value);
+  const res = await post('/api/festival/chunk/split', { bundle });
+  $('chunk-json').value = JSON.stringify(res.chunks[0], null, 2);
+  return '已拆回 ' + res.chunks.length + ' 个单事件快照';
+}
 function viewerChange() { state.viewerId = $('viewer-select').value; enqueue(() => loadAll()); }
 function init() {
   if (new URLSearchParams(window.location.search).get('debug') === '1') {
@@ -400,6 +447,14 @@ function init() {
   bindOp('btn-auto-tick', 'phil-status', autoTick);
   bindOp('btn-tm-apply', 'tm-status', applyTM);
   bindOp('btn-ov-run', 'ov-out', runOverlay);
+  if ($('event-chunk-panel')) {
+    const statusId = $('chunk-status') ? 'chunk-status' : 'chunk-out';
+    bindOp('btn-chunk-export', statusId, exportChunk);
+    bindOp('btn-chunk-detach', statusId, detachChunk);
+    bindOp('btn-chunk-import', statusId, importChunk);
+    bindOp('btn-chunk-merge', statusId, mergeChunks);
+    bindOp('btn-chunk-split', statusId, splitChunk);
+  }
   if ($('emergence-panel')) {
     bindOp('btn-em-refresh', 'em-status', loadEmergence);
     bindOp('btn-em-step5', 'em-status', () => updateEmergence('/api/emergence/step', {
