@@ -1,417 +1,318 @@
+/* X / Linear minimalist obsidian-champagne constellation aesthetic for Mondstadt Windblume */
 :root {
---slate-teal: #2a4a5a;
---deep-teal: #1e3a47;
---parchment: #f4ead5;
---warm-cream: #fef9f0;
---gold-border: #d4a574;
---amber-accent: #e8a547;
---dandelion: #f7c95c;
---text-dark: #2d1f1a;
---text-mid: #5a4a3f;
---shadow-soft: rgba(42, 58, 71, 0.15);
---director-slate: #374455;
---director-amber: #c89548;
+  --bg-void: #07090d;
+  --bg-panel: #0e1219;
+  --bg-elev: #141a24;
+  --line-hair: rgba(255, 255, 255, 0.09);
+  --line-gold: rgba(212, 178, 114, 0.42);
+  --text-main: #f4f5f7;
+  --text-muted: #98a2b3;
+  --gold: #d4b272;
+  --gold-soft: rgba(212, 178, 114, 0.14);
+  --teal: #57c5b6;
+  --rose: #e87a7a;
 }
 
-* {
-box-sizing: border-box;
-}
-
-[hidden] {
-display: none !important;
-}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 body {
-margin: 0;
-padding: 0;
-font-family: 'Georgia', 'Times New Roman', serif;
-background: linear-gradient(to bottom, var(--slate-teal), var(--deep-teal));
-color: var(--text-dark);
-min-height: 100vh;
-overflow-x: hidden;
+  margin: 0;
+  background: var(--bg-void);
+  color: var(--text-main);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  min-height: 100vh;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
 }
 
-#theater,
-.rpg-theater,
-.festival-theater {
-width: 100%;
-max-width: 100%;
-min-height: 100vh;
-display: flex;
-flex-direction: column;
-padding: 0;
-margin: 0;
-background: linear-gradient(135deg, var(--slate-teal) 0%, var(--deep-teal) 100%);
+/* Fullscreen Hero Splash with dramatic zoom-in transition */
+.hero-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 35%, #162030 0%, #07090d 72%);
+  overflow: hidden;
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.55s ease;
 }
+.hero-splash.zoom-out { transform: scale(1.22); opacity: 0; pointer-events: none; }
+.hero-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.42; }
+.hero-vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 45%, rgba(7,9,13,0.22) 0%, rgba(7,9,13,0.88) 78%);
+}
+.hero-content {
+  position: relative;
+  z-index: 2;
+  max-width: 680px;
+  padding: 2rem 1.5rem;
+  text-align: center;
+}
+.hero-eyebrow, .section-eyebrow {
+  font-size: 0.72rem;
+  letter-spacing: 0.22em;
+  color: var(--gold);
+  text-transform: uppercase;
+  margin: 0 0 0.9rem;
+}
+.hero-title {
+  margin: 0 0 1rem;
+  font-size: clamp(2.4rem, 7vw, 4.4rem);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--text-main);
+}
+.hero-subtitle {
+  margin: 0 auto 2rem;
+  max-width: 520px;
+  font-size: 0.96rem;
+  line-height: 1.75;
+  color: var(--text-muted);
+}
+.hero-actions { display: flex; flex-wrap: wrap; gap: 0.85rem; justify-content: center; }
+.btn-primary-hero, .btn-ghost-hero {
+  border-radius: 999px;
+  padding: 0.78rem 2rem;
+  font-size: 0.92rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition: transform 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+}
+.btn-primary-hero { background: var(--text-main); color: var(--bg-void); border: 1px solid var(--text-main); }
+.btn-primary-hero:hover { background: var(--gold); border-color: var(--gold); transform: translateY(-1px); }
+.btn-ghost-hero { background: transparent; color: var(--text-main); border: 1px solid var(--line-gold); }
+.btn-ghost-hero:hover { background: var(--gold-soft); }
 
+/* Main Theater */
+#theater, .rpg-theater, .festival-theater {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 0 1rem 3rem;
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.55s ease;
+}
+.theater-hidden { opacity: 0; transform: scale(0.96); }
+.theater-entered { opacity: 1; transform: scale(1); }
+
+.topbar-minimal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--line-hair);
+}
+.brand-mark { font-size: 1rem; font-weight: 600; letter-spacing: 0.14em; color: var(--text-main); }
+.topbar-status, .festival-strip { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+.festival-act, .festival-slot, .viewer-label, .expression-badge {
+  font-size: 0.76rem;
+  padding: 0.24rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--line-hair);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+}
+.expression-badge { border-color: var(--line-gold); color: var(--gold); }
+
+/* Constellation Event Graph */
+.constellation-section {
+  margin-top: 1.15rem;
+  background: radial-gradient(circle at 22% 20%, rgba(44, 62, 92, 0.35), transparent 55%),
+              radial-gradient(circle at 80% 75%, rgba(212, 178, 114, 0.12), transparent 52%),
+              var(--bg-panel);
+  border: 1px solid var(--line-hair);
+  border-radius: 16px;
+  padding: 1rem;
+  overflow: hidden;
+}
+.constellation-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+.story-stage-strip { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.stage-pill {
+  font-size: 0.7rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid var(--line-hair);
+  color: var(--text-muted);
+}
+.constellation-canvas { position: relative; width: 100%; }
+.constellation-svg { width: 100%; height: auto; display: block; min-height: 220px; }
+.star-edge { stroke: rgba(212, 178, 114, 0.32); stroke-width: 1.4; }
+.star-edge.broken { stroke: rgba(232, 122, 122, 0.68); stroke-dasharray: 5 4; }
+.star-edge-label { fill: #98a2b3; font-size: 11px; }
+.star-node { cursor: pointer; }
+.star-node circle.core { fill: var(--bg-elev); stroke: var(--gold); stroke-width: 2; transition: r 0.2s ease; }
+.star-node.stage-committed circle.core { stroke: var(--teal); fill: rgba(87, 197, 182, 0.16); }
+.star-node.stage-broken circle.core { stroke: var(--rose); fill: rgba(232, 122, 122, 0.16); }
+.star-node text.label { fill: var(--text-main); font-size: 13px; font-weight: 500; }
+.star-node text.sub { fill: var(--text-muted); font-size: 11px; }
+
+.node-bubble {
+  margin-top: 0.75rem;
+  background: rgba(14, 18, 25, 0.96);
+  border: 1px solid var(--line-gold);
+  border-radius: 14px;
+  padding: 0.95rem 1.05rem;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+}
+.node-bubble strong { display: block; font-size: 1rem; color: var(--gold); margin-bottom: 0.35rem; }
+.node-bubble p { margin: 0.22rem 0; font-size: 0.85rem; color: var(--text-muted); }
+.bubble-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-top: 0.75rem; }
+
+/* Stage & Differential Portrait Rack */
 .festival-stage {
-position: relative;
-width: 100%;
-max-width: 100%;
-min-height: 60vh;
-display: flex;
-flex-direction: column;
-align-items: center;
-justify-content: center;
-padding: 2rem 1rem;
-overflow: hidden;
-background: linear-gradient(to bottom, rgba(244, 234, 213, 0.1), rgba(244, 234, 213, 0.05));
+  position: relative;
+  margin-top: 1rem;
+  border: 1px solid var(--line-hair);
+  border-radius: 16px;
+  padding: 1.4rem 1rem;
+  background: var(--bg-panel);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
 }
-
-#stage-bg,
-.stage-bg {
-position: absolute;
-top: 0;
-left: 0;
-width: 100%;
-height: 100%;
-z-index: 0;
-background: radial-gradient(circle at 50% 30%, var(--dandelion) 0%, transparent 50%);
-opacity: 0.2;
+#stage-bg, .stage-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.22; }
+.portrait-rack {
+  position: relative; z-index: 1; display: flex; gap: 1.5rem;
+  align-items: flex-end; justify-content: center; flex-wrap: wrap;
 }
-
-#rival-portrait,
-.rival-portrait {
-width: 10rem;
-height: 10rem;
-border-radius: 50%;
-border: 0.25rem solid var(--gold-border);
-background: var(--parchment);
-box-shadow: 0 0.5rem 1.5rem var(--shadow-soft);
-margin-bottom: 1.5rem;
-z-index: 1;
-object-fit: cover;
+.portrait-card, .avatar-card { display: flex; flex-direction: column; align-items: center; gap: 0.4rem; }
+#rival-portrait, .rival-portrait {
+  width: 116px; height: 116px; border-radius: 50%; object-fit: cover;
+  border: 1.5px solid var(--gold); background: var(--bg-elev);
 }
-
-#player-avatar,
-.player-avatar {
-width: 8rem;
-height: 8rem;
-border-radius: 50%;
-border: 0.25rem solid var(--amber-accent);
-background: var(--warm-cream);
-box-shadow: 0 0.5rem 1rem var(--shadow-soft);
-z-index: 1;
-object-fit: cover;
+#player-avatar, .player-avatar {
+  width: 82px; height: 82px; border-radius: 50%; object-fit: cover;
+  border: 1.5px solid rgba(255, 255, 255, 0.24); background: var(--bg-elev);
 }
+.portrait-caption { font-size: 0.74rem; color: var(--text-muted); }
+.expression-switcher { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 0.4rem; justify-content: center; }
+.expression-switcher button { padding: 0.3rem 0.75rem; font-size: 0.76rem; }
+.expression-switcher button[aria-pressed="true"] { background: var(--gold); color: var(--bg-void); border-color: var(--gold); }
 
-.festival-strip {
-display: flex;
-flex-wrap: wrap;
-gap: 0.75rem;
-padding: 1rem;
-max-width: 100%;
-min-width: 0;
-justify-content: center;
+/* Restrained Dialogue Box (normal flow - NEVER fixed over buttons!) */
+#dialogue-box, .dialogue-box {
+  position: relative;
+  margin-top: 1rem;
+  background: var(--bg-panel);
+  border: 1px solid var(--line-hair);
+  border-left: 3px solid var(--gold);
+  border-radius: 12px;
+  padding: 1rem 1.2rem;
 }
+#dialogue-speaker { display: block; font-size: 0.85rem; color: var(--gold); letter-spacing: 0.08em; margin-bottom: 0.4rem; }
+#dialogue-text { margin: 0; font-size: 0.96rem; line-height: 1.7; color: var(--text-main); overflow-wrap: anywhere; }
+.dialogue-causal { margin: 0.6rem 0 0; font-size: 0.82rem; color: var(--text-muted); }
 
-.festival-act {
-background: var(--warm-cream);
-border: 0.125rem solid var(--gold-border);
-border-radius: 0.5rem;
-padding: 0.75rem;
-min-width: 8rem;
-max-width: 100%;
-text-align: center;
-box-shadow: 0 0.25rem 0.75rem var(--shadow-soft);
+/* Quick Play Strip */
+.quick-play-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.9rem; margin-top: 1rem; }
+.quick-card {
+  background: var(--bg-panel); border: 1px solid var(--line-hair); border-radius: 12px; padding: 0.9rem 1rem;
 }
-
-.festival-slot {
-display: inline-block;
-padding: 0.25rem 0.5rem;
-background: var(--parchment);
-border: 0.0625rem solid var(--gold-border);
-border-radius: 0.25rem;
-font-size: 0.875rem;
-margin: 0.125rem;
+.rm-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.35rem; }
+.rm-chip {
+  font-size: 0.72rem; padding: 0.18rem 0.5rem; border-radius: 6px;
+  border: 1px solid var(--line-hair); color: var(--text-muted); background: var(--bg-elev);
 }
+.rm-chip.on { border-color: var(--teal); color: var(--teal); }
+.rm-chip.warn { border-color: var(--rose); color: var(--rose); }
+.quick-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-bottom: 0.45rem; }
 
-.viewer-label {
-font-size: 0.85rem;
-color: var(--parchment);
-background: rgba(16, 25, 35, 0.55);
-padding: 0.25rem 0.6rem;
-border-radius: 0.25rem;
-border: 0.0625rem solid var(--gold-border);
+/* Controls, Cards & Inputs */
+button {
+  background: var(--bg-elev);
+  color: var(--text-main);
+  border: 1px solid var(--line-hair);
+  border-radius: 8px;
+  padding: 0.48rem 0.95rem;
+  font-size: 0.84rem;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease;
 }
+button:hover { border-color: var(--gold); background: rgba(212, 178, 114, 0.12); }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-subtle { color: var(--text-muted); }
 
-#dialogue-box,
-.dialogue-box {
-position: relative;
-width: 100%;
-max-width: 100%;
-background: var(--parchment);
-border-top: 0.25rem solid var(--gold-border);
-border-bottom: 0.125rem solid var(--gold-border);
-padding: 1rem 1.25rem;
-box-shadow: 0 0.25rem 0.75rem var(--shadow-soft);
-z-index: 2;
+input[type="text"], input[type="number"], select, textarea {
+  background: var(--bg-elev);
+  color: var(--text-main);
+  border: 1px solid var(--line-hair);
+  border-radius: 8px;
+  padding: 0.48rem 0.7rem;
+  font-size: 0.84rem;
+  max-width: 100%;
 }
+textarea { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 0.76rem; }
 
-#dialogue-speaker {
-font-weight: bold;
-font-size: 1.125rem;
-color: var(--amber-accent);
-margin-bottom: 0.5rem;
-}
-
-#dialogue-text {
-font-size: 1rem;
-line-height: 1.6;
-color: var(--text-dark);
-overflow-wrap: anywhere;
-}
-
-.dialogue-causal {
-margin-top: 0.75rem;
-padding: 0.5rem;
-background: rgba(232, 165, 71, 0.1);
-border-left: 0.25rem solid var(--amber-accent);
-font-size: 0.875rem;
-font-style: italic;
-color: var(--text-mid);
-}
-
-.festival-command-bar {
-display: flex;
-flex-wrap: wrap;
-gap: 0.75rem;
-padding: 1rem;
-background: var(--warm-cream);
-border-top: 0.125rem solid var(--gold-border);
-justify-content: center;
-max-width: 100%;
-min-width: 0;
-}
-
-.invite-list {
-display: flex;
-flex-direction: column;
-gap: 1rem;
-padding: 1rem;
-max-width: 100%;
-min-width: 0;
-}
-
+.festival-command-bar { margin-top: 1rem; display: flex; flex-direction: column; gap: 0.9rem; }
+.invite-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap: 0.8rem; }
 .invite-card {
-background: var(--warm-cream);
-border: 0.125rem solid var(--gold-border);
-border-radius: 0.5rem;
-padding: 1rem;
-box-shadow: 0 0.25rem 0.75rem var(--shadow-soft);
-max-width: 100%;
-min-width: 0;
+  background: var(--bg-panel); border: 1px solid var(--line-hair); border-radius: 12px; padding: 0.9rem 1rem;
+  display: flex; flex-direction: column; gap: 0.45rem;
 }
+.invite-card h3 { margin: 0; font-size: 0.98rem; color: var(--text-main); }
+.invite-slot, .invite-rumor, .privacy-tag { font-size: 0.8rem; color: var(--text-muted); margin: 0; }
+.privacy-tag { color: var(--gold); }
+.invite-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.25rem; }
 
-.invite-title {
-font-size: 1.125rem;
-font-weight: bold;
-color: var(--amber-accent);
-margin-bottom: 0.5rem;
-overflow-wrap: anywhere;
+.poem-bar, .festival-tools {
+  display: flex; flex-wrap: wrap; gap: 0.55rem; align-items: center;
+  background: var(--bg-panel); border: 1px solid var(--line-hair); border-radius: 12px; padding: 0.8rem 1rem;
 }
+.poem-bar span { font-size: 0.84rem; color: var(--gold); }
+.poem-bar input { flex: 1 1 180px; }
 
-.slot-badge,
-.privacy-badge {
-display: inline-block;
-padding: 0.25rem 0.5rem;
-background: var(--dandelion);
-border-radius: 0.25rem;
-font-size: 0.75rem;
-margin-right: 0.5rem;
-color: var(--text-dark);
+.detail-drawer, .governor-hud {
+  margin-top: 1rem;
+  background: var(--bg-panel);
+  border: 1px solid var(--line-hair);
+  border-radius: 14px;
+  padding: 1.1rem;
 }
-
-.invite-rumor,
-.invite-truth {
-padding: 0.5rem;
-margin: 0.5rem 0;
-border-radius: 0.25rem;
-font-size: 0.875rem;
-overflow-wrap: anywhere;
-}
-
-.invite-rumor {
-background: rgba(232, 165, 71, 0.15);
-border-left: 0.25rem solid var(--amber-accent);
-}
-
-.invite-truth {
-background: rgba(42, 74, 90, 0.1);
-border-left: 0.25rem solid var(--slate-teal);
-}
-
-.invite-buttons {
-display: flex;
-flex-wrap: wrap;
-gap: 0.5rem;
-margin-top: 0.75rem;
-}
-
-button {
-min-height: 2.5rem;
-padding: 0.5rem 1rem;
-background: var(--amber-accent);
-color: var(--text-dark);
-border: 0.125rem solid var(--gold-border);
-border-radius: 0.375rem;
-font-size: 0.9375rem;
-font-weight: 600;
-cursor: pointer;
-transition: all 0.2s;
-overflow-wrap: anywhere;
-max-width: 100%;
-min-width: 0;
-}
-
-button:hover {
-background: var(--dandelion);
-transform: translateY(-0.0625rem);
-}
-
-button:focus-visible {
-outline: 0.1875rem solid var(--amber-accent);
-outline-offset: 0.125rem;
-}
-
-.poem-bar,
-.festival-tools {
-display: flex;
-flex-wrap: wrap;
-gap: 0.5rem;
-padding: 1rem;
-background: rgba(244, 234, 213, 0.5);
-border-radius: 0.5rem;
-max-width: 100%;
-min-width: 0;
-}
-
-.detail-drawer {
-position: fixed;
-top: 0;
-right: 0;
-width: 100%;
-max-width: 24rem;
-height: 100%;
-background: var(--parchment);
-border-left: 0.25rem solid var(--gold-border);
-padding: 1.5rem;
-overflow-y: auto;
-box-shadow: -0.5rem 0 1.5rem var(--shadow-soft);
-z-index: 200;
-transform: translateX(100%);
-transition: transform 0.3s;
-}
-
-.detail-drawer[open] {
-transform: translateX(0);
-}
-
-.governor-hud,
-.director-mode {
-background: var(--director-slate);
-color: var(--warm-cream);
-padding: 1rem;
-border: 0.125rem solid var(--director-amber);
-border-radius: 0.5rem;
-margin: 1rem;
-max-width: 100%;
-min-width: 0;
-}
-
-.director-header {
-font-size: 1.25rem;
-font-weight: bold;
-color: var(--director-amber);
-margin-bottom: 1rem;
-border-bottom: 0.125rem solid var(--director-amber);
-padding-bottom: 0.5rem;
-}
-
+.director-header h2, .detail-drawer h2 { margin: 0 0 0.4rem; font-size: 1.05rem; color: var(--gold); }
+.director-header p { margin: 0 0 0.65rem; font-size: 0.82rem; color: var(--text-muted); }
 .director-panel {
-display: flex;
-flex-direction: column;
-gap: 1rem;
+  margin-top: 0.9rem;
+  border-top: 1px solid var(--line-hair);
+  padding-top: 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
 }
-
-.parameter-fields {
-display: flex;
-flex-direction: column;
-gap: 0.5rem;
-}
-
-.parameter-fields input,
-.parameter-fields select,
-.parameter-fields textarea {
-min-height: 2.5rem;
-padding: 0.5rem;
-background: var(--warm-cream);
-border: 0.0625rem solid var(--director-amber);
-border-radius: 0.25rem;
-color: var(--text-dark);
-font-size: 0.9375rem;
-max-width: 100%;
-min-width: 0;
-}
-
-.parameter-fields textarea {
-min-height: 5rem;
-resize: vertical;
-}
-
+.director-panel h3 { margin: 0; font-size: 0.92rem; color: var(--text-main); }
+.director-panel label { font-size: 0.78rem; color: var(--text-muted); }
+.parameter-fields { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
 .badge {
-display: inline-block;
-padding: 0.25rem 0.5rem;
-background: var(--director-amber);
-color: var(--director-slate);
-border-radius: 0.25rem;
-font-size: 0.75rem;
-font-weight: bold;
-margin: 0.125rem;
+  display: inline-block; font-size: 0.74rem; padding: 0.2rem 0.55rem;
+  border-radius: 6px; border: 1px solid var(--line-gold); color: var(--gold);
 }
-
-@media (max-width: 375px) {
-.festival-stage {
-padding: 1rem 0.5rem;
-min-height: 50vh;
+pre {
+  background: #070a0f; border: 1px solid var(--line-hair); border-radius: 8px;
+  padding: 0.6rem 0.75rem; margin: 0; color: #cbd5e1;
+  font-size: 0.76rem; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%;
 }
-
-#rival-portrait,
-.rival-portrait {
-width: 8rem;
-height: 8rem;
-}
-
-#player-avatar,
-.player-avatar {
-width: 6rem;
-height: 6rem;
-}
-
-.festival-command-bar,
-.invite-buttons,
-.poem-bar,
-.festival-tools {
-gap: 0.5rem;
-padding: 0.75rem 0.5rem;
-}
-
-button {
-min-height: 2.5rem;
-padding: 0.5rem 0.75rem;
-font-size: 0.875rem;
-}
-
-.detail-drawer {
-max-width: 100%;
-}
-}
-
-.em-lanes { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.5rem; }
+.em-lanes { display: flex; flex-direction: column; gap: 0.4rem; }
 .em-lane { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
-.em-lane-label { min-width: 3.5rem; font-size: 0.85rem; color: var(--director-amber); }
-.em-bubble { font-size: 0.8rem; padding: 0.3rem 0.6rem; border-radius: 999px; max-width: 100%; overflow-wrap: anywhere; }
-.em-macro { border: 2px solid var(--director-amber); font-weight: bold; }
-.em-micro { opacity: 0.92; }
-.em-drawer { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.6rem; align-items: center; }
-#em-bubbles { max-width: 100%; overflow-x: auto; white-space: pre-wrap; word-break: break-all; font-size: 0.78rem; }
+.em-bubble { font-size: 0.74rem; padding: 0.25rem 0.55rem; }
+.em-drawer { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
+audio { width: 100%; max-width: 360px; margin-top: 0.25rem; }
+
+@media (max-width: 600px) {
+  #theater { padding: 0 0.65rem 2.5rem; }
+  .invite-list { grid-template-columns: 1fr; }
+  .constellation-svg { min-height: 185px; }
+}

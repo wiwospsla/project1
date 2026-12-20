@@ -25,7 +25,8 @@ import {
   detachEventFromState,
   importEventSnapshotChunk,
   mergeEventSnapshots,
-  splitEventSnapshot
+  splitEventSnapshot,
+  computeNarrativeDispatchChain
 } from '../core/festival_kernel.mjs';
 import {
   createDefaultWindblumeEmergence,
@@ -77,7 +78,10 @@ const assetExtensions = new Map([
 ]);
 
 const assetMimes = new Map([...assetExtensions].map(([mime, ext]) => [ext, mime]));
-const allowedSlots = new Set(['bg', 'portrait', 'avatar', 'bgm']);
+const allowedSlots = new Set([
+  'bg', 'portrait', 'avatar', 'bgm',
+  'portrait_neutral', 'portrait_happy', 'portrait_think', 'portrait_sad', 'portrait_surprise'
+]);
 
 const mappingChoices = {
   pov: ['observer', 'first_person', 'tactical'],
@@ -489,6 +493,11 @@ export function createMondstadtRpgServer({
       if (method === 'GET' && pathname === '/api/festival/state') {
         const viewerId = parsedUrl.searchParams.get('viewerId') || 'player';
         return sendJson(response, 200, festivalSnapshot(viewerId));
+      }
+
+      if (method === 'GET' && pathname === '/api/festival/narrative-graph') {
+        const actorFilter = parsedUrl.searchParams.get('actorFilter') || 'all';
+        return sendJson(response, 200, computeNarrativeDispatchChain(festivalState, { actorFilter }));
       }
 
       if (method === 'POST' && pathname === '/api/festival/action') {

@@ -8,25 +8,93 @@
 <script type="module" src="./mondstadt_rpg.js"></script>
 </head>
 <body>
-<main id="theater" class="rpg-theater festival-theater" aria-label="蒙德风花节剧场">
-<section id="festival-stage" class="festival-stage" aria-label="风花节舞台">
-<img id="stage-bg" class="stage-bg" alt="" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
-<img id="rival-portrait" class="rival-portrait" alt="对话对象立绘"
-src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
-<img id="player-avatar" class="player-avatar" alt="玩家头像"
-src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
-<div id="festival-strip" class="festival-strip" role="banner">
+<section id="hero-splash" class="hero-splash" aria-label="风花节序幕">
+<img id="hero-bg" class="hero-bg" alt="" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<div class="hero-vignette"></div>
+<div class="hero-content">
+<p class="hero-eyebrow">MONDSTADT · WINDBLUME CHRONICLE</p>
+<h1 class="hero-title">风花之刻</h1>
+<p class="hero-subtitle">流感知 → 事件分配 → 作用落印 → 主体唤醒。每一次许诺、改约与沉默，都在星图上留下不可逆的引力线。</p>
+<div class="hero-actions">
+<button type="button" id="btn-enter-stage" class="btn-primary-hero">进入剧场</button>
+<button type="button" id="btn-enter-director" class="btn-ghost-hero">星图与导演台</button>
+</div>
+</div>
+</section>
+<main id="theater" class="rpg-theater festival-theater theater-hidden" aria-label="蒙德风花节剧场">
+<header class="topbar-minimal">
+<span class="brand-mark">风花之刻</span>
+<nav class="topbar-status" aria-label="幕次与状态">
 <span id="festival-act" class="festival-act">第 1 幕 · 启</span>
 <span id="festival-slot" class="festival-slot">黄昏时段</span>
 <span id="viewer-label" class="viewer-label">视角: player</span>
+<span id="expression-badge" class="expression-badge">神态 · 平静</span>
+</nav>
+</header>
+<section id="constellation-section" class="constellation-section" aria-label="星空事件拓扑图">
+<div class="constellation-header">
+<span class="section-eyebrow">EVENT CONSTELLATION · 流 → 分配 → 作用 → 触发</span>
+<div id="story-stage-strip" class="story-stage-strip" aria-live="polite"></div>
+</div>
+<div class="constellation-canvas">
+<svg id="constellation-svg" class="constellation-svg" viewBox="0 0 1000 520" role="img" aria-label="事件星图连线"></svg>
+<div id="node-bubble" class="node-bubble" hidden aria-live="polite">
+<strong id="bubble-title">—</strong>
+<p id="bubble-meta"></p>
+<p id="bubble-triggers"></p>
+<div class="bubble-actions">
+<button type="button" id="bubble-btn-rumor">听传闻</button>
+<button type="button" id="bubble-btn-accept">答应</button>
+<button type="button" id="bubble-btn-resched">改约至此</button>
+<button type="button" id="bubble-btn-witness">见证</button>
+<button type="button" id="bubble-btn-close" class="btn-subtle">收起</button>
+</div>
+</div>
+</div>
+</section>
+<section id="festival-stage" class="festival-stage" aria-label="风花节舞台">
+<img id="stage-bg" class="stage-bg" alt="" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<div class="portrait-rack">
+<div class="portrait-card">
+<img id="rival-portrait" class="rival-portrait" alt="对话对象立绘"
+src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<span id="portrait-caption" class="portrait-caption">对手 · neutral</span>
+</div>
+<div class="avatar-card">
+<img id="player-avatar" class="player-avatar" alt="玩家头像"
+src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<span class="portrait-caption">旅者</span>
+</div>
+</div>
+<div id="expression-switcher" class="expression-switcher" role="group" aria-label="立绘差分表情">
+<button type="button" data-expr="neutral" aria-pressed="true">平静</button>
+<button type="button" data-expr="happy" aria-pressed="false">欣悦</button>
+<button type="button" data-expr="think" aria-pressed="false">沉思</button>
+<button type="button" data-expr="sad" aria-pressed="false">怅然</button>
+<button type="button" data-expr="surprise" aria-pressed="false">惊觉</button>
 </div>
 </section>
 <section id="dialogue-box" class="dialogue-box" aria-labelledby="dialogue-speaker">
 <strong id="dialogue-speaker">风花节剧场</strong>
 <p id="dialogue-text" aria-live="polite" aria-atomic="true">
-风花节开始了。你可以答应邀约，改约时段，听传闻，或见证他人约定。
+风花节开始了。点击星图节点弹出气泡，或从下方选择行动。
 </p>
 <p id="dialogue-causal" class="dialogue-causal" aria-live="polite" hidden></p>
+</section>
+<section id="quick-play-strip" class="quick-play-strip" aria-label="快捷互动">
+<div class="quick-card">
+<span class="section-eyebrow">开关与变量（RPG MAKER EVENT PAGE）</span>
+<div id="rm-switches-out" class="rm-chips"></div>
+</div>
+<div class="quick-card">
+<span class="section-eyebrow">共搭花车 · 博弈回响</span>
+<div class="quick-actions">
+<button type="button" id="btn-quick-offer">调度下一提议</button>
+<button type="button" id="btn-quick-coop">合作搭花车</button>
+<button type="button" id="btn-quick-solo">独自编花环</button>
+</div>
+<output id="quick-play-out" aria-live="polite">点击体验合作博弈或事件调度</output>
+</div>
 </section>
 <section id="festival-command-bar" class="festival-command-bar" aria-label="风花节指令">
 <div id="invite-list" class="invite-list" role="group" aria-label="当前邀约"></div>
@@ -72,9 +140,14 @@ src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
 <h3 id="asset-upload-title">本地素材上传与槽位绑定</h3>
 <label for="asset-slot">素材槽位</label>
 <select id="asset-slot" name="assetSlot">
-<option value="bg">背景</option>
-<option value="portrait">立绘</option>
-<option value="avatar">头像</option>
+<option value="bg">背景大图</option>
+<option value="portrait">默认立绘</option>
+<option value="portrait_neutral">差分立绘 · 平静</option>
+<option value="portrait_happy">差分立绘 · 欣悦</option>
+<option value="portrait_think">差分立绘 · 沉思</option>
+<option value="portrait_sad">差分立绘 · 怅然</option>
+<option value="portrait_surprise">差分立绘 · 惊觉</option>
+<option value="avatar">玩家头像</option>
 <option value="bgm">背景音乐 (BGM)</option>
 </select>
 <label for="asset-file">选择本地图片或音频 (PNG/JPG/WebP/GIF/MP3/OGG/WAV)</label>

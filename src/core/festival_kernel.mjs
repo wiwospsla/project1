@@ -869,3 +869,147 @@ export function splitEventSnapshot(bundle) {
 
   return { ok: true, chunks: bundle.items.map((c) => structuredClone(c)) };
 }
+export function computeNarrativeDispatchChain(state, { actorFilter = 'all' } = {}) {
+  const invites = state.invites || [];
+  const commitments = state.commitments || {};
+  const facts = state.facts || [];
+  const poems = state.poems || [];
+  const events = state.events || [];
+  const brokenFacts = facts.filter((f) => f.kind === 'BROKEN_PROMISE');
+  const brokenInviteIds = new Set(brokenFacts.map((f) => f.inviteId));
+
+  const switches = {
+    has_dusk_promise: Boolean(commitments.dusk),
+    has_morning_promise: Boolean(commitments.morning),
+    promise_broken: brokenFacts.length > 0,
+    substitute_needed: facts.some((f) => f.kind === 'SUBSTITUTE_NEEDED'),
+    secret_seen: facts.some((f) => f.inviteId === 'inv_dusk_secret_letter'),
+    poem_submitted: poems.length > 0
+  };
+
+  const variables = {
+    act: state.act || 1,
+    fact_count: facts.length,
+    broken_count: brokenFacts.length,
+    poem_count: poems.length,
+    commitment_count: Object.keys(commitments).length
+  };
+
+  const layouts = new Map([
+    ['inv_dusk_bard', { x: 260, y: 180, actorId: 'venti', flow: 'story' }],
+    ['inv_dusk_florist', { x: 540, y: 140, actorId: 'flora', flow: 'event' }],
+    ['inv_dusk_secret_letter', { x: 460, y: 340, actorId: 'kaeya', flow: 'story' }],
+    ['inv_morning_poem', { x: 760, y: 260, actorId: 'jean', flow: 'task' }]
+  ]);
+
+  const inviteActors = new Map(invites.map((inv) => [inv.id, inv.actorId || 'unknown']));
+  const invActor = (id) => layouts.get(id)?.actorId || inviteActors.get(id) || 'unknown';
+
+  const constellationNodes = invites.map((inv, index) => {
+    const layout = layouts.get(inv.id) || {
+      x: 100 + (index % 5) * 200,
+      y: 80 + (Math.floor(index / 5) % 4) * 120,
+      actorId: invActor(inv.id),
+      flow: inv.flow || 'event'
+    };
+
+    const { x, y, actorId, flow } = layout;
+    const committed = commitments[inv.slot]?.inviteId === inv.id;
+    const brokenForInv = brokenInviteIds.has(inv.id);
+
+    return {
+      id: inv.id,
+      title: inv.title,
+      slot: inv.slot,
+      actorId,
+      flow,
+      stage: committed ? 'committed' : (brokenForInv ? 'broken' : 'open'),
+      x,
+      y,
+      effect: brokenForInv ? 'BROKEN_PROMISE' : (committed ? 'PROMISED' : 'RUMOR_READY'),
+      conditions: {
+        slot: inv.slot,
+        visibility: inv.visibility || 'public',
+        requiresPromise: false
+      },
+      triggers: brokenForInv
+        ? ['substitute_needed', 'trust_drop']
+        : (committed ? ['rehearsal_ready', 'witness_open'] : ['rumor_listen'])
+    };
+  });
+
+  const nodeIds = new Set(constellationNodes.map((node) => node.id));
+
+  const constellationEdges = [
+    {
+      source: 'inv_dusk_bard',
+      target: 'inv_dusk_florist',
+      relation: 'dusk_mutex',
+      label: '黄昏互斥'
+    },
+    {
+      source: 'inv_dusk_bard',
+      target: 'inv_dusk_secret_letter',
+      relation: 'secret_whisper',
+      label: '暗流牵引'
+    },
+    {
+      source: 'inv_dusk_florist',
+      target: 'inv_morning_poem',
+      relation: 'festival_chain',
+      label: '花诗衔接'
+    },
+    {
+      source: 'inv_dusk_secret_letter',
+      target: 'inv_morning_poem',
+      relation: 'echo_lead',
+      label: '回响引线'
+    }
+  ].filter(({ source, target }) => nodeIds.has(source) && nodeIds.has(target));
+
+  const triggeredBubbles = [
+    ...brokenFacts.map((f) => ({
+      actorId: invActor(f.inviteId),
+      effect: 'BROKEN_PROMISE',
+      inviteId: f.inviteId,
+      bubble: '信任波动 · 需替补介入'
+    })),
+    ...Object.values(commitments).filter(Boolean).map((c) => ({
+      actorId: invActor(c.inviteId),
+      effect: 'PROMISED',
+      inviteId: c.inviteId,
+      bubble: '时段已锁 · 舞台筹备中'
+    }))
+  ].filter(({ actorId }) => actorFilter === 'all' || actorId === actorFilter);
+
+  let activeExpression = 'neutral';
+
+  if (switches.promise_broken) {
+    activeExpression = 'sad';
+  } else if (switches.secret_seen) {
+    activeExpression = 'surprise';
+  } else if (switches.poem_submitted) {
+    activeExpression = 'think';
+  } else if (switches.has_dusk_promise || switches.has_morning_promise) {
+    activeExpression = 'happy';
+  }
+
+  // Stage counts represent incoming events, allocated invites, recorded facts, and visible actor bubbles.
+  const storyStages = [
+    { label: '流感知 (Stream)', count: events.length },
+    { label: '分配 (Allocate)', count: constellationNodes.length },
+    { label: '作用 (Effect)', count: variables.fact_count },
+    { label: '触发泡主体 (Trigger)', count: triggeredBubbles.length }
+  ];
+
+  return {
+    ok: true,
+    switches,
+    variables,
+    activeExpression,
+    constellationNodes,
+    constellationEdges,
+    triggeredBubbles,
+    storyStages
+  };
+}

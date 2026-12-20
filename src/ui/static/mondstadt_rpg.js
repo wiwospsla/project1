@@ -1,6 +1,7 @@
 const state = {
   viewerId: 'player', opSeq: 1, fest: null, assets: null, textMapping: null, em: null, emFocusId: '',
-  dir: null, activeOffer: null, trustBelief: 0.5
+  dir: null, activeOffer: null, trustBelief: 0.5,
+  graph: null, selectedNodeId: null, manualExpr: null
 };
 function nextOp(prefix) { return `${prefix}_${Date.now()}_${state.opSeq++}`; }
 function el(tag, text, attrs = {}) {
@@ -143,6 +144,14 @@ async function playStag(playerAction) {
   return `本局 (${playerAction} vs ${partnerAction}) → 收益 ${data.round.playerPayoff}:${data.round.partnerPayoff}` +
     ` · 新信念 p=${Number(data.trustBelief).toFixed(2)}`;
 }
+async function quickOffer() {
+  await dirSync();
+  const summary = await dirOffer();
+  return `气泡已同步 · ${summary}`;
+}
+async function quickStag(playerAction) {
+  return playStag(playerAction);
+}
 async function checkProposition() {
   const rawText = $('prop-text').value;
   const data = await post('/api/director/proposition', {
@@ -156,20 +165,175 @@ async function checkProposition() {
   return output;
 }
 async function loadAll() {
-  const [festData, snapData] = await Promise.all([
+  const [festData, snapData, graphData] = await Promise.all([
     req(`/api/festival/state?viewerId=${encodeURIComponent(state.viewerId)}`, { cache: 'no-store' }),
-    req('/snapshot', { cache: 'no-store' })
+    req('/snapshot', { cache: 'no-store' }),
+    req('/api/festival/narrative-graph?actorFilter=all', { cache: 'no-store' })
   ]);
   state.fest = festData.festival ?? festData.fest ?? festData;
   state.assets = snapData.assets ?? snapData.snapshot?.assets ?? snapData.snap?.assets ?? {};
   state.textMapping = snapData.textMapping ?? snapData.snapshot?.textMapping ?? snapData.snap?.textMapping ?? {};
+  state.graph = graphData.graph ?? graphData.narrativeGraph ?? graphData;
   renderAll();
+  renderConstellation();
+  renderSwitches();
+  applyExpression(state.manualExpr || state.graph?.activeExpression || 'neutral');
   if ($('emergence-panel')) {
     await loadEmergence().catch(e => { $('em-status').textContent = e.message ?? String(e); });
   }
   if ($('storylet-stag-panel')) {
     await loadDirector().catch(e => { $('dir-offer-out').textContent = e.message ?? String(e); });
   }
+}
+function enterTheater(openDirector = false) {
+  const splash = $('hero-splash');
+  const theater = $('theater');
+  if (splash) {
+    splash.classList.add('zoom-out');
+    setTimeout(() => { splash.hidden = true; }, 680);
+  }
+  if (theater) {
+    theater.classList.remove('theater-hidden');
+    theater.classList.add('theater-entered');
+  }
+  if (openDirector && $('governor-hud')?.hidden) toggleDirector();
+}
+function renderConstellation() {
+  const graph = state.graph ?? {};
+  const nodes = graph.constellationNodes ?? [];
+  const edges = graph.constellationEdges ?? [];
+  const switches = graph.switches ?? {};
+  const stages = graph.storyStages ?? [];
+  const strip = $('story-stage-strip');
+  if (strip) {
+    const pills = stages.map(stage => {
+      const label = stage.label ?? stage.title ?? stage.name ?? stage.id ?? stage;
+      const active = stage.active ?? stage.current ?? false;
+      const pill = el('span', label, { class: 'stage-pill' + (active ? ' active' : '') });
+      if (active) pill.setAttribute('aria-current', 'step');
+      return pill;
+    });
+    strip.replaceChildren(...pills);
+  }
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  if (state.selectedNodeId != null) {
+    const selected = byId.get(state.selectedNodeId);
+    if (!selected) {
+      state.selectedNodeId = null;
+      if ($('node-bubble')) $('node-bubble').hidden = true;
+    } else if ($('node-bubble') && !$('node-bubble').hidden) {
+      openNodeBubble(selected);
+    }
+  }
+  const svg = $('constellation-svg') ?? $('constellation-map') ?? document.querySelector('svg.constellation');
+  if (!svg) return;
+  function svgEl(tag, attrs, text) {
+    const element = document.createElementNS(svg.namespaceURI, tag);
+    for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, String(value));
+    if (text != null) element.textContent = String(text);
+    return element;
+  }
+  const children = [];
+  for (const edge of edges) {
+    const from = byId.get(edge.from ?? edge.source ?? edge.fromId);
+    const to = byId.get(edge.to ?? edge.target ?? edge.toId);
+    if (!from || !to) continue;
+    const x1 = Number(from.x);
+    const y1 = Number(from.y);
+    const x2 = Number(to.x);
+    const y2 = Number(to.y);
+    if (![x1, y1, x2, y2].every(Number.isFinite)) continue;
+    const broken = edge.relation === 'dusk_mutex' && switches.promise_broken;
+    children.push(svgEl('line', {
+      class: 'star-edge' + (broken ? ' broken' : ''), x1, y1, x2, y2
+    }));
+    children.push(svgEl('text', {
+      class: 'star-edge-label', x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 8, 'text-anchor': 'middle'
+    }, edge.label ?? edge.relation ?? ''));
+  }
+  for (const node of nodes) {
+    const x = Number(node.x);
+    const y = Number(node.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const group = svgEl('g', {
+      class: `star-node stage-${node.stage}`,
+      transform: `translate(${x} ${y})`,
+      role: 'button', tabindex: 0, 'aria-label': node.title, 'data-node-id': node.id
+    });
+    group.append(
+      svgEl('circle', { r: 34, fill: 'none', stroke: 'rgba(212,178,114,0.2)' }),
+      svgEl('circle', { class: 'core', r: 24 }),
+      svgEl('text', { class: 'label', x: 0, y: 49, 'text-anchor': 'middle' }, node.title),
+      svgEl('text', { class: 'sub', x: 0, y: 67, 'text-anchor': 'middle' }, `${node.actorId} · ${node.effect}`)
+    );
+    const select = () => {
+      state.selectedNodeId = node.id;
+      openNodeBubble(node);
+    };
+    onClick(group, select);
+    group.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      select();
+    });
+    children.push(group);
+  }
+  svg.replaceChildren(...children);
+}
+function openNodeBubble(node) {
+  const bubble = $('node-bubble');
+  if (!bubble) return;
+  $('bubble-title').textContent = node.title;
+  $('bubble-meta').textContent =
+    `流：${node.flow} ｜ 时段：${node.slot} ｜ 作用：${node.effect} ｜ 主体：${node.actorId}`;
+  $('bubble-triggers').textContent = '触发：' + (node.triggers || []).join('、');
+  bubble.hidden = false;
+}
+function festivalAction(type, nodeId) {
+  if (nodeId == null) return;
+  const node = state.graph?.constellationNodes?.find(item => item.id === nodeId);
+  const inviteId = node?.inviteId ?? nodeId;
+  return enqueue(() => {
+    if (type === 'LISTEN_RUMOR') return sendAction('OBSERVE_RUMOR', inviteId);
+    if (type === 'WITNESS') return sendAction('WITNESS_EVENT', null, inviteId);
+    return sendAction(type, inviteId);
+  });
+}
+function renderSwitches() {
+  const out = $('rm-switches-out');
+  if (!out) return;
+  const switches = state.graph?.switches ?? {};
+  const variables = state.graph?.variables ?? {};
+  const keys = ['has_dusk_promise', 'promise_broken', 'substitute_needed', 'secret_seen', 'poem_submitted'];
+  const chips = keys.map(key => {
+    const enabled = Boolean(switches[key]);
+    return el('span', `${key}: ${enabled ? 'ON' : 'OFF'}`, {
+      class: 'rm-chip ' + (enabled ? 'on' : 'off')
+    });
+  });
+  for (const key of ['act', 'fact_count', 'poem_count']) {
+    chips.push(el('span', `${key}: ${variables[key] ?? 0}`, { class: 'rm-chip variable' }));
+  }
+  out.replaceChildren(...chips);
+}
+function applyExpression(expr) {
+  const names = {
+    neutral: '平静', happy: '欣悦', joyful: '欣悦', joy: '欣悦', smile: '欣悦',
+    thoughtful: '沉思', thinking: '沉思', think: '沉思', pensive: '沉思', contemplative: '沉思',
+    sad: '怅然', wistful: '怅然', melancholy: '怅然', regret: '怅然',
+    surprised: '惊觉', surprise: '惊觉', startled: '惊觉', alert: '惊觉', shocked: '惊觉'
+  };
+  const label = Object.hasOwn(names, expr) ? names[expr] : names.neutral;
+  const badge = $('expression-badge');
+  const caption = $('portrait-caption');
+  if (badge) badge.textContent = `神态 · ${label}`;
+  if (caption) caption.textContent = `神态 · ${label}`;
+  for (const button of document.querySelectorAll('#expression-switcher button[data-expr]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.expr === expr));
+  }
+  const slots = state.assets?.slots ?? {};
+  const url = slots['portrait_' + expr]?.url || slots.portrait?.url;
+  if (url && $('rival-portrait')) $('rival-portrait').src = url;
 }
 function playBgm(url, refresh = false) {
   const player = $('bgm-player');
@@ -184,6 +348,7 @@ function renderAll() {
   const assets = state.assets ?? {};
   const slots = assets.slots ?? {};
   if (slots.bg?.url) $('stage-bg').src = slots.bg.url;
+  if (slots.bg?.url && $('hero-bg')) $('hero-bg').src = slots.bg.url;
   if (slots.portrait?.url) $('rival-portrait').src = slots.portrait.url;
   if (slots.avatar?.url) $('player-avatar').src = slots.avatar.url;
   if (slots.bgm?.url) playBgm(slots.bgm.url);
@@ -343,7 +508,11 @@ async function uploadAsset() {
     const slots = { ...prev.slots, ...assets.slots, [slot]: { url } };
     state.assets = { ...prev, ...assets, slots };
     if (slot === 'bg') $('stage-bg').src = url;
+    if (slot === 'bg' && $('hero-bg')) $('hero-bg').src = url;
     if (slot === 'portrait') $('rival-portrait').src = url;
+    if (slot === 'portrait' || slot.startsWith('portrait_')) {
+      applyExpression(state.manualExpr || state.graph?.activeExpression || 'neutral');
+    }
     if (slot === 'avatar') $('player-avatar').src = url;
     if (slot === 'bgm') playBgm(url, true);
   } else { await loadAll(); }
@@ -429,8 +598,43 @@ async function splitChunk() {
   return '已拆回 ' + res.chunks.length + ' 个单事件快照';
 }
 function viewerChange() { state.viewerId = $('viewer-select').value; enqueue(() => loadAll()); }
+function bindTheater() {
+  const enter = $('btn-enter-stage') ?? $('btn-enter-theater') ?? $('btn-hero-enter') ?? $('hero-btn-enter');
+  const director = $('btn-enter-director') ?? $('btn-hero-director') ?? $('hero-btn-director');
+  if (enter) onClick(enter, () => enterTheater());
+  if (director) onClick(director, () => enterTheater(true));
+  const actions = {
+    'bubble-btn-rumor': 'LISTEN_RUMOR',
+    'bubble-btn-accept': 'ACCEPT_INVITE',
+    'bubble-btn-resched': 'RESCHEDULE_INVITE',
+    'bubble-btn-witness': 'WITNESS'
+  };
+  for (const [id, type] of Object.entries(actions)) {
+    if ($(id)) onClick($(id), () => festivalAction(type, state.selectedNodeId));
+  }
+  if ($('bubble-btn-close')) {
+    onClick($('bubble-btn-close'), () => {
+      $('node-bubble').hidden = true;
+      state.selectedNodeId = null;
+    });
+  }
+  for (const button of document.querySelectorAll('#expression-switcher button[data-expr]')) {
+    onClick(button, () => {
+      const expr = button.dataset.expr;
+      state.manualExpr = expr === 'auto' ? null : expr;
+      applyExpression(state.manualExpr || state.graph?.activeExpression || 'neutral');
+    });
+  }
+  if ($('quick-play-out')) {
+    if ($('btn-quick-offer')) bindOp('btn-quick-offer', 'quick-play-out', quickOffer);
+    if ($('btn-quick-coop')) bindOp('btn-quick-coop', 'quick-play-out', () => quickStag('cooperate'));
+    if ($('btn-quick-solo')) bindOp('btn-quick-solo', 'quick-play-out', () => quickStag('solo'));
+  }
+}
 function init() {
+  bindTheater();
   if (new URLSearchParams(window.location.search).get('debug') === '1') {
+    enterTheater(true);
     const hud = $('governor-hud');
     hud.hidden = false;
     hud.inert = false;
@@ -467,6 +671,8 @@ function init() {
     bindOp('btn-em-tune', 'em-status', () => updateEmergence('/api/emergence/tune', {
       id: $('em-node-id').value,
       deltaRate: Number($('em-delta-rate').value || 0),
+      targetId: $('em-route-target').value || undefined,
+      deltaP: 35,
       focusId: state.emFocusId
     }));
     bindOp('btn-em-route', 'em-status', () => updateEmergence('/api/emergence/route', {
