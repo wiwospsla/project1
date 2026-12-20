@@ -20,7 +20,12 @@ import {
   projectFestivalView,
   overlayMatchEvents,
   configureFestivalActor,
-  stepFestivalAutonomousTick
+  stepFestivalAutonomousTick,
+  exportEventSnapshotChunk,
+  detachEventFromState,
+  importEventSnapshotChunk,
+  mergeEventSnapshots,
+  splitEventSnapshot
 } from '../core/festival_kernel.mjs';
 import {
   createDefaultWindblumeEmergence,
@@ -65,11 +70,14 @@ const assetExtensions = new Map([
   ['image/png', '.png'],
   ['image/jpeg', '.jpg'],
   ['image/webp', '.webp'],
-  ['image/gif', '.gif']
+  ['image/gif', '.gif'],
+  ['audio/mpeg', '.mp3'],
+  ['audio/ogg', '.ogg'],
+  ['audio/wav', '.wav']
 ]);
 
 const assetMimes = new Map([...assetExtensions].map(([mime, ext]) => [ext, mime]));
-const allowedSlots = new Set(['bg', 'portrait', 'avatar']);
+const allowedSlots = new Set(['bg', 'portrait', 'avatar', 'bgm']);
 
 const mappingChoices = {
   pov: ['observer', 'first_person', 'tactical'],
@@ -528,6 +536,40 @@ export function createMondstadtRpgServer({
         const nextConfig = Object.freeze({ ...festivalState.config, witnessThreshold: wt });
         saveFestival(Object.freeze({ ...festivalState, config: nextConfig }));
         return sendJson(response, 200, festivalSnapshot('player'));
+      }
+
+      if (method === 'GET' && pathname === '/api/festival/chunk/export') {
+        const inviteId = parsedUrl.searchParams.get('inviteId') || '';
+        const res = exportEventSnapshotChunk(festivalState, { inviteId });
+        return sendJson(response, res.ok ? 200 : 404, res);
+      }
+
+      if (method === 'POST' && pathname === '/api/festival/chunk/detach') {
+        const body = await readBody(request);
+        const res = detachEventFromState(festivalState, { inviteId: body.inviteId });
+        if (!res.ok) return sendJson(response, 404, res);
+        saveFestival(res.state);
+        return sendJson(response, 200, { ok: true, inviteId: res.inviteId, ...festivalSnapshot('player') });
+      }
+
+      if (method === 'POST' && pathname === '/api/festival/chunk/import') {
+        const body = await readBody(request);
+        const res = importEventSnapshotChunk(festivalState, body.chunk);
+        if (!res.ok) return sendJson(response, 400, res);
+        saveFestival(res.state);
+        return sendJson(response, 200, { ok: true, inviteId: res.inviteId, ...festivalSnapshot('player') });
+      }
+
+      if (method === 'POST' && pathname === '/api/festival/chunk/merge') {
+        const body = await readBody(request);
+        const res = mergeEventSnapshots(body.chunks || [], { bundleTitle: body.bundleTitle });
+        return sendJson(response, res.ok ? 200 : 400, res);
+      }
+
+      if (method === 'POST' && pathname === '/api/festival/chunk/split') {
+        const body = await readBody(request);
+        const res = splitEventSnapshot(body.bundle);
+        return sendJson(response, res.ok ? 200 : 400, res);
       }
 
       if (method === 'POST' && pathname === '/api/festival/reset') {

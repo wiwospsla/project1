@@ -776,3 +776,96 @@ export function stepFestivalAutonomousTick(state, { actorId = 'venti' } = {}) {
   const res = applyFestivalAction(state, op);
   return { ...res, autonomousDecision: { actorId, actionType: op.type, opId, philosophy: p } };
 }
+export function exportEventSnapshotChunk(state, { inviteId } = {}) {
+  const inv = state.invites.find((i) => i.id === inviteId);
+  if (!inv) return { ok: false, code: 'INVITE_NOT_FOUND' };
+
+  const payload = {
+    invite: cloneInvite(inv),
+    facts: state.facts
+      .filter((f) => f.inviteId === inviteId || f.targetRef === inviteId)
+      .map((f) => ({ ...f })),
+    mappableSlots: ['invite', 'rumor', 'truth', 'tags'],
+  };
+
+  const sha256 = sha256Hex(payload);
+  return { ok: true, chunk: { schema: 'p1.event_chunk.v1', inviteId, sha256, payload } };
+}
+
+export function detachEventFromState(state, { inviteId } = {}) {
+  if (!state.invites.some((i) => i.id === inviteId)) {
+    return { ok: false, code: 'INVITE_NOT_FOUND', state };
+  }
+
+  return {
+    ok: true,
+    inviteId,
+    state: Object.freeze({
+      ...state,
+      invites: Object.freeze(state.invites.filter((i) => i.id !== inviteId)),
+    }),
+  };
+}
+
+export function importEventSnapshotChunk(state, chunk) {
+  if (chunk?.schema !== 'p1.event_chunk.v1' || !chunk?.payload?.invite?.id || typeof chunk?.sha256 !== 'string') {
+    return { ok: false, code: 'INVALID_CHUNK', state };
+  }
+
+  if (sha256Hex(chunk.payload) !== chunk.sha256) {
+    return { ok: false, code: 'CHUNK_HASH_MISMATCH', state };
+  }
+
+  const inviteId = chunk.payload.invite.id;
+  const invite = cloneInvite(chunk.payload.invite);
+  const nextInvites = [...state.invites];
+  const index = nextInvites.findIndex((i) => i.id === inviteId);
+
+  if (index === -1) {
+    nextInvites.push(invite);
+  } else {
+    nextInvites[index] = invite;
+  }
+
+  return {
+    ok: true,
+    inviteId,
+    state: Object.freeze({
+      ...state,
+      invites: Object.freeze(nextInvites),
+    }),
+  };
+}
+
+export function mergeEventSnapshots(chunks = [], { bundleTitle = '未命名事件包' } = {}) {
+  const validChunks = chunks.filter((c) => c?.schema === 'p1.event_chunk.v1');
+
+  for (const c of validChunks) {
+    if (sha256Hex(c.payload) !== c.sha256) {
+      return { ok: false, code: 'CHUNK_HASH_MISMATCH' };
+    }
+  }
+
+  const bundlePayload = {
+    bundleTitle,
+    items: validChunks.map((c) => structuredClone(c)),
+  };
+
+  return {
+    ok: true,
+    bundle: {
+      schema: 'p1.event_bundle.v1',
+      title: bundleTitle,
+      sha256: sha256Hex(bundlePayload),
+      items: bundlePayload.items,
+    },
+  };
+}
+
+export function splitEventSnapshot(bundle) {
+  if (bundle?.schema !== 'p1.event_bundle.v1' || !Array.isArray(bundle.items)) {
+    return { ok: false, code: 'INVALID_BUNDLE' };
+  }
+
+  return { ok: true, chunks: bundle.items.map((c) => structuredClone(c)) };
+}
