@@ -215,33 +215,7 @@ value="自由表达优先，追求诗歌灵感，敢于改约" maxlength="140">
 </aside>
 </main>
 <script type="module">
-const byId=(id)=>document.getElementById(id);
-const director=byId("governor-hud");
-const drawer=byId("detail-drawer");
-const directorButton=byId("btn-toggle-director");
-const detailButton=byId("btn-toggle-detail");
-function setPanel(button,panel,open){
-panel.hidden=!open;
-if(panel===director)panel.inert=!open;
-button.setAttribute("aria-expanded",String(open));
-}
-function bindPanel(button,panel){
-let wasHidden=panel.hidden;
-button.addEventListener("click",()=>{wasHidden=panel.hidden;},true);
-button.addEventListener("click",()=>{
-if(panel.hidden===wasHidden){setPanel(button,panel,wasHidden);}
-else{setPanel(button,panel,!panel.hidden);}
-});
-}
-bindPanel(detailButton,drawer);
-bindPanel(directorButton,director);
-if(new URLSearchParams(window.location.search).get("debug")==="1"){
-setPanel(directorButton,director,true);
-}
-byId("btn-tm-apply").addEventListener("click",()=>{
-if(!byId("tm-memory").checkValidity())return;
-byId("dialogue-causal").hidden=byId("tm-causal").value==="hidden";
-});
+// Panel toggle handlers live solely in mondstadt_rpg.js to prevent double-binding race!
 </script>
 </body>
 </html>
