@@ -116,6 +116,11 @@ const LOCATION_PALETTES = {
   angels_share: ['#2d1b18', '#5c3324', '#e09f3e', '天使的馈赠 · 橡木酒馆'],
   favonius_plaza: ['#1b263b', '#415a77', '#a8dadc', '西风大教堂 · 钟声台阶'],
   cider_lake_dock: ['#0d1b2a', '#1b4965', '#62b6cb', '果酒湖栈桥 · 灯影水面'],
+  snow_cabin: ['#101e2e', '#2f4858', '#f2d398', '北境雪屋 · 壁炉与风雪'],
+  syndicate_hall: ['#1c1926', '#3d2c4a', '#e8a87c', '辛迪加议事厅 · 圆桌火把'],
+  new_lmanberg_ruins: ['#1c1b1f', '#3d3942', '#e87a7a', '旧城废墟 · 霜雾与誓言'],
+  community_house: ['#182628', '#3b5249', '#c2d8b9', '公共屋十字路口 · 暗流'],
+  watchtower_ridge: ['#0f2027', '#2c5364', '#dce9f2', '雪岭瞭望台 · 远烟与孤星'],
 };
 
 const svgUri = (svg) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -146,20 +151,29 @@ const ACTOR_COLORS = {
   '琴': ['#90cdf4', '#1a2e4a', '剑'],
   '安柏': ['#f6ad55', '#3f2814', '矢'],
   '旅者': ['#d4b272', '#2d2415', '旅'],
+  Technoblade: ['#f2a7b3', '#3b1520', '冠'],
+  Philza: ['#7dd3c8', '#15322f', '羽'],
+  Tommy: ['#f6ad55', '#3b2412', '盘'],
+  Ranboo: ['#cbd5e1', '#1f242e', '半'],
+  Dream: ['#68d391', '#143022', '面'],
+  '同行者': ['#d4b272', '#2d2415', '旅'],
 };
 
 export function buildPortraitSvg(name = '温迪', mood = '平静') {
   const [fg, bg, glyph] = ACTOR_COLORS[name] || ['#d4b272', '#1d2433', String(name).slice(0, 1) || '角'];
+  const caption = `${name} · ${mood}`;
+  const fontSize = caption.length > 12 ? 9.5 : (caption.length > 8 ? 11 : 12.5);
   const svg = [
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180">',
     `<rect width="180" height="180" rx="90" fill="${bg}"/>`,
     `<circle cx="90" cy="90" r="82" fill="none" stroke="${fg}" stroke-width="4" opacity="0.8"/>`,
-    `<circle cx="90" cy="68" r="28" fill="${fg}" opacity="0.88"/>`,
-    `<path d="M40 152 Q90 108 140 152" fill="${fg}" opacity="0.72"/>`,
-    `<text x="90" y="76" text-anchor="middle" fill="${bg}" font-size="24" font-weight="bold" `
+    `<circle cx="90" cy="66" r="27" fill="${fg}" opacity="0.88"/>`,
+    `<path d="M40 144 Q90 100 140 144" fill="${fg}" opacity="0.72"/>`,
+    `<text x="90" y="75" text-anchor="middle" fill="${bg}" font-size="24" font-weight="bold" `
       + `font-family="Microsoft YaHei,sans-serif">${glyph}</text>`,
-    `<text x="90" y="164" text-anchor="middle" fill="#f4f5f7" font-size="13" `
-      + `font-family="Microsoft YaHei,sans-serif">${name} · ${mood}</text>`,
+    `<rect x="18" y="138" width="144" height="24" rx="12" fill="rgba(7,10,16,0.72)"/>`,
+    `<text x="90" y="154" text-anchor="middle" fill="#f4f5f7" font-size="${fontSize}" `
+      + `font-family="Microsoft YaHei,sans-serif">${caption}</text>`,
     '</svg>',
   ].join('');
   return svgUri(svg);

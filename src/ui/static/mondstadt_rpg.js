@@ -190,7 +190,7 @@ function enterTheater(openDirector = false) {
   const theater = $('theater');
   if (splash) {
     splash.classList.add('zoom-out');
-    setTimeout(() => { splash.hidden = true; }, 680);
+    splash.hidden = true;
   }
   if (theater) {
     theater.classList.remove('theater-hidden');
@@ -894,9 +894,16 @@ function renderLiveOrangeStage(payload) {
   if ($('orange-speaker')) {
     $('orange-speaker').textContent = `${turn?.speaker || live.companion || st.companion || '温迪'} · ${locName}`;
   }
+  const modeLbl = effMode === 'llm_live' ? 'LLM 实时生成'
+    : (effMode === 'preset_opening' ? '序幕已就位' : (effMode === 'offline_fallback' ? '离线规则引擎' : '待启动'));
   if ($('orange-mode-badge')) {
-    $('orange-mode-badge').textContent = effMode === 'llm_live' ? 'LLM 实时生成' : (effMode === 'offline_fallback' ? '离线规则引擎' : '待启动');
+    $('orange-mode-badge').textContent = st.phaseLabel ? `${st.phaseLabel} · ${modeLbl}` : modeLbl;
   }
+  const isDsmp = st.preset === 'dsmp_s2' || payload?.preset === 'dsmp_s2';
+  if ($('btn-preset-wind')) $('btn-preset-wind').setAttribute('aria-pressed', isDsmp ? 'false' : 'true');
+  if ($('btn-preset-dsmp')) $('btn-preset-dsmp').setAttribute('aria-pressed', isDsmp ? 'true' : 'false');
+  const brand = document.querySelector('.brand-mark');
+  if (brand) brand.textContent = isDsmp ? 'DSMP · 第二季' : '风花之刻';
   if ($('orange-text') && turn) {
     $('orange-text').textContent = turn.narration || turn.content || '';
   }
@@ -1098,7 +1105,11 @@ function renderRpState(payload) {
 }
 async function sendRpTurn(action = '', delta = {}) {
   const btn = $('btn-rp-send');
+  const vnBtn = $('btn-orange-send');
   if (btn) btn.disabled = true;
+  if (vnBtn) { vnBtn.disabled = true; vnBtn.textContent = '推演中…'; }
+  if ($('orange-mode-badge')) $('orange-mode-badge').textContent = '推演中…';
+  if ($('orange-text') && action) $('orange-text').textContent = `你：「${action}」\n\n正在实时推演回应…`;
   const llmBaseUrl = ($('rp-llm-url')?.value || '').trim() || `${window.location.protocol}//${window.location.hostname}:18911`;
   const model = ($('rp-llm-model')?.value || '').trim();
   const key = ($('rp-llm-key')?.value || '').trim();
@@ -1116,13 +1127,26 @@ async function sendRpTurn(action = '', delta = {}) {
     if (btn) btn.textContent = '发送自由行动';
   } catch (e) {
     if ($('rp-lore-status')) $('rp-lore-status').textContent = `推进失败：${e.message || e}`;
+    if ($('orange-text')) $('orange-text').textContent = `推进失败：${e.message || e}`;
   } finally {
     if (btn) btn.disabled = false;
+    if (vnBtn) { vnBtn.disabled = false; vnBtn.textContent = '发送 / 继续'; }
   }
 }
 function initRpMainline() {
   if (!$('rp-mainline-panel')) return;
   req('/api/rp/state', { cache: 'no-store' }).then((r) => { if (r?.ok) renderRpState(r); }).catch(() => {});
+  if ($('btn-preset-wind')) {
+    onClick($('btn-preset-wind'), () => post('/api/rp/preset', { preset: 'windblume' }).then((r) => {
+      renderRpState(r);
+      if ($('orange-text')) $('orange-text').textContent = '已切换到《风花之刻》主线。点击下方选项或自由输入开演！';
+    }));
+  }
+  if ($('btn-preset-dsmp')) {
+    onClick($('btn-preset-dsmp'), () => post('/api/rp/preset', { preset: 'dsmp_s2' }).then((r) => {
+      renderRpState(r);
+    }));
+  }
   document.querySelectorAll('[data-rp-act]').forEach((b) => {
     onClick(b, () => sendRpTurn(b.dataset.rpAct || '', {}));
   });

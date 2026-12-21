@@ -84,6 +84,13 @@ import {
   buildSceneBackdropSvg,
   buildPortraitSvg,
 } from '../core/live_ui_schema.mjs';
+import {
+  DSMP_LOCATIONS,
+  DSMP_NPCS,
+  DSMP_PHASES,
+  createDsmpRpState,
+  createDsmpSimNodes,
+} from '../core/presets.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -890,9 +897,53 @@ export function createMondstadtRpgServer({
         return sendJson(response, 200, { ok: true, sim: fresh, focusView: projectNodeFocus(fresh, fresh.nodes[0]?.id) });
       }
 
+      if (method === 'POST' && pathname === '/api/rp/preset') {
+        const body = await readBody(request);
+        const presetId = String(body?.preset || 'windblume');
+        const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
+        const spCur = getKv('story_process_state') || createStoryProcessState();
+        let fresh;
+        let nextSim = simCur;
+        let locs = DEFAULT_LOCATIONS;
+        let npcs = DEFAULT_NPCS;
+        if (presetId === 'dsmp_s2') {
+          fresh = createDsmpRpState();
+          const ds = createDsmpSimNodes();
+          nextSim = { tick: 0, title: ds.title, nodes: ds.nodes, edges: ds.edges,
+            log: [{ tick: 0, kind: 'init', text: 'DSMP 第二季 · Technoblade 回归沙盘已加载。' }] };
+          locs = DSMP_LOCATIONS;
+          npcs = DSMP_NPCS;
+        } else {
+          fresh = createRpWorldState();
+          nextSim = createDefaultWorldSim();
+        }
+        setKv('rp_mainline_state', fresh);
+        setKv('world_sim_plus_state', nextSim);
+        const lastNarr = [...(fresh.history || [])].reverse().find((h) => h.role === 'narrator');
+        const turnObj = lastNarr ? {
+          speaker: lastNarr.speaker, narration: lastNarr.content,
+          choices: lastNarr.choices || [], mode: lastNarr.mode,
+        } : null;
+        const liveUi = buildLiveStageUi({ rpState: fresh, simState: nextSim, storyProcess: spCur, turn: turnObj });
+        return sendJson(response, 200, {
+          ok: true, preset: presetId, mode: lastNarr?.mode || null, state: fresh,
+          locations: locs, npcs, phases: presetId === 'dsmp_s2' ? DSMP_PHASES : [],
+          sim: nextSim, focusView: projectNodeFocus(nextSim, nextSim.nodes[0]?.id),
+          liveUi, turn: turnObj,
+          visuals: {
+            backdrop: buildSceneBackdropSvg(fresh.scene, fresh.slot),
+            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
+            playerAvatar: buildPortraitSvg(fresh.playerName || '旅者', '在场'),
+          },
+        });
+      }
+
       if (method === 'GET' && pathname === '/api/rp/state') {
         const saved = getKv('rp_mainline_state');
-        const rpState = saved ? createRpWorldState(saved) : createRpWorldState();
+        const isDsmp = saved?.preset === 'dsmp_s2';
+        const rpState = saved ? (isDsmp ? saved : createRpWorldState(saved)) : createRpWorldState();
+        const locs = isDsmp ? DSMP_LOCATIONS : DEFAULT_LOCATIONS;
+        const npcs = isDsmp ? DSMP_NPCS : DEFAULT_NPCS;
         const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
         const spCur = getKv('story_process_state') || createStoryProcessState();
         const lastNarrator = [...(rpState.history || [])].reverse().find((h) => h.role === 'narrator');
@@ -904,9 +955,10 @@ export function createMondstadtRpgServer({
         } : null;
         const liveUi = buildLiveStageUi({ rpState, simState: simCur, storyProcess: spCur, turn: turnObj });
         return sendJson(response, 200, {
-          ok: true, mode, state: rpState,
+          ok: true, mode, preset: isDsmp ? 'dsmp_s2' : 'windblume',
+          state: rpState, phases: isDsmp ? DSMP_PHASES : [],
           inventoryDelta: lastNarrator?.inventoryDelta || [],
-          locations: DEFAULT_LOCATIONS, npcs: DEFAULT_NPCS,
+          locations: locs, npcs,
           liveUi,
           visuals: {
             backdrop: buildSceneBackdropSvg(rpState.scene, rpState.slot),
@@ -955,14 +1007,26 @@ export function createMondstadtRpgServer({
 
       if (method === 'POST' && pathname === '/api/rp/turn') {
         const body = await readBody(request);
-        const cur = createRpWorldState(getKv('rp_mainline_state') || {});
+        const savedRp = getKv('rp_mainline_state');
+        const isDsmp = savedRp?.preset === 'dsmp_s2';
+        const cur = savedRp ? (isDsmp ? savedRp : createRpWorldState(savedRp)) : createRpWorldState();
+        const locs = isDsmp ? DSMP_LOCATIONS : DEFAULT_LOCATIONS;
+        const npcs = isDsmp ? DSMP_NPCS : DEFAULT_NPCS;
         const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
         const spCur = getKv('story_process_state') || createStoryProcessState();
         const playerAction = typeof body?.action === 'string' ? body.action.trim() : '';
         const delta = body?.delta && typeof body.delta === 'object' ? body.delta : {};
         const prompt = buildRpPrompt(cur, playerAction, simCur);
+        if (isDsmp && prompt[0]?.role === 'system') {
+          const ph = DSMP_PHASES[cur.phaseIndex ?? 0] || DSMP_PHASES[0];
+          prompt[0] = {
+            role: 'system',
+            content: prompt[0].content.replace('《风花之刻》', '《DSMP 第二季 · Technoblade 回归》')
+              + `\n【剧本核心原则】当前阶段=${ph.label}；目标=${ph.goal}；Technoblade 保持冷峻克制、黑色幽默、重契约护短、绝不无脑降智。`,
+          };
+        }
         const steering = compileStorySteeringBlock(spCur, { activeActorId: body?.actorId || '' });
-        if (prompt[0]?.role === 'system' && steering) {
+        if (!isDsmp && prompt[0]?.role === 'system' && steering) {
           prompt[0] = { role: 'system', content: `${prompt[0].content}\n${steering}` };
         }
         const activeLore = retrieveActiveLore(cur.lorebook, [playerAction, ...cur.history.slice(-2).map((h) => h.content)]);
@@ -999,14 +1063,19 @@ export function createMondstadtRpgServer({
           turnResult = synthesizeLocalFallbackTurn(cur, playerAction);
           mode = 'offline_fallback';
         }
-        const nextState = applyRpTurn(cur, { playerAction, delta, turnResult, mode });
+        const rawNext = applyRpTurn(cur, { playerAction, delta, turnResult, mode });
+        const nextPhaseIdx = isDsmp ? Math.min(2, Math.floor((rawNext.turn || 0) / 4)) : 0;
+        const nextState = isDsmp ? {
+          ...rawNext, preset: 'dsmp_s2', phaseIndex: nextPhaseIdx, phaseLabel: DSMP_PHASES[nextPhaseIdx].label,
+        } : rawNext;
         setKv('rp_mainline_state', nextState);
         const lastHist = nextState.history[nextState.history.length - 1];
         const liveUi = buildLiveStageUi({ rpState: nextState, simState: simCur, storyProcess: spCur, turn: turnResult });
         return sendJson(response, 200, {
-          ok: true, mode, llmError, turn: turnResult, state: nextState,
+          ok: true, mode, preset: isDsmp ? 'dsmp_s2' : 'windblume',
+          llmError, turn: turnResult, state: nextState, phases: isDsmp ? DSMP_PHASES : [],
           inventoryDelta: lastHist?.inventoryDelta || [],
-          activeLore, locations: DEFAULT_LOCATIONS, npcs: DEFAULT_NPCS,
+          activeLore, locations: locs, npcs,
           liveUi,
           visuals: {
             backdrop: buildSceneBackdropSvg(nextState.scene, nextState.slot),
