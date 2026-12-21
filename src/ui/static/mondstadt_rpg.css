@@ -381,12 +381,47 @@ audio { width: 100%; max-width: 360px; margin-top: 0.25rem; }
   font-size: 0.74rem; padding: 0.16rem 0.6rem; border-radius: 999px;
   border: 1px solid rgba(212,178,114,0.48); color: var(--gold); background: rgba(212,178,114,0.1);
 }
+.vn-quick-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+.vn-quick-tools button {
+  padding: 0.22rem 0.56rem; font-size: 0.75rem; border-radius: 999px;
+  background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.16); color: var(--text-main);
+}
+.vn-quick-tools button:hover { border-color: var(--gold); color: var(--gold); }
+.vn-toast { font-size: 0.74rem; color: var(--teal); min-width: 0; }
+.vn-drawer { margin-top: 0.5rem; margin-bottom: 0.75rem; }
+.vn-drawer-card {
+  background: rgba(12, 17, 26, 0.96); border: 1px solid rgba(212,178,114,0.48);
+  border-radius: 14px; padding: 0.9rem 1rem; display: flex; flex-direction: column; gap: 0.65rem;
+}
+.vn-proj-form { display: flex; flex-direction: column; gap: 0.5rem; }
+.vn-proj-form input, .vn-proj-form textarea { width: 100%; padding: 0.5rem 0.7rem; }
+.vn-proj-status { font-size: 0.8rem; color: var(--teal); }
+.vn-backlog-body {
+  max-height: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 0.55rem;
+  font-size: 0.88rem; line-height: 1.65;
+}
+.vn-backlog-row {
+  padding: 0.45rem 0.65rem; border-radius: 8px; background: rgba(255,255,255,0.04);
+  border-left: 3px solid rgba(212,178,114,0.5); white-space: pre-wrap;
+}
+.vn-backlog-row.is-player { border-left-color: var(--teal); }
 #rp-llm-key { min-height: 34px; padding: 0.45rem 0.7rem; }
 
+@media (max-width: 860px) {
+  .vn-viewport { min-height: 490px; padding: 0.9rem; gap: 0.65rem; }
+  .vn-top-row { flex-direction: row; align-items: center; }
+  .vn-nested-ui { max-width: 58%; gap: 0.35rem; }
+  .vn-portrait { width: 108px; height: 108px; }
+  .vn-player { width: 56px; height: 56px; }
+  .vn-text { max-height: 260px; font-size: 0.95rem; }
+  .vn-choices { flex-direction: column; align-items: stretch; }
+  .vn-choices button { text-align: left; }
+}
 @media (max-width: 600px) {
   #theater { padding: 0 0.65rem 2.5rem; }
   .invite-list { grid-template-columns: 1fr; }
   .constellation-svg { min-height: 185px; }
-  .vn-portrait { width: 92px; height: 92px; }
-  .vn-player { width: 54px; height: 54px; }
+  .vn-nested-ui { max-width: 100%; }
+  .vn-portrait { width: 88px; height: 88px; }
+  .vn-player { width: 48px; height: 48px; }
 }

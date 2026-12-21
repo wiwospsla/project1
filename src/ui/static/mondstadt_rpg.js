@@ -906,6 +906,13 @@ function renderLiveOrangeStage(payload) {
   if (brand) brand.textContent = isDsmp ? 'DSMP · 第二季' : '风花之刻';
   if ($('orange-text') && turn) {
     $('orange-text').textContent = turn.narration || turn.content || '';
+    $('orange-text').scrollTop = 0;
+  }
+  const inp = $('orange-input');
+  if (inp) {
+    inp.placeholder = isDsmp
+      ? '输入自由行动（Enter 发送 · 1/2/3 选分支，如：去辛迪加议事厅找 Ranboo）'
+      : '输入自由行动（Enter 发送 · 1/2/3 选分支，如：去花语花店找芙萝拉）';
   }
   const chBox = $('orange-choices');
   if (chBox && turn) {
@@ -1147,6 +1154,8 @@ function initRpMainline() {
       renderRpState(r);
     }));
   }
+  initRpgQualityOfLife();
+  initProjectHub();
   document.querySelectorAll('[data-rp-act]').forEach((b) => {
     onClick(b, () => sendRpTurn(b.dataset.rpAct || '', {}));
   });
@@ -1294,5 +1303,132 @@ function initStoryDeck() {
     render();
   });
   render();
+}
+function vnToast(msg) {
+  const elT = $('vn-toast');
+  if (!elT) return;
+  elT.textContent = msg;
+  clearTimeout(vnToast._t);
+  vnToast._t = setTimeout(() => { elT.textContent = ''; }, 3000);
+}
+function initRpgQualityOfLife() {
+  const logDrawer = $('log-drawer');
+  const openLog = () => {
+    if (!logDrawer) return;
+    logDrawer.hidden = false;
+    req('/api/rp/state', { cache: 'no-store' }).then((r) => {
+      const box = $('vn-backlog-body');
+      if (!box) return;
+      const hist = r?.state?.history || [];
+      if (!hist.length) { box.textContent = '暂无历史对话记录'; return; }
+      box.replaceChildren(...hist.map((h) => {
+        const cls = h.role === 'player' ? 'vn-backlog-row is-player' : 'vn-backlog-row';
+        const who = h.role === 'player' ? '你' : (h.speaker || '叙述者');
+        return el('div', `${who}：${h.content || ''}`, { class: cls });
+      }));
+      box.scrollTop = box.scrollHeight;
+    }).catch(() => {});
+  };
+  if ($('btn-vn-log')) onClick($('btn-vn-log'), openLog);
+  if ($('btn-close-log')) onClick($('btn-close-log'), () => { if (logDrawer) logDrawer.hidden = true; });
+  if ($('btn-vn-undo')) {
+    onClick($('btn-vn-undo'), () => post('/api/rp/undo', {}).then((r) => {
+      renderRpState(r);
+      vnToast('已撤回上一回合');
+    }).catch((e) => vnToast(e.message || '无可撤回')));
+  }
+  if ($('btn-vn-save')) {
+    onClick($('btn-vn-save'), () => post('/api/rp/save-slot', { slot: 1 }).then((r) => {
+      vnToast(`已存至槽位 1（第 ${r.savedTurn} 回合）`);
+    }).catch(() => vnToast('存档失败')));
+  }
+  if ($('btn-vn-load')) {
+    onClick($('btn-vn-load'), () => post('/api/rp/load-slot', { slot: 1 }).then((r) => {
+      renderRpState(r);
+      vnToast('已读取槽位 1');
+    }).catch(() => vnToast('槽位 1 为空')));
+  }
+  // Keyboard shortcuts: 1/2/3 pick visible choice buttons when not typing in an input/textarea
+  document.addEventListener('keydown', (ev) => {
+    const tag = String(ev.target?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (ev.key === '1' || ev.key === '2' || ev.key === '3') {
+      const btns = document.querySelectorAll('#orange-choices button');
+      const target = btns[Number(ev.key) - 1];
+      if (target) { ev.preventDefault(); target.click(); }
+    }
+  });
+}
+function initProjectHub() {
+  const drawer = $('project-hub-drawer');
+  const statusEl = $('proj-status');
+  const renderList = (projects = [], activeId = '') => {
+    const row = $('proj-list-row');
+    if (!row) return;
+    row.replaceChildren();
+    if (!projects.length) {
+      row.appendChild(el('span', '暂无自定义工程，可在下方一键新建或粘贴 JSON 导入。', { style: 'font-size:0.82rem;color:#98a2b3' }));
+      return;
+    }
+    projects.forEach((p) => {
+      const label = `${p.id === activeId ? '● ' : ''}${p.name}（${p.companion}）`;
+      const b = el('button', label, { type: 'button' });
+      onClick(b, () => post('/api/projects/switch', { id: p.id }).then((r) => {
+        renderRpState(r);
+        renderList(r.projects, r.activeId);
+        if (statusEl) statusEl.textContent = `已切换到工程：${p.name}`;
+      }));
+      row.appendChild(b);
+    });
+  };
+  const refresh = () => req('/api/projects', { cache: 'no-store' }).then((r) => {
+    if (r?.ok) renderList(r.projects, r.activeId);
+  }).catch(() => {});
+  if ($('btn-open-projects')) {
+    onClick($('btn-open-projects'), () => {
+      if (!drawer) return;
+      drawer.hidden = !drawer.hidden;
+      if (!drawer.hidden) refresh();
+    });
+  }
+  if ($('btn-close-projects')) onClick($('btn-close-projects'), () => { if (drawer) drawer.hidden = true; });
+  if ($('btn-proj-create')) {
+    onClick($('btn-proj-create'), () => {
+      const name = ($('proj-name')?.value || '').trim();
+      const companion = ($('proj-companion')?.value || '').trim() || '新角色';
+      const openingText = ($('proj-opening')?.value || '').trim();
+      if (!name) { if (statusEl) statusEl.textContent = '请先填新游戏标题'; return; }
+      post('/api/projects/import', { name, companion, openingText }).then((r) => {
+        renderRpState(r);
+        renderList(r.projects, r.activeId);
+        if (statusEl) statusEl.textContent = `已创建并进入新游戏：${name}`;
+        if (drawer) drawer.hidden = true;
+        vnToast(`已进入新游戏：${name}`);
+      }).catch((e) => { if (statusEl) statusEl.textContent = `创建失败：${e.message || e}`; });
+    });
+  }
+  if ($('btn-proj-export')) {
+    onClick($('btn-proj-export'), () => req('/api/projects/export', { cache: 'no-store' }).then((r) => {
+      if ($('proj-opening')) $('proj-opening').value = JSON.stringify(r, null, 2);
+      if (statusEl) statusEl.textContent = '已导出当前工程 JSON 到上方文本框，可直接复制备份。';
+    }).catch(() => { if (statusEl) statusEl.textContent = '导出失败'; }));
+  }
+  if ($('btn-proj-import-json')) {
+    onClick($('btn-proj-import-json'), () => {
+      const raw = ($('proj-opening')?.value || '').trim();
+      if (!raw) { if (statusEl) statusEl.textContent = '请先在文本框粘贴 p1.game_project.v1 JSON'; return; }
+      let parsed;
+      try { parsed = JSON.parse(raw); } catch { if (statusEl) statusEl.textContent = 'JSON 格式不正确'; return; }
+      const proj = parsed?.project || parsed;
+      const name = ($('proj-name')?.value || '').trim() || proj?.name || '导入新游戏';
+      post('/api/projects/import', { ...proj, name }).then((r) => {
+        renderRpState(r);
+        renderList(r.projects, r.activeId);
+        if (statusEl) statusEl.textContent = `已导入并进入：${name}`;
+        if (drawer) drawer.hidden = true;
+        vnToast(`已导入工程：${name}`);
+      }).catch((e) => { if (statusEl) statusEl.textContent = `导入失败：${e.message || e}`; });
+    });
+  }
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true }); else init();

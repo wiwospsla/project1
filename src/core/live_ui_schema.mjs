@@ -125,19 +125,48 @@ const LOCATION_PALETTES = {
 
 const svgUri = (svg) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 
+const SCENE_ELEMENTS = {
+  snow_cabin: '<path d="M210 340 L210 265 L285 215 L360 265 L360 340 Z" fill="#16202e" stroke="#f2d398" stroke-opacity="0.35"/>'
+    + '<rect x="242" y="280" width="32" height="28" rx="3" fill="#ffbe6b" opacity="0.72"/>'
+    + '<rect x="296" y="280" width="32" height="28" rx="3" fill="#ffbe6b" opacity="0.58"/>'
+    + '<circle cx="140" cy="95" r="2.2" fill="#fff" opacity="0.55"/><circle cx="310" cy="140" r="1.8" fill="#fff" opacity="0.45"/>'
+    + '<circle cx="510" cy="82" r="2.4" fill="#fff" opacity="0.5"/><circle cx="670" cy="170" r="1.7" fill="#fff" opacity="0.45"/>'
+    + '<circle cx="845" cy="118" r="2.2" fill="#fff" opacity="0.55"/>',
+  syndicate_hall: '<ellipse cx="480" cy="365" rx="220" ry="38" fill="#2c2238" stroke="#e8a87c" stroke-opacity="0.4"/>'
+    + '<rect x="200" y="120" width="18" height="210" fill="#181222"/><rect x="742" y="120" width="18" height="210" fill="#181222"/>'
+    + '<circle cx="209" cy="118" r="12" fill="#ffae63" opacity="0.7"/>'
+    + '<circle cx="751" cy="118" r="12" fill="#ffae63" opacity="0.7"/>',
+  angels_share: '<path d="M120 345 L120 220 L380 220 L380 345" fill="#2b1915" stroke="#e09f3e" stroke-opacity="0.32"/>'
+    + '<rect x="160" y="248" width="44" height="58" rx="22" fill="#f2b866" opacity="0.32"/>'
+    + '<rect x="290" y="248" width="44" height="58" rx="22" fill="#f2b866" opacity="0.28"/>',
+  windblume_plaza: '<path d="M430 335 Q480 250 530 335" fill="none" stroke="#d4b272" stroke-opacity="0.45" stroke-width="3"/>'
+    + '<circle cx="480" cy="275" r="5" fill="#fff" opacity="0.5"/><circle cx="410" cy="180" r="3" fill="#f2d675" opacity="0.55"/>',
+  floral_whisper: '<circle cx="220" cy="300" r="14" fill="#f2b5d4" opacity="0.4"/>'
+    + '<circle cx="265" cy="312" r="11" fill="#ffd6e7" opacity="0.35"/>'
+    + '<circle cx="315" cy="296" r="16" fill="#d8a7c7" opacity="0.35"/>',
+  cider_lake_dock: '<rect x="160" y="346" width="640" height="3" fill="#62b6cb" opacity="0.35"/>'
+    + '<rect x="280" y="365" width="380" height="2" fill="#a8dadc" opacity="0.28"/>',
+};
+
 export function buildSceneBackdropSvg(sceneId = 'windblume_plaza', slot = 'dusk') {
   const [c1, c2, acc, label] = LOCATION_PALETTES[sceneId] || LOCATION_PALETTES.windblume_plaza;
   const moonY = slot === 'night' ? 76 : (slot === 'morning' ? 110 : 128);
+  const deco = SCENE_ELEMENTS[sceneId] || '';
+  const pillW = Math.min(340, label.length * 16 + 38);
+  const pillX = Math.round(520 - pillW / 2);
   const svg = [
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 460">',
     `<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">`,
     `<stop offset="0%" stop-color="${c1}"/><stop offset="100%" stop-color="${c2}"/></linearGradient></defs>`,
     '<rect width="960" height="460" fill="url(#sky)"/>',
-    `<circle cx="760" cy="${moonY}" r="42" fill="${acc}" opacity="0.28"/>`,
+    `<circle cx="760" cy="${moonY}" r="52" fill="${acc}" opacity="0.18"/>`,
     `<circle cx="760" cy="${moonY}" r="22" fill="${acc}" opacity="0.62"/>`,
-    '<path d="M0 320 Q220 260 440 310 T960 285 L960 460 L0 460 Z" fill="#0d131d" opacity="0.65"/>',
+    '<path d="M0 320 Q220 260 440 310 T960 285 L960 460 L0 460 Z" fill="#0d131d" opacity="0.68"/>',
+    deco,
     '<path d="M0 365 Q300 325 600 370 T960 350 L960 460 L0 460 Z" fill="#070a10" opacity="0.88"/>',
-    `<text x="540" y="40" text-anchor="middle" fill="${acc}" font-size="18" opacity="0.9" `
+    `<rect x="${pillX}" y="14" width="${pillW}" height="32" rx="16" fill="rgba(7,10,16,0.68)" `
+      + `stroke="${acc}" stroke-opacity="0.35"/>`,
+    `<text x="520" y="35" text-anchor="middle" fill="${acc}" font-size="14" opacity="0.96" `
       + `font-family="Microsoft YaHei,sans-serif">${label}</text>`,
     '</svg>',
   ].join('');

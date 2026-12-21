@@ -897,6 +897,171 @@ export function createMondstadtRpgServer({
         return sendJson(response, 200, { ok: true, sim: fresh, focusView: projectNodeFocus(fresh, fresh.nodes[0]?.id) });
       }
 
+      if (method === 'GET' && pathname === '/api/projects') {
+        const idx = getKv('rp_projects_index') || { activeId: 'default', projects: [] };
+        const list = Array.isArray(idx.projects) ? idx.projects : [];
+        return sendJson(response, 200, { ok: true, activeId: idx.activeId || 'default', projects: list });
+      }
+
+      if (method === 'POST' && pathname === '/api/projects/import') {
+        const body = await readBody(request);
+        const name = String(body?.name || body?.project?.name || '').trim().slice(0, 48);
+        const idRaw = String(body?.id || body?.project?.id || name || `game_${Date.now()}`)
+          .toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 36);
+        const id = idRaw || `game_${Date.now()}`;
+        const baseRp = body?.project?.rpState || body?.rpState || (body?.preset === 'dsmp_s2' ? createDsmpRpState() : createRpWorldState({
+          playerName: String(body?.playerName || '旅者').trim().slice(0, 24) || '旅者',
+          companion: String(body?.companion || '温迪').trim().slice(0, 24) || '温迪',
+          scene: String(body?.scene || 'windblume_plaza').trim().slice(0, 40) || 'windblume_plaza',
+        }));
+        let srcRp = { ...baseRp };
+        const srcSim = body?.project?.simState || body?.simState || createDefaultWorldSim();
+        const srcSp = body?.project?.storyProcess || body?.storyProcess || createStoryProcessState();
+        if (srcRp?.preset !== 'dsmp_s2' && body?.openingText) {
+          const opening = String(body.openingText).trim().slice(0, 800);
+          srcRp = {
+            ...srcRp,
+            history: [{ role: 'narrator', speaker: srcRp.companion || '叙述者', mode: 'project_import',
+              content: opening, choices: Array.isArray(body?.choices) ? body.choices.slice(0, 4) : [], turn: 1 }],
+            turn: 1,
+          };
+        }
+        setKv(`proj_${id}_rp`, srcRp);
+        setKv(`proj_${id}_sim`, srcSim);
+        setKv(`proj_${id}_sp`, srcSp);
+        const idx = getKv('rp_projects_index') || { activeId: 'default', projects: [] };
+        const entry = { id, name: name || srcRp.companion || id, preset: srcRp.preset || 'custom',
+          companion: srcRp.companion || '温迪', scene: srcRp.scene || 'windblume_plaza' };
+        const projects = [...(idx.projects || []).filter((p) => p.id !== id), entry].slice(-32);
+        setKv('rp_projects_index', { activeId: id, projects });
+        setKv('rp_mainline_state', srcRp);
+        setKv('world_sim_plus_state', srcSim);
+        setKv('story_process_state', srcSp);
+        const lastNarr = [...(srcRp.history || [])].reverse().find((h) => h.role === 'narrator');
+        const turnObj = lastNarr ? { speaker: lastNarr.speaker, narration: lastNarr.content,
+          choices: lastNarr.choices || [], mode: lastNarr.mode } : null;
+        const liveUi = buildLiveStageUi({ rpState: srcRp, simState: srcSim, storyProcess: srcSp, turn: turnObj });
+        return sendJson(response, 200, {
+          ok: true, activeId: id, project: entry, projects, state: srcRp, turn: turnObj, mode: lastNarr?.mode || null,
+          locations: srcRp.preset === 'dsmp_s2' ? DSMP_LOCATIONS : DEFAULT_LOCATIONS,
+          npcs: srcRp.preset === 'dsmp_s2' ? DSMP_NPCS : DEFAULT_NPCS,
+          liveUi,
+          visuals: {
+            backdrop: buildSceneBackdropSvg(srcRp.scene, srcRp.slot),
+            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
+            playerAvatar: buildPortraitSvg(srcRp.playerName || '旅者', '在场'),
+          },
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/projects/switch') {
+        const body = await readBody(request);
+        const id = String(body?.id || '').trim();
+        const rp = getKv(`proj_${id}_rp`);
+        if (!rp) return sendJson(response, 404, { ok: false, code: 'PROJECT_NOT_FOUND' });
+        const sim = getKv(`proj_${id}_sim`) || createDefaultWorldSim();
+        const sp = getKv(`proj_${id}_sp`) || createStoryProcessState();
+        const idx = getKv('rp_projects_index') || { activeId: 'default', projects: [] };
+        setKv('rp_projects_index', { ...idx, activeId: id });
+        setKv('rp_mainline_state', rp);
+        setKv('world_sim_plus_state', sim);
+        setKv('story_process_state', sp);
+        const lastNarr = [...(rp.history || [])].reverse().find((h) => h.role === 'narrator');
+        const turnObj = lastNarr ? { speaker: lastNarr.speaker, narration: lastNarr.content,
+          choices: lastNarr.choices || [], mode: lastNarr.mode } : null;
+        const liveUi = buildLiveStageUi({ rpState: rp, simState: sim, storyProcess: sp, turn: turnObj });
+        return sendJson(response, 200, {
+          ok: true, activeId: id, projects: idx.projects || [], state: rp, turn: turnObj, mode: lastNarr?.mode || null,
+          locations: rp.preset === 'dsmp_s2' ? DSMP_LOCATIONS : DEFAULT_LOCATIONS,
+          npcs: rp.preset === 'dsmp_s2' ? DSMP_NPCS : DEFAULT_NPCS,
+          liveUi,
+          visuals: {
+            backdrop: buildSceneBackdropSvg(rp.scene, rp.slot),
+            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
+            playerAvatar: buildPortraitSvg(rp.playerName || '旅者', '在场'),
+          },
+        });
+      }
+
+      if (method === 'GET' && pathname === '/api/projects/export') {
+        const rpState = getKv('rp_mainline_state') || createRpWorldState();
+        const simState = getKv('world_sim_plus_state') || createDefaultWorldSim();
+        const storyProcess = getKv('story_process_state') || createStoryProcessState();
+        const idx = getKv('rp_projects_index') || { activeId: 'default' };
+        return sendJson(response, 200, {
+          ok: true, schema: 'p1.game_project.v1',
+          project: { id: idx.activeId || 'default', name: rpState.preset === 'dsmp_s2' ? 'DSMP·第二季' : '风花之刻',
+            rpState, simState, storyProcess },
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/rp/save-slot') {
+        const body = await readBody(request);
+        const slot = Number(body?.slot);
+        if (!Number.isInteger(slot) || slot < 1 || slot > 3) return sendJson(response, 400, { ok: false, code: 'INVALID_SLOT' });
+        const rpState = getKv('rp_mainline_state') || createRpWorldState();
+        const simState = getKv('world_sim_plus_state') || createDefaultWorldSim();
+        setKv(`rp_quicksave_${slot}`, { slot, savedTurn: rpState.turn || 0, scene: rpState.scene,
+          companion: rpState.companion, rpState, simState });
+        return sendJson(response, 200, { ok: true, slot, savedTurn: rpState.turn || 0 });
+      }
+
+      if (method === 'POST' && pathname === '/api/rp/load-slot') {
+        const body = await readBody(request);
+        const slot = Number(body?.slot);
+        const saved = getKv(`rp_quicksave_${slot}`);
+        if (!saved?.rpState) return sendJson(response, 404, { ok: false, code: 'EMPTY_SAVE_SLOT' });
+        setKv('rp_mainline_state', saved.rpState);
+        if (saved.simState) setKv('world_sim_plus_state', saved.simState);
+        const spCur = getKv('story_process_state') || createStoryProcessState();
+        const rpState = saved.rpState;
+        const simCur = saved.simState || createDefaultWorldSim();
+        const lastNarr = [...(rpState.history || [])].reverse().find((h) => h.role === 'narrator');
+        const turnObj = lastNarr ? { speaker: lastNarr.speaker, narration: lastNarr.content,
+          choices: lastNarr.choices || [], mode: lastNarr.mode } : null;
+        const liveUi = buildLiveStageUi({ rpState, simState: simCur, storyProcess: spCur, turn: turnObj });
+        return sendJson(response, 200, {
+          ok: true, slot, state: rpState, turn: turnObj, mode: lastNarr?.mode || null,
+          locations: rpState.preset === 'dsmp_s2' ? DSMP_LOCATIONS : DEFAULT_LOCATIONS,
+          npcs: rpState.preset === 'dsmp_s2' ? DSMP_NPCS : DEFAULT_NPCS,
+          liveUi,
+          visuals: {
+            backdrop: buildSceneBackdropSvg(rpState.scene, rpState.slot),
+            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
+            playerAvatar: buildPortraitSvg(rpState.playerName || '旅者', '在场'),
+          },
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/rp/undo') {
+        const rpState = getKv('rp_mainline_state');
+        if (!rpState || !Array.isArray(rpState.history) || rpState.history.length === 0) {
+          return sendJson(response, 400, { ok: false, code: 'NOTHING_TO_UNDO' });
+        }
+        const hist = [...rpState.history];
+        if (hist.at(-1)?.role === 'narrator') hist.pop();
+        if (hist.at(-1)?.role === 'player') hist.pop();
+        const nextRp = { ...rpState, history: hist, turn: Math.max(0, hist.filter((h) => h.role === 'narrator').length) };
+        setKv('rp_mainline_state', nextRp);
+        const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
+        const spCur = getKv('story_process_state') || createStoryProcessState();
+        const lastNarr = [...hist].reverse().find((h) => h.role === 'narrator');
+        const turnObj = lastNarr ? { speaker: lastNarr.speaker, narration: lastNarr.content,
+          choices: lastNarr.choices || [], mode: lastNarr.mode } : null;
+        const liveUi = buildLiveStageUi({ rpState: nextRp, simState: simCur, storyProcess: spCur, turn: turnObj });
+        return sendJson(response, 200, {
+          ok: true, state: nextRp, turn: turnObj, mode: lastNarr?.mode || null,
+          locations: nextRp.preset === 'dsmp_s2' ? DSMP_LOCATIONS : DEFAULT_LOCATIONS,
+          npcs: nextRp.preset === 'dsmp_s2' ? DSMP_NPCS : DEFAULT_NPCS,
+          liveUi,
+          visuals: {
+            backdrop: buildSceneBackdropSvg(nextRp.scene, nextRp.slot),
+            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
+            playerAvatar: buildPortraitSvg(nextRp.playerName || '旅者', '在场'),
+          },
+        });
+      }
+
       if (method === 'POST' && pathname === '/api/rp/preset') {
         const body = await readBody(request);
         const presetId = String(body?.preset || 'windblume');
