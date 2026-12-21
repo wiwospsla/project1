@@ -82,6 +82,14 @@ export function createDefaultWorldSim() {
   });
 }
 
+const smartLabel = (txt, fallback) => {
+  const clean = String(txt ?? '').trim();
+  const clause = clean.split(/[，。；！？,.;!?]/)[0].trim();
+  const cut = clause.split(/导致|引发|触发|唤醒|爆发|支持|配合|制约|压下|抗议/)[0].trim();
+  const pick = cut.length >= 4 && cut.length <= 18 ? cut : (clause.length >= 4 && clause.length <= 18 ? clause : clean.slice(0, 16));
+  return pick || fallback;
+};
+
 // Parse plain Chinese/English natural-language sentence into typed Event Calculus + Deontic causal patch.
 // Zero LLM calls, deterministic & inspectable!
 export function parseTextToCausalPatch(rawText = '', sim = null) {
@@ -103,9 +111,9 @@ export function parseTextToCausalPatch(rawText = '', sim = null) {
   const weight = /彻底|爆发|全面|剧烈|死斗|危机|戒严/i.test(txt) ? 18
     : (/轻微|试探|暗中|低调/i.test(txt) ? 6 : 12);
   const existing = Array.isArray(sim?.nodes) ? sim.nodes : [];
-  const label = txt.length > 18 ? txt.slice(0, 18) : txt;
-  const prefix = kind === 'institution' ? 'inst' : (kind === 'actor' ? 'act' : 'ev');
   const hash = createHash('sha256').update(txt).digest('hex').slice(0, 6);
+  const label = smartLabel(txt, hash);
+  const prefix = kind === 'institution' ? 'inst' : (kind === 'actor' ? 'act' : 'ev');
   const id = `${prefix}_${normId(label, hash)}`;
   const matchedTargets = existing
     .filter((n) => n.id !== id && (txt.includes(n.label.split('（')[0]) || txt.includes(n.id)))

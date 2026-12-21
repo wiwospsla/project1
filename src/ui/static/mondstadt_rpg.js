@@ -739,11 +739,43 @@ function init() {
     bindOp('btn-rpgplus-run', 'rpgplus-out', () => runPlus('/api/rpgmaker/run'));
   }
   initFontScale();
+  initViewSwitcher();
   initWorldSimPlus();
   initRpMainline();
   initStoryDeck();
   $('viewer-select').addEventListener('change', viewerChange);
   pending = loadAll().catch(report);
+}
+function initViewSwitcher() {
+  const nav = $('p1-view-switcher');
+  if (!nav) return;
+  const groups = {
+    stage: ['constellation-section', 'festival-stage', 'dialogue-box', 'quick-play-strip', 'festival-command-bar'],
+    sim: ['world-sim-plus-panel', 'constellation-section'],
+    rp: ['festival-stage', 'rp-mainline-panel', 'story-cards-strip'],
+  };
+  const allIds = [
+    'world-sim-plus-panel', 'rp-mainline-panel', 'constellation-section',
+    'festival-stage', 'dialogue-box', 'quick-play-strip', 'story-cards-strip', 'festival-command-bar',
+  ];
+  const apply = (view) => {
+    nav.querySelectorAll('button[data-p1-view]').forEach((b) => {
+      b.setAttribute('aria-pressed', b.dataset.p1View === view ? 'true' : 'false');
+    });
+    if (view === 'dir') {
+      allIds.forEach((id) => { if ($(id)) $(id).hidden = false; });
+      if ($('governor-hud')?.hidden) toggleDirector();
+      return;
+    }
+    const keep = view === 'all' ? null : (groups[view] || null);
+    allIds.forEach((id) => {
+      if (!$(id)) return;
+      $(id).hidden = keep ? !keep.includes(id) : false;
+    });
+  };
+  nav.querySelectorAll('button[data-p1-view]').forEach((b) => {
+    onClick(b, () => apply(b.dataset.p1View || 'all'));
+  });
 }
 function initWorldSimPlus() {
   if (!$('world-sim-plus-panel')) return;
@@ -857,7 +889,10 @@ function renderRpState(payload) {
     $('rp-vars-bar').textContent = `第 ${st.turn ?? 0} 回合 · ${locName} · ${st.slot || 'dusk'} · 同行 ${st.companion || '温迪'} · 信任 ${vars.trust ?? 50} · 张力 ${vars.tension ?? 20} · ${modeLbl}${errNote}`;
   }
   if ($('rp-inv-box')) {
-    $('rp-inv-box').textContent = `背包：${(st.inventory || []).join('、') || '空'}`;
+    const deltas = Array.isArray(payload?.inventoryDelta) ? payload.inventoryDelta : (lastNarr?.inventoryDelta || []);
+    const deltaTxt = deltas.length > 0
+      ? `（变动：${deltas.map((d) => `${d.op === 'add' ? '+' : '-'}${d.item}`).join('，')}）` : '';
+    $('rp-inv-box').textContent = `背包：${(st.inventory || []).join('、') || '空'}${deltaTxt}`;
   }
   if ($('rp-quest-box')) {
     const qs = (st.quests || []).map((q) => `${q.status === 'done' ? '✓' : '○'}${q.title}`).join('；') || '无';

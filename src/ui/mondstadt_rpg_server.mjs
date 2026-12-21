@@ -852,10 +852,12 @@ export function createMondstadtRpgServer({
         const mode = lastNarrator?.mode || null;
         return sendJson(response, 200, {
           ok: true, mode, state: rpState,
+          inventoryDelta: lastNarrator?.inventoryDelta || [],
           locations: DEFAULT_LOCATIONS, npcs: DEFAULT_NPCS,
           turn: lastNarrator ? {
             speaker: lastNarrator.speaker, narration: lastNarrator.content,
             choices: lastNarrator.choices || [], mode: lastNarrator.mode, loreIds: lastNarrator.loreIds || [],
+            inventoryDelta: lastNarrator.inventoryDelta || [],
           } : null,
         });
       }
@@ -888,9 +890,10 @@ export function createMondstadtRpgServer({
       if (method === 'POST' && pathname === '/api/rp/turn') {
         const body = await readBody(request);
         const cur = createRpWorldState(getKv('rp_mainline_state') || {});
+        const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
         const playerAction = typeof body?.action === 'string' ? body.action.trim() : '';
         const delta = body?.delta && typeof body.delta === 'object' ? body.delta : {};
-        const prompt = buildRpPrompt(cur, playerAction);
+        const prompt = buildRpPrompt(cur, playerAction, simCur);
         const activeLore = retrieveActiveLore(cur.lorebook, [playerAction, ...cur.history.slice(-2).map((h) => h.content)]);
         const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
         const llmKey = process.env.P1_LLM_API_KEY || '';
@@ -927,8 +930,10 @@ export function createMondstadtRpgServer({
         }
         const nextState = applyRpTurn(cur, { playerAction, delta, turnResult, mode });
         setKv('rp_mainline_state', nextState);
+        const lastHist = nextState.history[nextState.history.length - 1];
         return sendJson(response, 200, {
           ok: true, mode, llmError, turn: turnResult, state: nextState,
+          inventoryDelta: lastHist?.inventoryDelta || [],
           activeLore, locations: DEFAULT_LOCATIONS, npcs: DEFAULT_NPCS,
           compiledPromptTurns: prompt.length,
         });

@@ -43,10 +43,19 @@ test('RP-OPEN-1 builds world-anchored prompt with Lorebook, NPCs, inventory & qu
   assert.equal(s1.scene, 'angels_share');
   assert.equal(s1.companion, '迪卢克');
   assert.ok(s1.inventory.includes('蒲公英苹果酿'));
+  assert.deepEqual(s1.history.at(-1).inventoryDelta, [{ op: 'add', item: '蒲公英苹果酿' }]);
   assert.equal(s1.quests.find((q) => q.id === 'q_poem').status, 'done');
   assert.equal(s1.switches.found_poem_clue, true);
   assert.equal(s1.relationships.diluc.trust, 48);
   assert.equal(s1.history.at(-1).mode, 'llm_live');
+
+  // Verify live God's-Eye sim context injects into RP mainline prompt (three-stream linkage!)
+  const linkedPrompt = buildRpPrompt(s1, '看看周围局势', {
+    tick: 5,
+    nodes: [{ label: '夜巡戒严动议', pressure: 76, deontic: ['forbid:夜闹'] }],
+  });
+  assert.ok(linkedPrompt[0].content.includes('夜巡戒严动议(76)'));
+  assert.ok(linkedPrompt[0].content.includes('forbid:夜闹'));
 });
 
 test('RP-OPEN-2 free-text action parser drives open-world movement, items, NPCs & quests even offline', () => {

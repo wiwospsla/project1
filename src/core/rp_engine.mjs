@@ -135,8 +135,8 @@ export function parseFreeActionSignals(action = '') {
   return { kind, moveTo, speakTo, itemGain, itemUse: null, questDone, promiseAdd };
 }
 
-// Compile externalized state + keyword-triggered Lorebook into a crisp prompt for ANY OpenAI-compat LLM.
-export function buildRpPrompt(state, playerAction = '') {
+// Compile externalized state + keyword-triggered Lorebook + live God's-Eye world sim context.
+export function buildRpPrompt(state, playerAction = '', simContext = null) {
   const rhythm = snapshotDailyRhythm(state.daily, state.turn);
   const loc = DEFAULT_LOCATIONS.find((l) => l.id === state.scene) || { id: state.scene, name: state.scene, desc: '' };
   const recentTexts = [playerAction, ...state.history.slice(-3).map((h) => h.content)];
@@ -144,8 +144,15 @@ export function buildRpPrompt(state, playerAction = '') {
   const npcLine = Object.values(state.relationships || {})
     .map((n) => `${n.name}(${n.role},信任${n.trust},位置${n.location})`).join('；');
   const questLine = (state.quests || []).map((q) => `[${q.status}]${q.title}`).join('；') || '无';
+  const simLines = [];
+  if (simContext && Array.isArray(simContext.nodes)) {
+    const hot = [...simContext.nodes].sort((a, b) => b.pressure - a.pressure).slice(0, 3);
+    if (hot.length) simLines.push(`- 宏观沙盘高压燃点(第${simContext.tick ?? 0}拍): ${hot.map((n) => `${n.label}(${n.pressure})`).join('；')}`);
+    const norms = simContext.nodes.flatMap((n) => n.deontic || []).slice(0, 4);
+    if (norms.length) simLines.push(`- 生效制度与俗规(道义约束): ${norms.join('；')}`);
+  }
   const sys = [
-    '你是《风花之刻》开放世界 RP 模拟器的主线叙事与世界裁判（RPG Maker Plus + 自由跑团）。',
+    '你是《风花之刻》开放世界 RP 模拟器的主线叙事与世界裁判（RPG Maker Plus + 自由跑团 + 上帝沙盘三流同源）。',
     '核心原则：玩家拥有完全自由度（可无视一切建议选项直接做任何行动），所有结构状态由外部引擎锁定。',
     `- 场景: ${loc.name}(${loc.id}) — ${loc.desc} | 第 ${state.act} 幕 | 时段: ${state.slot} | 回合: ${state.turn + 1}`,
     `- 主角: ${state.playerName} | 当前同行: ${state.companion}`,
@@ -156,6 +163,7 @@ export function buildRpPrompt(state, playerAction = '') {
     `- 日常呼吸(Q10000): 活力=${rhythm.vitality}, 松弛=${rhythm.ease}, 熟稔=${rhythm.warmth}, 传闻=${rhythm.buzz}`,
     `- 未兑现承诺: ${(state.promises || []).join('；') || '无'}`,
     `- 长期记忆锚点: ${(state.memories || []).slice(-6).join(' / ')}`,
+    ...simLines,
     ...(activeLore.length ? [`- 命中世界书(Lorebook): ${activeLore.map((l) => l.content).join(' | ')}`] : []),
     '请严格输出合法 JSON（不要 Markdown 代码块），字段如下：',
     '{ "speaker": "当前说话角色", "narration": "180~320字有画面感、回应玩家自由行动的活剧情",',
@@ -281,8 +289,15 @@ export function applyRpTurn(state, { playerAction = '', delta = {}, turnResult, 
   }
   const switches = { ...state.switches, ...(turnResult?.switchSet || {}) };
   const inv = [...(state.inventory || [])];
-  if (turnResult?.itemAdd && !inv.includes(turnResult.itemAdd)) inv.push(turnResult.itemAdd);
+  const inventoryDelta = [];
+  if (turnResult?.itemAdd && !inv.includes(turnResult.itemAdd)) {
+    inv.push(turnResult.itemAdd);
+    inventoryDelta.push({ op: 'add', item: turnResult.itemAdd });
+  }
   const finalInv = turnResult?.itemRemove ? inv.filter((i) => i !== turnResult.itemRemove) : inv;
+  if (turnResult?.itemRemove && inv.includes(turnResult.itemRemove)) {
+    inventoryDelta.push({ op: 'remove', item: turnResult.itemRemove });
+  }
   const quests = (state.quests || []).map((q) => (
     turnResult?.questComplete && q.id === turnResult.questComplete ? Object.freeze({ ...q, status: 'done' }) : q
   ));
@@ -304,7 +319,7 @@ export function applyRpTurn(state, { playerAction = '', delta = {}, turnResult, 
   history.push({
     role: 'narrator', speaker: turnResult.speaker, content: turnResult.narration,
     mode, choices: turnResult.choices || [], scene: turnResult.nextScene || state.scene,
-    loreIds: loreHits.map((l) => l.id), turn: turnNo,
+    loreIds: loreHits.map((l) => l.id), inventoryDelta, turn: turnNo,
   });
   let daily = state.daily;
   if (Number(delta?.trust || 0) > 0) {
