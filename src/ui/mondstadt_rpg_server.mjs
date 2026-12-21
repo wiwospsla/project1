@@ -70,6 +70,15 @@ import {
   stepWorldSim,
   projectNodeFocus,
 } from '../core/world_sim_plus.mjs';
+import {
+  createStoryProcessState,
+  setSyuzhetMode,
+  upsertForeshadow,
+  updateCharacterBdi,
+  addAuthorOverride,
+  auditStoryProcess,
+  compileStorySteeringBlock,
+} from '../core/story_process.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -768,6 +777,37 @@ export function createMondstadtRpgServer({
         });
       }
 
+      if (method === 'GET' && pathname === '/api/story-process/state') {
+        const sp = getKv('story_process_state') || createStoryProcessState();
+        const actorId = parsedUrl.searchParams.get('actorId') || 'jean';
+        return sendJson(response, 200, {
+          ok: true,
+          storyProcess: sp,
+          audit: auditStoryProcess(sp),
+          steeringBlock: compileStorySteeringBlock(sp, { activeActorId: actorId }),
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/story-process/update') {
+        const body = await readBody(request);
+        let sp = getKv('story_process_state') || createStoryProcessState();
+        let out = { ok: true, state: sp };
+        if (body?.op === 'syuzhet') out = setSyuzhetMode(sp, body.mode);
+        else if (body?.op === 'foreshadow') out = upsertForeshadow(sp, body);
+        else if (body?.op === 'bdi') out = updateCharacterBdi(sp, body);
+        else if (body?.op === 'override') out = addAuthorOverride(sp, body.rule);
+        else if (body?.op === 'reset') out = { ok: true, state: createStoryProcessState() };
+        else return sendJson(response, 400, { ok: false, code: 'INVALID_STORY_OP' });
+        if (!out.ok) return sendJson(response, 400, out);
+        setKv('story_process_state', out.state);
+        return sendJson(response, 200, {
+          ok: true,
+          storyProcess: out.state,
+          audit: auditStoryProcess(out.state),
+          steeringBlock: compileStorySteeringBlock(out.state, { activeActorId: body?.actorId || body?.id || 'jean' }),
+        });
+      }
+
       if (method === 'GET' && pathname === '/api/sim/state') {
         const sim = getKv('world_sim_plus_state') || createDefaultWorldSim();
         const focusId = parsedUrl.searchParams.get('focusId') || sim.nodes[0]?.id;
@@ -891,9 +931,14 @@ export function createMondstadtRpgServer({
         const body = await readBody(request);
         const cur = createRpWorldState(getKv('rp_mainline_state') || {});
         const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
+        const spCur = getKv('story_process_state') || createStoryProcessState();
         const playerAction = typeof body?.action === 'string' ? body.action.trim() : '';
         const delta = body?.delta && typeof body.delta === 'object' ? body.delta : {};
         const prompt = buildRpPrompt(cur, playerAction, simCur);
+        const steering = compileStorySteeringBlock(spCur, { activeActorId: body?.actorId || '' });
+        if (prompt[0]?.role === 'system' && steering) {
+          prompt[0] = { role: 'system', content: `${prompt[0].content}\n${steering}` };
+        }
         const activeLore = retrieveActiveLore(cur.lorebook, [playerAction, ...cur.history.slice(-2).map((h) => h.content)]);
         const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
         const llmKey = process.env.P1_LLM_API_KEY || '';

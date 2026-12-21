@@ -40,7 +40,44 @@
 <button type="button" id="p1-tab-sim" aria-pressed="false" data-p1-view="sim">上帝视角沙盘</button>
 <button type="button" id="p1-tab-rp" aria-pressed="false" data-p1-view="rp">开放世界 RP 与卡牌</button>
 <button type="button" id="p1-tab-dir" aria-pressed="false" data-p1-view="dir">导演台 / RPGMakerPlus</button>
+<button type="button" id="p1-tab-story" aria-pressed="false" data-p1-view="story">讲故事逻辑台（哲学/体制/BDI）</button>
 </nav>
+<section id="story-process-panel" class="quick-play-strip" aria-label="讲故事过程外置工作台">
+<div class="quick-card" style="grid-column: 1 / -1; border: 1px solid rgba(240,207,110,0.55); background: #10151f">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+<span class="section-eyebrow" style="margin:0;color:#f0cf6e">STORYTELLING PROCESS · 讲故事过程外置台（故事逻辑 Fabula/Syuzhet × 游戏代价矩阵 × 角色 BDI/盲区 × 康德/尼采/诺思/斯科特/赫希曼）</span>
+<span id="sp-audit-bar" style="font-size:0.82rem;color:#57c5b6">待加载讲故事台账…</span>
+</div>
+<div class="quick-actions" style="align-items:center;margin-bottom:8px">
+<label for="sp-syuzhet" style="font-size:0.82rem">叙事编排：</label>
+<select id="sp-syuzhet">
+<option value="dramatic_irony">戏剧反讽（观众知底牌）</option>
+<option value="mystery">悬疑推理（层层揭开）</option>
+<option value="chronological">编年顺叙</option>
+<option value="rashomon">罗生门（多视角冲突）</option>
+</select>
+<button type="button" id="btn-sp-syuzhet">切换编排</button>
+<label for="sp-actor" style="font-size:0.82rem">审视角色：</label>
+<select id="sp-actor">
+<option value="jean">琴（康德×韦伯）</option>
+<option value="diluc">迪卢克（尼采×赫希曼）</option>
+<option value="venti">温迪（萨特×巴赫金）</option>
+<option value="flora">芙萝拉（奥斯特罗姆）</option>
+</select>
+<button type="button" id="btn-sp-load">刷新台账</button>
+</div>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:8px;margin-bottom:8px;font-size:0.83rem">
+<div id="sp-bdi-box" style="padding:8px;border:1px solid #2b384a;border-radius:6px;background:#141b27;line-height:1.6">角色 BDI 加载中…</div>
+<div id="sp-gun-box" style="padding:8px;border:1px solid #2b384a;border-radius:6px;background:#141b27;line-height:1.6">伏笔账本加载中…</div>
+<div id="sp-inst-box" style="padding:8px;border:1px solid #2b384a;border-radius:6px;background:#141b27;line-height:1.6">现实体制摩擦加载中…</div>
+</div>
+<div class="quick-actions" style="align-items:center">
+<input id="sp-override-input" type="text" placeholder="写一条作者纠偏红线（如：禁止让琴无故全知或放弃秩序原则）" style="flex:1 1 300px;padding:7px 10px">
+<button type="button" id="btn-sp-override">钉入纠偏红线</button>
+</div>
+<pre id="sp-steer-out" style="margin:8px 0 0;padding:8px;max-height:120px;overflow-y:auto;font-size:0.78rem;background:#0a0f17;border:1px solid #242e3e;border-radius:6px;color:#cfd9e8"></pre>
+</div>
+</section>
 <section id="world-sim-plus-panel" class="quick-play-strip" aria-label="上帝视角多节点涌现沙盘">
 <div class="quick-card" style="grid-column: 1 / -1; border: 1px solid rgba(87,197,182,0.55); background: #0c121a">
 <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">

@@ -740,11 +740,78 @@ function init() {
   }
   initFontScale();
   initViewSwitcher();
+  initStoryProcess();
   initWorldSimPlus();
   initRpMainline();
   initStoryDeck();
   $('viewer-select').addEventListener('change', viewerChange);
   pending = loadAll().catch(report);
+}
+function initStoryProcess() {
+  if (!$('story-process-panel')) return;
+  const renderSp = (payload) => {
+    const sp = payload?.storyProcess;
+    const aud = payload?.audit;
+    if (!sp) return;
+    if ($('sp-syuzhet')) $('sp-syuzhet').value = sp.syuzhetMode || 'dramatic_irony';
+    if ($('sp-audit-bar') && aud) {
+      const warnTxt = (aud.warnings || []).length ? ` · ⚠ ${(aud.warnings || []).length} 条写作告警` : ' · ✓ 无结构告警';
+      $('sp-audit-bar').textContent = `编排：${aud.syuzhetMode} · 未收伏笔：${aud.openGunCount} · 已收：${aud.paidGunCount} · 纠偏红线：${aud.overrideCount}${warnTxt}`;
+    }
+    const actorId = ($('sp-actor')?.value || 'jean');
+    const c = sp.characters?.[actorId] || Object.values(sp.characters || {})[0];
+    if ($('sp-bdi-box') && c) {
+      $('sp-bdi-box').replaceChildren(
+        el('strong', `${c.name}（${c.lever}）`, { style: 'color:#f0cf6e;display:block;margin-bottom:3px' }),
+        el('div', `哲学/立场：${c.philosophy}`),
+        el('div', `信念(B)：${(c.belief || []).join('；')}`),
+        el('div', `欲望(D)：${c.desire}`),
+        el('div', `意图(I)：${c.intention}`),
+        el('div', `认知盲区(防全知)：${c.blindSpot}`, { style: 'color:#e87a7a' }),
+      );
+    }
+    if ($('sp-gun-box')) {
+      const nodes = [el('strong', '伏笔与回收账本（契诃夫之枪）', { style: 'color:#f0cf6e;display:block;margin-bottom:3px' })];
+      (sp.foreshadows || []).forEach((f) => {
+        nodes.push(el('div', `[${f.status === 'paid_off' ? '✓已收' : '○未收'}] ${f.plant} → ${f.target}`));
+      });
+      $('sp-gun-box').replaceChildren(...nodes);
+    }
+    if ($('sp-inst-box')) {
+      const nodes = [el('strong', '现实国家体制摩擦', { style: 'color:#f0cf6e;display:block;margin-bottom:3px' })];
+      (sp.institutions || []).forEach((i) => {
+        nodes.push(el('div', `• ${i.name}：${i.failureMode}`, { style: 'margin-bottom:3px' }));
+      });
+      $('sp-inst-box').replaceChildren(...nodes);
+    }
+    if ($('sp-steer-out')) {
+      $('sp-steer-out').textContent = payload.steeringBlock || '';
+    }
+  };
+  const load = () => {
+    const actorId = encodeURIComponent($('sp-actor')?.value || 'jean');
+    return req(`/api/story-process/state?actorId=${actorId}`, { cache: 'no-store' }).then(renderSp).catch(() => {});
+  };
+  if ($('btn-sp-load')) onClick($('btn-sp-load'), load);
+  if ($('sp-actor')) $('sp-actor').addEventListener('change', load);
+  if ($('btn-sp-syuzhet')) {
+    onClick($('btn-sp-syuzhet'), () => post('/api/story-process/update', {
+      op: 'syuzhet', mode: $('sp-syuzhet')?.value, actorId: $('sp-actor')?.value || 'jean',
+    }).then(renderSp));
+  }
+  if ($('btn-sp-override')) {
+    onClick($('btn-sp-override'), () => {
+      const rule = ($('sp-override-input')?.value || '').trim();
+      if (!rule) return;
+      post('/api/story-process/update', {
+        op: 'override', rule, actorId: $('sp-actor')?.value || 'jean',
+      }).then((r) => {
+        if ($('sp-override-input')) $('sp-override-input').value = '';
+        renderSp(r);
+      });
+    });
+  }
+  load();
 }
 function initViewSwitcher() {
   const nav = $('p1-view-switcher');
@@ -753,9 +820,10 @@ function initViewSwitcher() {
     stage: ['constellation-section', 'festival-stage', 'dialogue-box', 'quick-play-strip', 'festival-command-bar'],
     sim: ['world-sim-plus-panel', 'constellation-section'],
     rp: ['festival-stage', 'rp-mainline-panel', 'story-cards-strip'],
+    story: ['story-process-panel', 'world-sim-plus-panel'],
   };
   const allIds = [
-    'world-sim-plus-panel', 'rp-mainline-panel', 'constellation-section',
+    'story-process-panel', 'world-sim-plus-panel', 'rp-mainline-panel', 'constellation-section',
     'festival-stage', 'dialogue-box', 'quick-play-strip', 'story-cards-strip', 'festival-command-bar',
   ];
   const apply = (view) => {
