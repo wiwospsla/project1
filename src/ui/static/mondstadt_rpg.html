@@ -32,10 +32,11 @@
 <button type="button" id="btn-p1-font-sm" aria-label="缩小字号">A-</button>
 <button type="button" id="btn-p1-font-md" aria-label="默认字号">A</button>
 <button type="button" id="btn-p1-font-lg" aria-label="放大字号">A+</button>
+<button type="button" id="btn-p1-menu" aria-controls="p1-view-switcher" aria-expanded="false">☰ 菜单</button>
 </nav>
 </header>
-<nav id="p1-view-switcher" role="tablist" aria-label="P1 全景融合视角切换" style="display:flex;flex-wrap:wrap;gap:6px;padding:8px 0;margin-bottom:8px;border-bottom:1px solid rgba(255,255,255,0.09)">
-<button type="button" id="p1-tab-orange" aria-pressed="true" data-p1-view="orange">橙光实时剧场（默认）</button>
+<nav id="p1-view-switcher" role="tablist" aria-label="P1 全景融合视角切换" hidden style="display:flex;flex-wrap:wrap;gap:6px;padding:8px 0;margin-bottom:8px;border-bottom:1px solid rgba(255,255,255,0.09)">
+<button type="button" id="p1-tab-orange" aria-pressed="true" data-p1-view="orange">回到主窗口</button>
 <button type="button" id="p1-tab-all" aria-pressed="false" data-p1-view="all">全景融合（全保留）</button>
 <button type="button" id="p1-tab-stage" aria-pressed="false" data-p1-view="stage">经典星图与舞台</button>
 <button type="button" id="p1-tab-sim" aria-pressed="false" data-p1-view="sim">上帝视角沙盘</button>
@@ -172,7 +173,7 @@
 </div>
 <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center">
 <input id="rp-llm-url" type="text" value="" placeholder="OpenAI 兼容地址（默认本机 18911 NewType 代理）" style="flex:1 1 220px">
-<input id="rp-llm-model" type="text" value="gemini-helium" placeholder="模型名" style="width:150px">
+<input id="rp-llm-model" type="text" value="gemini-4-hydrogen" placeholder="模型名" style="width:170px">
 <input id="rp-llm-key" type="password" placeholder="临时 Bearer Key（仅内存发送，绝不落盘）" style="flex:1 1 220px">
 </div>
 <output id="rp-lore-status" aria-live="polite" style="display:block;margin-top:4px;color:#57c5b6"></output>

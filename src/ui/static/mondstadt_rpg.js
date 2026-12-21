@@ -854,10 +854,25 @@ function initViewSwitcher() {
     });
   };
   nav.querySelectorAll('button[data-p1-view]').forEach((b) => {
-    onClick(b, () => apply(b.dataset.p1View || 'orange'));
+    onClick(b, () => {
+      apply(b.dataset.p1View || 'orange');
+      if (b.dataset.p1View === 'orange' && $('btn-p1-menu')) {
+        nav.hidden = true;
+        $('btn-p1-menu').setAttribute('aria-expanded', 'false');
+      }
+    });
   });
   const initView = new URLSearchParams(window.location.search).get('debug') === '1' ? 'all' : 'orange';
+  const menuBtn = $('btn-p1-menu');
+  if (menuBtn) {
+    onClick(menuBtn, () => {
+      const nextHidden = !nav.hidden;
+      nav.hidden = nextHidden;
+      menuBtn.setAttribute('aria-expanded', nextHidden ? 'false' : 'true');
+    });
+  }
   apply(initView);
+  if (initView === 'all') { nav.hidden = false; if (menuBtn) menuBtn.setAttribute('aria-expanded', 'true'); }
 }
 function renderLiveOrangeStage(payload) {
   if (!$('live-orange-stage')) return;
@@ -897,7 +912,8 @@ function renderLiveOrangeStage(payload) {
   const nest = $('orange-nested-ui');
   if (nest && Array.isArray(live.widgets)) {
     nest.replaceChildren();
-    live.widgets.forEach((w) => {
+    // Keep the main RPG window ultra-clean: render up to 3 compact HUD widgets (bars + state pills).
+    live.widgets.slice(0, 3).forEach((w) => {
       const box = el('div', null, { class: `ui-widget tone-${w.tone || 'gold'}` });
       if (w.type === 'stat_bar') {
         const lbl = el('div', `${w.label}：${w.value}/${w.max}`, { style: 'display:flex;justify-content:space-between' });

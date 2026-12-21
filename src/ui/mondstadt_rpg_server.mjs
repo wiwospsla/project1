@@ -847,7 +847,7 @@ export function createMondstadtRpgServer({
         const view = projectNodeFocus(sim, body?.nodeId || sim.nodes[0]?.id);
         const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
         const llmKey = process.env.P1_LLM_API_KEY || '';
-        const llmModel = process.env.P1_LLM_MODEL || 'gemini-helium';
+        const llmModel = process.env.P1_LLM_MODEL || 'gemini-4-hydrogen';
         const authHdr = typeof request.headers.authorization === 'string' && request.headers.authorization.trim()
           ? request.headers.authorization.trim() : (llmKey ? `Bearer ${llmKey}` : '');
         const targetBase = typeof body?.llmBaseUrl === 'string' && /^https?:\/\//.test(body.llmBaseUrl)
@@ -968,7 +968,7 @@ export function createMondstadtRpgServer({
         const activeLore = retrieveActiveLore(cur.lorebook, [playerAction, ...cur.history.slice(-2).map((h) => h.content)]);
         const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
         const llmKey = process.env.P1_LLM_API_KEY || '';
-        const llmModel = process.env.P1_LLM_MODEL || 'gemini-helium';
+        const llmModel = process.env.P1_LLM_MODEL || 'gemini-4-hydrogen';
         let turnResult = null;
         let mode = 'offline_fallback';
         let llmError = null;
