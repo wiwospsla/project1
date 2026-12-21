@@ -739,10 +739,95 @@ function init() {
     bindOp('btn-rpgplus-run', 'rpgplus-out', () => runPlus('/api/rpgmaker/run'));
   }
   initFontScale();
+  initWorldSimPlus();
   initRpMainline();
   initStoryDeck();
   $('viewer-select').addEventListener('change', viewerChange);
   pending = loadAll().catch(report);
+}
+function initWorldSimPlus() {
+  if (!$('world-sim-plus-panel')) return;
+  let activeFocusId = null;
+  const kindLbl = { institution: '制度', actor: '人物', event: '事件' };
+  const kindColor = { institution: '#d4b272', actor: '#57c5b6', event: '#e87a7a' };
+  const renderSim = (payload) => {
+    const sim = payload?.sim;
+    const view = payload?.focusView;
+    if (!sim) return;
+    if (view?.focus?.id) activeFocusId = view.focus.id;
+    if ($('sim-tick-bar')) {
+      $('sim-tick-bar').textContent = `第 ${sim.tick} 拍 · 共 ${sim.nodes.length} 个可动点 / ${sim.edges.length} 条因果边 · 算力耗费 0 token`;
+    }
+    const grid = $('sim-nodes-grid');
+    if (grid) {
+      grid.replaceChildren();
+      sim.nodes.forEach((n) => {
+        const isSel = n.id === activeFocusId;
+        const b = el('button', `[${kindLbl[n.kind] || n.kind}] ${n.label} (${n.pressure})`, {
+          type: 'button',
+          style: `border:1px solid ${kindColor[n.kind] || '#4a5568'};background:${isSel ? '#1d2d3d' : '#101620'};color:#f4f5f7;padding:5px 9px;border-radius:6px;cursor:pointer;font-size:0.8rem`,
+        });
+        onClick(b, () => {
+          activeFocusId = n.id;
+          req(`/api/sim/state?focusId=${encodeURIComponent(n.id)}`, { cache: 'no-store' }).then(renderSim).catch(() => {});
+        });
+        grid.appendChild(b);
+      });
+    }
+    const card = $('sim-focus-card');
+    if (card && view?.focus) {
+      const f = view.focus;
+      const inTxt = view.incoming.map((e) => `${e.fromLabel}[${e.kind}:${e.weight}]`).join('；') || '无';
+      const outTxt = view.outgoing.map((e) => `${e.toLabel}[${e.kind}:${e.weight}]`).join('；') || '无';
+      const normTxt = (f.deontic || []).length ? `规范约束：${f.deontic.join(' / ')}` : '';
+      const optsTxt = (view.strategicOptions || []).map((o) => `• ${o.label}（${o.effect}）`).join('\n');
+      card.replaceChildren(
+        el('strong', `焦点视角：[${kindLbl[f.kind] || f.kind}] ${f.label} · 压力 ${f.pressure}/100`, { style: `color:${kindColor[f.kind] || '#f0cf6e'};display:block;margin-bottom:4px` }),
+        el('div', `态势：${view.stance}（威胁=${view.threatScore} / 支撑=${view.supportScore} / 杠杆=${f.leverage}）`),
+        el('div', f.summary, { style: 'color:#b9c6d8;margin:4px 0' }),
+        ...(normTxt ? [el('div', normTxt, { style: 'color:#f0cf6e;font-size:0.82rem' })] : []),
+        el('div', `上游来力 → ${inTxt}`, { style: 'font-size:0.8rem;margin-top:4px' }),
+        el('div', `下游波及 ← ${outTxt}`, { style: 'font-size:0.8rem' }),
+        el('pre', `博弈可动项：\n${optsTxt}`, { style: 'margin:6px 0 0;font-size:0.78rem;white-space:pre-wrap;color:#9cc2ff' }),
+      );
+    }
+    if ($('sim-log-out')) {
+      $('sim-log-out').textContent = (sim.log || []).slice(-8).map((r) => `[拍${r.tick}] ${r.text}`).join('\n');
+    }
+  };
+  req('/api/sim/state', { cache: 'no-store' }).then((r) => { if (r?.ok) renderSim(r); }).catch(() => {});
+  if ($('btn-sim-inject')) {
+    onClick($('btn-sim-inject'), async () => {
+      const text = ($('sim-inject-input')?.value || '').trim();
+      if (!text) return;
+      const r = await post('/api/sim/inject', { text });
+      if (r?.ok) {
+        renderSim(r);
+        if ($('sim-inject-input')) $('sim-inject-input').value = '';
+        if ($('sim-narrate-out')) $('sim-narrate-out').textContent = `已解析注入：${r.patch?.explain || '完成'}`;
+      }
+    });
+  }
+  if ($('btn-sim-step1')) onClick($('btn-sim-step1'), () => post('/api/sim/step', { ticks: 1, focusId: activeFocusId }).then(renderSim));
+  if ($('btn-sim-step5')) onClick($('btn-sim-step5'), () => post('/api/sim/step', { ticks: 5, focusId: activeFocusId }).then(renderSim));
+  if ($('btn-sim-reset')) onClick($('btn-sim-reset'), () => post('/api/sim/reset', {}).then(renderSim));
+  if ($('btn-sim-narrate')) {
+    onClick($('btn-sim-narrate'), async () => {
+      const key = ($('rp-llm-key')?.value || '').trim();
+      const llmBaseUrl = ($('rp-llm-url')?.value || '').trim() || `${window.location.protocol}//${window.location.hostname}:18911`;
+      const model = ($('rp-llm-model')?.value || '').trim();
+      const hdrs = { 'Content-Type': 'application/json' };
+      if (key) hdrs.Authorization = `Bearer ${key}`;
+      const res = await fetch('/api/sim/narrate', {
+        method: 'POST', headers: hdrs,
+        body: JSON.stringify({ nodeId: activeFocusId, llmBaseUrl: key ? llmBaseUrl : '', model }),
+      });
+      const r = await res.json();
+      if ($('sim-narrate-out') && r?.ok) {
+        $('sim-narrate-out').textContent = `[${r.mode === 'llm_live' ? 'LLM 实时渲染' : '零算力摘要'} · 约 ${r.promptTokensEst} tok]\n${r.narrative}`;
+      }
+    });
+  }
 }
 function initFontScale() {
   const apply = (px) => {

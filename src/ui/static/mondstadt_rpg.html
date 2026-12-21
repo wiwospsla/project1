@@ -34,6 +34,33 @@
 <button type="button" id="btn-p1-font-lg" aria-label="放大字号">A+</button>
 </nav>
 </header>
+<section id="world-sim-plus-panel" class="quick-play-strip" aria-label="上帝视角多节点涌现沙盘">
+<div class="quick-card" style="grid-column: 1 / -1; border: 1px solid rgba(87,197,182,0.55); background: #0c121a">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+<span class="section-eyebrow" style="margin:0;color:#57c5b6">GOD'S-EYE WORLD SIMULATOR PLUS · 上帝视角多节点涌现沙盘（人 / 事件 / 制度同构 · 零算力推演 + 按需单点叙述）</span>
+<span id="sim-tick-bar" style="font-size:0.82rem;color:#d4b272">第 0 拍 · 节点加载中…</span>
+</div>
+<div class="quick-actions" style="align-items:center;margin-bottom:8px">
+<input id="sim-inject-input" type="text" placeholder="一句话改变世界（如：长老院颁布全面禁酒令导致迪卢克抗议 / 神秘刺客潜入花市触发危机）" style="flex:1 1 320px;padding:7px 10px">
+<button type="button" id="btn-sim-inject">解析并注入世界</button>
+<button type="button" id="btn-sim-step1">推演 +1 拍（零算力）</button>
+<button type="button" id="btn-sim-step5">推演 +5 拍</button>
+<button type="button" id="btn-sim-reset">重置沙盘</button>
+</div>
+<div id="sim-nodes-grid" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px"></div>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px">
+<div id="sim-focus-card" style="padding:10px;border:1px solid #2b384a;border-radius:6px;background:#111926;font-size:0.86rem;line-height:1.65">点击上方任意「制度 / 人物 / 事件」节点，切换上帝焦点视角观测因果流与博弈张力。</div>
+<div style="padding:10px;border:1px solid #2b384a;border-radius:6px;background:#111926;font-size:0.86rem;line-height:1.65">
+<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px">
+<strong style="color:#f0cf6e">按需单点叙述（省算力）</strong>
+<button type="button" id="btn-sim-narrate">仅渲染当前焦点</button>
+</div>
+<div id="sim-narrate-out" style="white-space:pre-wrap;color:#cfd9e8">只有点这里才会生成该节点的小说级叙述；日常推演 100 拍也耗费 0 token。</div>
+</div>
+</div>
+<pre id="sim-log-out" style="margin:8px 0 0;padding:8px;max-height:110px;overflow-y:auto;font-size:0.78rem;background:#090d14;border:1px solid #222c3c;border-radius:6px;color:#9fb0c8">沙盘演化日志加载中…</pre>
+</div>
+</section>
 <section id="rp-mainline-panel" class="quick-play-strip" aria-label="开放世界 RP 模拟器">
 <div class="quick-card" style="grid-column: 1 / -1; border: 1px solid rgba(212,178,114,0.55); background: #0e131d">
 <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">

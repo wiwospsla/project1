@@ -64,6 +64,12 @@ import {
   synthesizeLocalFallbackTurn,
   applyRpTurn,
 } from '../core/rp_engine.mjs';
+import {
+  createDefaultWorldSim,
+  injectTextIntoSim,
+  stepWorldSim,
+  projectNodeFocus,
+} from '../core/world_sim_plus.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -760,6 +766,83 @@ export function createMondstadtRpgServer({
           candidate: extractCandidateProposition(rawText),
           evaluation: evaluatePropositionChain({ facts })
         });
+      }
+
+      if (method === 'GET' && pathname === '/api/sim/state') {
+        const sim = getKv('world_sim_plus_state') || createDefaultWorldSim();
+        const focusId = parsedUrl.searchParams.get('focusId') || sim.nodes[0]?.id;
+        return sendJson(response, 200, { ok: true, sim, focusView: projectNodeFocus(sim, focusId) });
+      }
+
+      if (method === 'POST' && pathname === '/api/sim/inject') {
+        const body = await readBody(request);
+        const cur = getKv('world_sim_plus_state') || createDefaultWorldSim();
+        const out = injectTextIntoSim(cur, String(body?.text || ''));
+        if (!out.ok) return sendJson(response, 400, out);
+        setKv('world_sim_plus_state', out.sim);
+        return sendJson(response, 200, {
+          ok: true, sim: out.sim, patch: out.patch, focusView: projectNodeFocus(out.sim, out.node.id),
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/sim/step') {
+        const body = await readBody(request, true);
+        const cur = getKv('world_sim_plus_state') || createDefaultWorldSim();
+        const out = stepWorldSim(cur, Number(body?.ticks || 1));
+        setKv('world_sim_plus_state', out.sim);
+        const focusId = body?.focusId || out.flashpoints[0]?.nodeId || out.sim.nodes[0]?.id;
+        return sendJson(response, 200, {
+          ok: true, sim: out.sim, flashpoints: out.flashpoints, focusView: projectNodeFocus(out.sim, focusId),
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/sim/narrate') {
+        const body = await readBody(request);
+        const sim = getKv('world_sim_plus_state') || createDefaultWorldSim();
+        const view = projectNodeFocus(sim, body?.nodeId || sim.nodes[0]?.id);
+        const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
+        const llmKey = process.env.P1_LLM_API_KEY || '';
+        const llmModel = process.env.P1_LLM_MODEL || 'gemini-helium';
+        const authHdr = typeof request.headers.authorization === 'string' && request.headers.authorization.trim()
+          ? request.headers.authorization.trim() : (llmKey ? `Bearer ${llmKey}` : '');
+        const targetBase = typeof body?.llmBaseUrl === 'string' && /^https?:\/\//.test(body.llmBaseUrl)
+          ? body.llmBaseUrl.replace(/\/+$/, '') : llmBase;
+        let narrative = '';
+        let mode = 'offline_preview';
+        let llmError = null;
+        if (targetBase && authHdr) {
+          try {
+            const headers = { 'Content-Type': 'application/json', Authorization: authHdr };
+            if (targetBase.includes(':18911')) headers['x-nt-project'] = String(body?.projectId || 'p1-sim');
+            const up = await fetch(`${targetBase}/v1/chat/completions`, {
+              method: 'POST', headers,
+              body: JSON.stringify({
+                model: body?.model || llmModel, max_tokens: 400, temperature: 0.75,
+                messages: [{ role: 'user', content: view.compactPrompt }],
+              }),
+              signal: AbortSignal.timeout(25000),
+            });
+            if (up.ok) {
+              const j = await up.json();
+              narrative = String(j?.choices?.[0]?.message?.content || '').trim();
+              if (narrative) mode = 'llm_live';
+            } else { llmError = `HTTP_${up.status}`; }
+          } catch (err) { llmError = String(err?.message || err); }
+        }
+        if (!narrative) {
+          narrative = `【第 ${view.tick} 拍 · ${view.focus.label}】当前处于「${view.stance}」（压力 ${view.focus.pressure}/100）。`
+            + `上游来力 ${view.incoming.length} 条（威胁 ${view.threatScore}），下游波及 ${view.outgoing.length} 条。`
+            + '（零算力摘要预览；如需小说级文笔，传入临时 Key 后仅耗费约 180 token 按需单点渲染）';
+        }
+        return sendJson(response, 200, {
+          ok: true, mode, llmError, narrative, promptTokensEst: Math.ceil(view.compactPrompt.length / 2), focusView: view,
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/sim/reset') {
+        const fresh = createDefaultWorldSim();
+        setKv('world_sim_plus_state', fresh);
+        return sendJson(response, 200, { ok: true, sim: fresh, focusView: projectNodeFocus(fresh, fresh.nodes[0]?.id) });
       }
 
       if (method === 'GET' && pathname === '/api/rp/state') {
