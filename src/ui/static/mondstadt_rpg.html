@@ -16,7 +16,7 @@
 <h1 class="hero-title">风花之刻</h1>
 <p class="hero-subtitle">流感知 → 事件分配 → 作用落印 → 主体唤醒。每一次许诺、改约与沉默，都在星图上留下不可逆的引力线。</p>
 <div class="hero-actions">
-<button type="button" id="btn-enter-stage" class="btn-primary-hero">进入剧场</button>
+<button type="button" id="btn-enter-stage" class="btn-primary-hero">进入 RP 主线（立即开玩）</button>
 <button type="button" id="btn-enter-director" class="btn-ghost-hero">星图与导演台</button>
 </div>
 </div>
@@ -29,8 +29,28 @@
 <span id="festival-slot" class="festival-slot">黄昏时段</span>
 <span id="viewer-label" class="viewer-label">视角: player</span>
 <span id="expression-badge" class="expression-badge">神态 · 平静</span>
+<button type="button" id="btn-p1-font-sm" aria-label="缩小字号">A-</button>
+<button type="button" id="btn-p1-font-md" aria-label="默认字号">A</button>
+<button type="button" id="btn-p1-font-lg" aria-label="放大字号">A+</button>
 </nav>
 </header>
+<section id="rp-mainline-panel" class="quick-play-strip" aria-label="大规模 RP 主线模拟器">
+<div class="quick-card" style="grid-column: 1 / -1; border: 1px solid rgba(212,178,114,0.5); background: #0e131d">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+<span class="section-eyebrow" style="margin:0">RP MAINLINE · 外置状态驱动（记忆 / 信任 / 承诺 / 开关全部锁在后端 SQLite，LLM 只负责写活剧情）</span>
+<span id="rp-vars-bar" class="rm-chips" style="font-size:0.82rem;color:#d4b272">第 0 回合 · 信任 50 · 张力 20 · 模式待启动</span>
+</div>
+<strong id="rp-speaker" style="color:#f0cf6e;display:block;margin-bottom:4px">风花之刻 · 主线</strong>
+<p id="rp-narration" style="margin:0 0 10px;line-height:1.75;white-space:pre-wrap">点击下方「开启 / 继续主线」——后端会把全部外部世界变量打包送入 LLM（若未配 Key 会自动诚实切换到离线演示叙事），生成活剧情与多分支选择；你也可以直接自由输入任何行动。</p>
+<div id="rp-choices" class="quick-actions" style="margin-bottom:8px"></div>
+<div class="quick-actions" style="align-items:center">
+<input id="rp-free-input" type="text" placeholder="或直接输入任何自由行动 / 对话（如：我悄悄把诗签藏进斗篷，先去花店）" style="flex:1 1 280px;padding:7px 10px">
+<button type="button" id="btn-rp-send">开启 / 继续主线</button>
+<button type="button" id="btn-rp-reset">重开主线存档</button>
+</div>
+<p id="rp-mem-bar" style="margin:8px 0 0;color:#8fa3bf;font-size:0.82rem">长期记忆锚点：加载中…</p>
+</div>
+</section>
 <section id="constellation-section" class="constellation-section" aria-label="星空事件拓扑图">
 <div class="constellation-header">
 <span class="section-eyebrow">EVENT CONSTELLATION · 流 → 分配 → 作用 → 触发</span>

@@ -54,6 +54,13 @@ import {
   parseCasualTxtToDraft
 } from '../core/slice_of_life.mjs';
 import { compileSemanticScript, runSemanticScene } from '../core/rpgmaker_plus.mjs';
+import {
+  createRpWorldState,
+  buildRpPrompt,
+  parseRpTurnOutput,
+  synthesizeLocalFallbackTurn,
+  applyRpTurn,
+} from '../core/rp_engine.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -749,6 +756,71 @@ export function createMondstadtRpgServer({
           ok: true,
           candidate: extractCandidateProposition(rawText),
           evaluation: evaluatePropositionChain({ facts })
+        });
+      }
+
+      if (method === 'GET' && pathname === '/api/rp/state') {
+        const saved = getKv('rp_mainline_state');
+        const rpState = saved || createRpWorldState();
+        return sendJson(response, 200, { ok: true, state: rpState });
+      }
+
+      if (method === 'POST' && pathname === '/api/rp/reset') {
+        const body = await readBody(request, true);
+        const fresh = createRpWorldState({
+          playerName: typeof body?.playerName === 'string' && body.playerName.trim() ? body.playerName.trim() : '旅者',
+          companion: typeof body?.companion === 'string' && body.companion.trim() ? body.companion.trim() : '温迪',
+        });
+        setKv('rp_mainline_state', fresh);
+        return sendJson(response, 200, { ok: true, state: fresh });
+      }
+
+      if (method === 'POST' && pathname === '/api/rp/turn') {
+        const body = await readBody(request);
+        const cur = getKv('rp_mainline_state') || createRpWorldState();
+        const playerAction = typeof body?.action === 'string' ? body.action.trim() : '';
+        const delta = body?.delta && typeof body.delta === 'object' ? body.delta : {};
+        const prompt = buildRpPrompt(cur, playerAction);
+        const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
+        const llmKey = process.env.P1_LLM_API_KEY || '';
+        const llmModel = process.env.P1_LLM_MODEL || 'gemini-helium';
+        let turnResult = null;
+        let mode = 'offline_fallback';
+        let llmError = null;
+        const authHdr = typeof request.headers.authorization === 'string' && request.headers.authorization.trim()
+          ? request.headers.authorization.trim()
+          : (llmKey ? `Bearer ${llmKey}` : '');
+        const targetBase = typeof body?.llmBaseUrl === 'string' && /^https?:\/\//.test(body.llmBaseUrl)
+          ? body.llmBaseUrl.replace(/\/+$/, '') : llmBase;
+        if (targetBase && authHdr) {
+          try {
+            const upRes = await fetch(`${targetBase}/v1/chat/completions`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: authHdr },
+              body: JSON.stringify({ model: body?.model || llmModel, messages: prompt, max_tokens: 800, temperature: 0.8 }),
+              signal: AbortSignal.timeout(25000),
+            });
+            if (upRes.ok) {
+              const upJson = await upRes.json();
+              const raw = upJson?.choices?.[0]?.message?.content || '';
+              const parsed = parseRpTurnOutput(raw);
+              if (parsed.ok) { turnResult = parsed; mode = 'llm_live'; }
+              else llmError = parsed.code;
+            } else {
+              llmError = `HTTP_${upRes.status}`;
+            }
+          } catch (err) {
+            llmError = String(err?.message || err);
+          }
+        }
+        if (!turnResult) {
+          turnResult = synthesizeLocalFallbackTurn(cur, playerAction);
+          mode = 'offline_fallback';
+        }
+        const nextState = applyRpTurn(cur, { playerAction, delta, turnResult, mode });
+        setKv('rp_mainline_state', nextState);
+        return sendJson(response, 200, {
+          ok: true, mode, llmError, turn: turnResult, state: nextState, compiledPromptTurns: prompt.length,
         });
       }
 

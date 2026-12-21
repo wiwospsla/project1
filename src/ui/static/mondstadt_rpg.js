@@ -738,9 +738,85 @@ function init() {
     bindOp('btn-rpgplus-compile', 'rpgplus-out', () => runPlus('/api/rpgmaker/compile'));
     bindOp('btn-rpgplus-run', 'rpgplus-out', () => runPlus('/api/rpgmaker/run'));
   }
+  initFontScale();
+  initRpMainline();
   initStoryDeck();
   $('viewer-select').addEventListener('change', viewerChange);
   pending = loadAll().catch(report);
+}
+function initFontScale() {
+  const apply = (px) => {
+    const clean = Math.max(13, Math.min(22, Number(px) || 16));
+    document.documentElement.style.setProperty('--ui-scale', `${clean}px`);
+    try { localStorage.setItem('p1_ui_scale', String(clean)); } catch { /* ignore */ }
+  };
+  let saved = 16;
+  try { saved = Number(localStorage.getItem('p1_ui_scale')) || 16; } catch { /* ignore */ }
+  apply(saved);
+  if ($('btn-p1-font-sm')) onClick($('btn-p1-font-sm'), () => apply(14));
+  if ($('btn-p1-font-md')) onClick($('btn-p1-font-md'), () => apply(16));
+  if ($('btn-p1-font-lg')) onClick($('btn-p1-font-lg'), () => apply(20));
+}
+function renderRpState(payload) {
+  const st = payload?.state || {};
+  const turn = payload?.turn || (st.history || []).filter((h) => h.role === 'narrator').at(-1);
+  const vars = st.variables || {};
+  const modeLbl = payload?.mode === 'llm_live' ? 'LLM 实时生成' : (payload?.mode === 'offline_fallback' ? '离线演示(未配Key)' : '待启动');
+  const errNote = payload?.llmError ? ` · 回退原因:${payload.llmError}` : '';
+  if ($('rp-vars-bar')) {
+    $('rp-vars-bar').textContent = `第 ${st.turn ?? 0} 回合 · 场景 ${st.scene || 'windblume_plaza'} · 信任 ${vars.trust ?? 50} · 张力 ${vars.tension ?? 20} · ${modeLbl}${errNote}`;
+  }
+  if ($('rp-mem-bar')) {
+    const mems = (st.memories || []).slice(-4).join(' ｜ ') || '暂无记忆';
+    const proms = (st.promises || []).join('；') || '无';
+    $('rp-mem-bar').textContent = `长期记忆锚点：${mems} ｜ 未兑现承诺：${proms}`;
+  }
+  const chBox = $('rp-choices');
+  if (turn) {
+    if ($('rp-speaker')) $('rp-speaker').textContent = turn.speaker || st.companion || '叙述者';
+    if ($('rp-narration')) $('rp-narration').textContent = turn.narration || turn.content || '';
+    if (chBox) {
+      chBox.replaceChildren();
+      (turn.choices || []).forEach((ch) => {
+        const b = el('button', ch.label, { type: 'button' });
+        onClick(b, () => sendRpTurn(ch.action || ch.label, ch.delta || {}));
+        chBox.appendChild(b);
+      });
+    }
+  }
+}
+async function sendRpTurn(action = '', delta = {}) {
+  const btn = $('btn-rp-send');
+  if (btn) btn.disabled = true;
+  if ($('rp-narration') && !action) $('rp-narration').textContent = '正在依据外部世界变量推演主线剧情…';
+  try {
+    const r = await post('/api/rp/turn', { action, delta });
+    renderRpState(r);
+    if ($('rp-free-input')) $('rp-free-input').value = '';
+    if (btn) btn.textContent = '发送行动 / 继续主线';
+  } catch (e) {
+    if ($('rp-narration')) $('rp-narration').textContent = `推进失败：${e.message || e}`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+function initRpMainline() {
+  if (!$('rp-mainline-panel')) return;
+  req('/api/rp/state', { cache: 'no-store' }).then((r) => { if (r?.ok) renderRpState(r); }).catch(() => {});
+  if ($('btn-rp-send')) {
+    onClick($('btn-rp-send'), () => {
+      const txt = ($('rp-free-input')?.value || '').trim();
+      sendRpTurn(txt, {});
+    });
+  }
+  if ($('btn-rp-reset')) {
+    onClick($('btn-rp-reset'), async () => {
+      const r = await post('/api/rp/reset', {});
+      renderRpState(r);
+      if ($('rp-narration')) $('rp-narration').textContent = '主线存档已重置。点击「开启 / 继续主线」进入第一幕！';
+      if ($('rp-choices')) $('rp-choices').replaceChildren();
+    });
+  }
 }
 const STORY_DECK = [
   {

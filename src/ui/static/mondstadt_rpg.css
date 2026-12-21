@@ -11,10 +11,12 @@
   --gold-soft: rgba(212, 178, 114, 0.14);
   --teal: #57c5b6;
   --rose: #e87a7a;
+  --ui-scale: 16px;
 }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+html { font-size: var(--ui-scale); }
 
 body {
   margin: 0;
