@@ -291,6 +291,19 @@ value="自由表达优先，追求诗歌灵感，敢于改约" maxlength="140">
 <textarea id="chunk-json" rows="4" placeholder="导出或粘贴 p1.event_chunk.v1 / p1.event_bundle.v1 JSON"></textarea>
 <output id="chunk-status" aria-live="polite"></output>
 </section>
+<section id="rpgplus-panel" class="director-panel" aria-labelledby="rpgplus-title">
+<h3 id="rpgplus-title">RPG Maker Plus 语义事件台（免插件：情绪 / 承诺 / 守约 / 自动留白）</h3>
+<textarea id="rpgplus-script" rows="5">@mood warm_evening
+@promise lantern_walk
+@say 安柏: 晚上一起去看花灯吗？ [tension=warm]
+@keep lantern_walk
+@if promise_lantern_walk_kept => 她笑着记下了这个约定。</textarea>
+<div class="parameter-fields">
+<button type="button" id="btn-rpgplus-compile">校验语法</button>
+<button type="button" id="btn-rpgplus-run">运行语义场景</button>
+</div>
+<pre id="rpgplus-out" aria-live="polite">待运行语义脚本</pre>
+</section>
 <section id="viewer-panel" class="director-panel" aria-labelledby="viewer-title">
 <h3 id="viewer-title">视角切换（验证隐私隔离）</h3>
 <label for="viewer-select">视角</label>

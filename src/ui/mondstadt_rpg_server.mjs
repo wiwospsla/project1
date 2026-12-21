@@ -53,6 +53,7 @@ import {
   advanceStoryOrGame,
   parseCasualTxtToDraft
 } from '../core/slice_of_life.mjs';
+import { compileSemanticScript, runSemanticScene } from '../core/rpgmaker_plus.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -749,6 +750,19 @@ export function createMondstadtRpgServer({
           candidate: extractCandidateProposition(rawText),
           evaluation: evaluatePropositionChain({ facts })
         });
+      }
+
+      if (method === 'POST' && pathname === '/api/rpgmaker/run') {
+        const body = await readBody(request);
+        const script = typeof body?.script === 'string' ? body.script : '';
+        const out = runSemanticScene(script, { autoBreathBeat: body?.autoBreathBeat !== false });
+        return sendJson(response, out.ok ? 200 : 400, out);
+      }
+
+      if (method === 'POST' && pathname === '/api/rpgmaker/compile') {
+        const body = await readBody(request);
+        const out = compileSemanticScript(typeof body?.script === 'string' ? body.script : '');
+        return sendJson(response, out.ok ? 200 : 400, out);
       }
 
       if (method === 'POST' && pathname === '/api/text-mapping') {

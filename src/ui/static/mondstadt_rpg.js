@@ -731,6 +731,13 @@ function init() {
     bindOp('btn-stag-solo', 'stag-out', () => playStag('solo'));
     bindOp('btn-prop-check', 'prop-out', checkProposition);
   }
+  if ($('rpgplus-panel')) {
+    const runPlus = (endpoint) => post(endpoint, { script: $('rpgplus-script').value }).then((r) => {
+      return JSON.stringify(r, null, 2);
+    });
+    bindOp('btn-rpgplus-compile', 'rpgplus-out', () => runPlus('/api/rpgmaker/compile'));
+    bindOp('btn-rpgplus-run', 'rpgplus-out', () => runPlus('/api/rpgmaker/run'));
+  }
   $('viewer-select').addEventListener('change', viewerChange);
   pending = loadAll().catch(report);
 }
