@@ -817,24 +817,36 @@ function initViewSwitcher() {
   const nav = $('p1-view-switcher');
   if (!nav) return;
   const groups = {
+    orange: ['live-orange-stage'],
     stage: ['constellation-section', 'festival-stage', 'dialogue-box', 'quick-play-strip', 'festival-command-bar'],
     sim: ['world-sim-plus-panel', 'constellation-section'],
-    rp: ['festival-stage', 'rp-mainline-panel', 'story-cards-strip'],
+    rp: ['live-orange-stage', 'rp-mainline-panel', 'story-cards-strip'],
     story: ['story-process-panel', 'world-sim-plus-panel'],
   };
   const allIds = [
-    'story-process-panel', 'world-sim-plus-panel', 'rp-mainline-panel', 'constellation-section',
-    'festival-stage', 'dialogue-box', 'quick-play-strip', 'story-cards-strip', 'festival-command-bar',
+    'live-orange-stage', 'story-process-panel', 'world-sim-plus-panel', 'rp-mainline-panel',
+    'constellation-section', 'festival-stage', 'dialogue-box', 'quick-play-strip',
+    'story-cards-strip', 'festival-command-bar',
   ];
+  const hideDirector = () => {
+    const hud = $('governor-hud');
+    if (hud && !hud.hidden) {
+      hud.hidden = true;
+      hud.inert = true;
+      hud.setAttribute('inert', '');
+      if ($('btn-toggle-director')) $('btn-toggle-director').setAttribute('aria-expanded', 'false');
+    }
+  };
   const apply = (view) => {
     nav.querySelectorAll('button[data-p1-view]').forEach((b) => {
       b.setAttribute('aria-pressed', b.dataset.p1View === view ? 'true' : 'false');
     });
     if (view === 'dir') {
-      allIds.forEach((id) => { if ($(id)) $(id).hidden = false; });
+      allIds.forEach((id) => { if ($(id)) $(id).hidden = true; });
       if ($('governor-hud')?.hidden) toggleDirector();
       return;
     }
+    hideDirector();
     const keep = view === 'all' ? null : (groups[view] || null);
     allIds.forEach((id) => {
       if (!$(id)) return;
@@ -842,8 +854,72 @@ function initViewSwitcher() {
     });
   };
   nav.querySelectorAll('button[data-p1-view]').forEach((b) => {
-    onClick(b, () => apply(b.dataset.p1View || 'all'));
+    onClick(b, () => apply(b.dataset.p1View || 'orange'));
   });
+  const initView = new URLSearchParams(window.location.search).get('debug') === '1' ? 'all' : 'orange';
+  apply(initView);
+}
+function renderLiveOrangeStage(payload) {
+  if (!$('live-orange-stage')) return;
+  const vis = payload?.visuals || {};
+  const live = payload?.liveUi || {};
+  const st = payload?.state || {};
+  const hist = Array.isArray(st.history) ? st.history : [];
+  const lastNarr = [...hist].reverse().find((h) => h.role === 'narrator');
+  const turn = payload?.turn || lastNarr;
+  const effMode = payload?.mode || lastNarr?.mode || null;
+  if (vis.backdrop && $('orange-bg')) $('orange-bg').src = vis.backdrop;
+  if (vis.portrait && $('orange-portrait')) $('orange-portrait').src = vis.portrait;
+  if (vis.playerAvatar && $('orange-player')) $('orange-player').src = vis.playerAvatar;
+  if (vis.backdrop && $('stage-bg')) $('stage-bg').src = vis.backdrop;
+  if (vis.portrait && $('rival-portrait')) $('rival-portrait').src = vis.portrait;
+  if (vis.playerAvatar && $('player-avatar')) $('player-avatar').src = vis.playerAvatar;
+  const locMap = Object.fromEntries((payload?.locations || []).map((l) => [l.id, l.name]));
+  const locName = locMap[st.scene] || st.scene || '风花广场';
+  if ($('orange-speaker')) {
+    $('orange-speaker').textContent = `${turn?.speaker || live.companion || st.companion || '温迪'} · ${locName}`;
+  }
+  if ($('orange-mode-badge')) {
+    $('orange-mode-badge').textContent = effMode === 'llm_live' ? 'LLM 实时生成' : (effMode === 'offline_fallback' ? '离线规则引擎' : '待启动');
+  }
+  if ($('orange-text') && turn) {
+    $('orange-text').textContent = turn.narration || turn.content || '';
+  }
+  const chBox = $('orange-choices');
+  if (chBox && turn) {
+    chBox.replaceChildren();
+    (turn.choices || []).forEach((ch) => {
+      const b = el('button', ch.label, { type: 'button' });
+      onClick(b, () => sendRpTurn(ch.action || ch.label, ch.delta || {}));
+      chBox.appendChild(b);
+    });
+  }
+  const nest = $('orange-nested-ui');
+  if (nest && Array.isArray(live.widgets)) {
+    nest.replaceChildren();
+    live.widgets.forEach((w) => {
+      const box = el('div', null, { class: `ui-widget tone-${w.tone || 'gold'}` });
+      if (w.type === 'stat_bar') {
+        const lbl = el('div', `${w.label}：${w.value}/${w.max}`, { style: 'display:flex;justify-content:space-between' });
+        const track = el('div', null, { class: 'ui-bar-track' });
+        const fill = el('div', null, {
+          class: `ui-bar-fill tone-${w.tone || 'gold'}`,
+          style: `width:${Math.max(0, Math.min(100, Number(w.value) || 0))}%`,
+        });
+        track.appendChild(fill);
+        box.append(lbl, track);
+      } else if (w.type === 'badge' || w.type === 'choice_chips') {
+        if (w.label) box.appendChild(el('strong', w.label, { style: 'color:#d4b272;display:block;margin-bottom:3px' }));
+        const row = el('div', null, { class: 'rm-chips' });
+        (w.items || []).forEach((it) => row.appendChild(el('span', it, { class: 'rm-chip on' })));
+        box.appendChild(row);
+      } else if (w.type === 'alert' || w.type === 'card') {
+        if (w.title) box.appendChild(el('strong', w.title, { style: 'color:#f0cf6e;display:block;margin-bottom:2px' }));
+        if (w.body) box.appendChild(el('div', w.body, { style: 'white-space:pre-wrap;color:#d6deeb' }));
+      }
+      nest.appendChild(box);
+    });
+  }
 }
 function initWorldSimPlus() {
   if (!$('world-sim-plus-panel')) return;
@@ -943,6 +1019,7 @@ function initFontScale() {
   if ($('btn-p1-font-lg')) onClick($('btn-p1-font-lg'), () => apply(20));
 }
 function renderRpState(payload) {
+  renderLiveOrangeStage(payload);
   const st = payload?.state || {};
   const hist = Array.isArray(st.history) ? st.history : [];
   const lastNarr = [...hist].reverse().find((h) => h.role === 'narrator');
@@ -1035,6 +1112,36 @@ function initRpMainline() {
   });
   if ($('btn-rp-send')) {
     onClick($('btn-rp-send'), () => sendRpTurn(($('rp-free-input')?.value || '').trim(), {}));
+  }
+  if ($('btn-orange-send')) {
+    onClick($('btn-orange-send'), () => {
+      const txt = ($('orange-input')?.value || '').trim();
+      sendRpTurn(txt, {}).then(() => { if ($('orange-input')) $('orange-input').value = ''; });
+    });
+  }
+  if ($('orange-input')) {
+    $('orange-input').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.shiftKey) {
+        ev.preventDefault();
+        const txt = ($('orange-input')?.value || '').trim();
+        sendRpTurn(txt, {}).then(() => { if ($('orange-input')) $('orange-input').value = ''; });
+      }
+    });
+  }
+  if ($('btn-orange-loc-next')) {
+    const locSeq = [
+      '前往花语花店找芙萝拉',
+      '前往天使的馈赠酒馆找迪卢克听传闻',
+      '前往西风大教堂台阶找琴',
+      '前往果酒湖栈桥看灯火倒影',
+      '前往风花广场看看喷泉和人群',
+    ];
+    let locIdx = 0;
+    onClick($('btn-orange-loc-next'), () => {
+      const act = locSeq[locIdx % locSeq.length];
+      locIdx += 1;
+      sendRpTurn(act, {});
+    });
   }
   if ($('rp-free-input')) {
     $('rp-free-input').addEventListener('keydown', (ev) => {

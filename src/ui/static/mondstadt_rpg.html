@@ -35,13 +35,40 @@
 </nav>
 </header>
 <nav id="p1-view-switcher" role="tablist" aria-label="P1 全景融合视角切换" style="display:flex;flex-wrap:wrap;gap:6px;padding:8px 0;margin-bottom:8px;border-bottom:1px solid rgba(255,255,255,0.09)">
-<button type="button" id="p1-tab-all" aria-pressed="true" data-p1-view="all">全景融合（全保留）</button>
-<button type="button" id="p1-tab-stage" aria-pressed="false" data-p1-view="stage">剧场与立绘舞台</button>
+<button type="button" id="p1-tab-orange" aria-pressed="true" data-p1-view="orange">橙光实时剧场（默认）</button>
+<button type="button" id="p1-tab-all" aria-pressed="false" data-p1-view="all">全景融合（全保留）</button>
+<button type="button" id="p1-tab-stage" aria-pressed="false" data-p1-view="stage">经典星图与舞台</button>
 <button type="button" id="p1-tab-sim" aria-pressed="false" data-p1-view="sim">上帝视角沙盘</button>
 <button type="button" id="p1-tab-rp" aria-pressed="false" data-p1-view="rp">开放世界 RP 与卡牌</button>
 <button type="button" id="p1-tab-dir" aria-pressed="false" data-p1-view="dir">导演台 / RPGMakerPlus</button>
 <button type="button" id="p1-tab-story" aria-pressed="false" data-p1-view="story">讲故事逻辑台（哲学/体制/BDI）</button>
 </nav>
+<section id="live-orange-stage" class="vn-stage-wrap" aria-label="实时生成版橙光 / RPGMaker 直观舞台">
+<div class="vn-viewport">
+<img id="orange-bg" class="vn-bg" alt="当前场景背景" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<div class="vn-shade"></div>
+<div class="vn-top-row">
+<div id="orange-nested-ui" class="vn-nested-ui" aria-label="实时嵌套 UI 组件区"></div>
+<div class="vn-portrait-wrap">
+<img id="orange-portrait" class="vn-portrait" alt="当前同行角色立绘" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<img id="orange-player" class="vn-player" alt="玩家头像" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+</div>
+</div>
+<div class="vn-dialogue-panel">
+<div class="vn-speaker-row">
+<strong id="orange-speaker">温迪 · 风花广场</strong>
+<span id="orange-mode-badge" class="vn-badge">待启动</span>
+</div>
+<div id="orange-text" class="vn-text">点击下方按钮或直接输入任何自由行动——背景、立绘、信任条、局势警示与嵌套 UI 卡片全部随剧情实时生成更新！</div>
+<div id="orange-choices" class="vn-choices"></div>
+<div class="vn-input-row">
+<input id="orange-input" type="text" placeholder="直接演下去（如：把风车菊递给芙萝拉，压低声音问旧风车记号）">
+<button type="button" id="btn-orange-send">发送 / 继续</button>
+<button type="button" id="btn-orange-loc-next">切地点</button>
+</div>
+</div>
+</div>
+</section>
 <section id="story-process-panel" class="quick-play-strip" aria-label="讲故事过程外置工作台">
 <div class="quick-card" style="grid-column: 1 / -1; border: 1px solid rgba(240,207,110,0.55); background: #10151f">
 <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">

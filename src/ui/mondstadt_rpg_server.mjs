@@ -79,6 +79,11 @@ import {
   auditStoryProcess,
   compileStorySteeringBlock,
 } from '../core/story_process.mjs';
+import {
+  buildLiveStageUi,
+  buildSceneBackdropSvg,
+  buildPortraitSvg,
+} from '../core/live_ui_schema.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -888,17 +893,27 @@ export function createMondstadtRpgServer({
       if (method === 'GET' && pathname === '/api/rp/state') {
         const saved = getKv('rp_mainline_state');
         const rpState = saved ? createRpWorldState(saved) : createRpWorldState();
+        const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
+        const spCur = getKv('story_process_state') || createStoryProcessState();
         const lastNarrator = [...(rpState.history || [])].reverse().find((h) => h.role === 'narrator');
         const mode = lastNarrator?.mode || null;
+        const turnObj = lastNarrator ? {
+          speaker: lastNarrator.speaker, narration: lastNarrator.content,
+          choices: lastNarrator.choices || [], mode: lastNarrator.mode, loreIds: lastNarrator.loreIds || [],
+          inventoryDelta: lastNarrator.inventoryDelta || [],
+        } : null;
+        const liveUi = buildLiveStageUi({ rpState, simState: simCur, storyProcess: spCur, turn: turnObj });
         return sendJson(response, 200, {
           ok: true, mode, state: rpState,
           inventoryDelta: lastNarrator?.inventoryDelta || [],
           locations: DEFAULT_LOCATIONS, npcs: DEFAULT_NPCS,
-          turn: lastNarrator ? {
-            speaker: lastNarrator.speaker, narration: lastNarrator.content,
-            choices: lastNarrator.choices || [], mode: lastNarrator.mode, loreIds: lastNarrator.loreIds || [],
-            inventoryDelta: lastNarrator.inventoryDelta || [],
-          } : null,
+          liveUi,
+          visuals: {
+            backdrop: buildSceneBackdropSvg(rpState.scene, rpState.slot),
+            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
+            playerAvatar: buildPortraitSvg(rpState.playerName || '旅者', '在场'),
+          },
+          turn: turnObj,
         });
       }
 
@@ -919,12 +934,23 @@ export function createMondstadtRpgServer({
 
       if (method === 'POST' && pathname === '/api/rp/reset') {
         const body = await readBody(request, true);
+        const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
+        const spCur = getKv('story_process_state') || createStoryProcessState();
         const fresh = createRpWorldState({
           playerName: typeof body?.playerName === 'string' && body.playerName.trim() ? body.playerName.trim() : '旅者',
           companion: typeof body?.companion === 'string' && body.companion.trim() ? body.companion.trim() : '温迪',
         });
         setKv('rp_mainline_state', fresh);
-        return sendJson(response, 200, { ok: true, mode: null, state: fresh, locations: DEFAULT_LOCATIONS, npcs: DEFAULT_NPCS });
+        const liveUi = buildLiveStageUi({ rpState: fresh, simState: simCur, storyProcess: spCur, turn: null });
+        return sendJson(response, 200, {
+          ok: true, mode: null, state: fresh, locations: DEFAULT_LOCATIONS, npcs: DEFAULT_NPCS,
+          liveUi,
+          visuals: {
+            backdrop: buildSceneBackdropSvg(fresh.scene, fresh.slot),
+            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
+            playerAvatar: buildPortraitSvg(fresh.playerName || '旅者', '在场'),
+          },
+        });
       }
 
       if (method === 'POST' && pathname === '/api/rp/turn') {
@@ -976,10 +1002,17 @@ export function createMondstadtRpgServer({
         const nextState = applyRpTurn(cur, { playerAction, delta, turnResult, mode });
         setKv('rp_mainline_state', nextState);
         const lastHist = nextState.history[nextState.history.length - 1];
+        const liveUi = buildLiveStageUi({ rpState: nextState, simState: simCur, storyProcess: spCur, turn: turnResult });
         return sendJson(response, 200, {
           ok: true, mode, llmError, turn: turnResult, state: nextState,
           inventoryDelta: lastHist?.inventoryDelta || [],
           activeLore, locations: DEFAULT_LOCATIONS, npcs: DEFAULT_NPCS,
+          liveUi,
+          visuals: {
+            backdrop: buildSceneBackdropSvg(nextState.scene, nextState.slot),
+            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
+            playerAvatar: buildPortraitSvg(nextState.playerName || '旅者', '在场'),
+          },
           compiledPromptTurns: prompt.length,
         });
       }

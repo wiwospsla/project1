@@ -313,8 +313,64 @@ pre {
 .em-drawer { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
 audio { width: 100%; max-width: 360px; margin-top: 0.25rem; }
 
+#p1-view-switcher button[aria-pressed="true"] {
+  background: var(--gold); color: var(--bg-void); border-color: var(--gold); font-weight: 600;
+}
+.vn-stage-wrap { margin-top: 0.75rem; }
+.vn-viewport {
+  position: relative; border: 1px solid var(--line-gold); border-radius: 16px; overflow: hidden;
+  min-height: 410px; display: flex; flex-direction: column; justify-content: space-between;
+  background: var(--bg-panel); padding: 0.75rem 0.9rem; gap: 0.55rem;
+}
+.vn-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 0; }
+.vn-shade {
+  position: absolute; inset: 0; z-index: 1;
+  background: linear-gradient(180deg, rgba(7,9,13,0.45) 0%, rgba(7,9,13,0.28) 42%, rgba(7,9,13,0.92) 100%);
+}
+.vn-top-row {
+  position: relative; z-index: 2; display: flex; flex-wrap: wrap;
+  justify-content: space-between; align-items: flex-start; gap: 0.85rem;
+}
+.vn-nested-ui { flex: 1 1 260px; max-width: 440px; display: grid; gap: 0.45rem; }
+.ui-widget {
+  background: rgba(12, 16, 24, 0.84); border: 1px solid rgba(255,255,255,0.14);
+  border-radius: 10px; padding: 0.36rem 0.6rem; font-size: 0.78rem; backdrop-filter: blur(4px);
+}
+.ui-widget.tone-teal { border-color: rgba(87,197,182,0.6); }
+.ui-widget.tone-gold { border-color: rgba(212,178,114,0.6); }
+.ui-widget.tone-rose { border-color: rgba(232,122,122,0.75); background: rgba(48, 18, 22, 0.86); }
+.ui-bar-track { height: 7px; background: rgba(255,255,255,0.12); border-radius: 999px; overflow: hidden; margin-top: 4px; }
+.ui-bar-fill { height: 100%; border-radius: 999px; background: var(--gold); }
+.ui-bar-fill.tone-teal { background: var(--teal); }
+.ui-bar-fill.tone-rose { background: var(--rose); }
+.vn-portrait-wrap { display: flex; align-items: flex-end; gap: 0.75rem; margin-left: auto; }
+.vn-portrait {
+  width: 132px; height: 132px; border-radius: 50%; object-fit: cover;
+  border: 2px solid var(--gold); box-shadow: 0 10px 30px rgba(0,0,0,0.55); background: #141a24;
+}
+.vn-player {
+  width: 72px; height: 72px; border-radius: 50%; object-fit: cover;
+  border: 2px solid rgba(255,255,255,0.45); background: #141a24;
+}
+.vn-dialogue-panel {
+  position: relative; z-index: 2; background: rgba(11, 15, 23, 0.9);
+  border: 1px solid var(--line-gold); border-radius: 14px; padding: 0.7rem 0.9rem;
+  display: flex; flex-direction: column; gap: 0.42rem; backdrop-filter: blur(6px);
+}
+.vn-speaker-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem; }
+.vn-speaker-row strong { color: var(--gold); font-size: 0.98rem; }
+.vn-badge { font-size: 0.74rem; padding: 0.16rem 0.55rem; border-radius: 999px; border: 1px solid var(--teal); color: var(--teal); }
+.vn-text { font-size: 0.92rem; line-height: 1.58; color: var(--text-main); white-space: pre-wrap; max-height: 132px; overflow-y: auto; }
+.vn-choices { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+.vn-choices button { border-color: rgba(212,178,114,0.48); background: rgba(25, 33, 46, 0.92); }
+.vn-input-row { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
+.vn-input-row input { flex: 1 1 240px; min-height: 36px; padding: 0.45rem 0.7rem; }
+#rp-llm-key { min-height: 34px; padding: 0.45rem 0.7rem; }
+
 @media (max-width: 600px) {
   #theater { padding: 0 0.65rem 2.5rem; }
   .invite-list { grid-template-columns: 1fr; }
   .constellation-svg { min-height: 185px; }
+  .vn-portrait { width: 92px; height: 92px; }
+  .vn-player { width: 54px; height: 54px; }
 }
