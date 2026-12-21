@@ -1156,6 +1156,8 @@ function initRpMainline() {
   }
   initRpgQualityOfLife();
   initProjectHub();
+  initWindowSkinAndDrag();
+  initVisualDatabase();
   document.querySelectorAll('[data-rp-act]').forEach((b) => {
     onClick(b, () => sendRpTurn(b.dataset.rpAct || '', {}));
   });
@@ -1430,5 +1432,242 @@ function initProjectHub() {
       }).catch((e) => { if (statusEl) statusEl.textContent = `导入失败：${e.message || e}`; });
     });
   }
+}
+const SKIN_LIST = ['gilded', 'parchment', 'jade', 'obsidian'];
+const SKIN_NAME = { gilded: '鎏金星夜', parchment: '羊皮古卷', jade: '松霜青玉', obsidian: '暗夜毛玻璃' };
+function applyWindowSkin(skinId = 'gilded', persist = true) {
+  const clean = SKIN_LIST.includes(skinId) ? skinId : 'gilded';
+  const wrap = $('live-orange-stage');
+  if (wrap) {
+    SKIN_LIST.forEach((s) => wrap.classList.remove(`skin-${s}`));
+    wrap.classList.add(`skin-${clean}`);
+  }
+  if ($('rm-skin-select')) $('rm-skin-select').value = clean;
+  if (persist) {
+    try { localStorage.setItem('p1_rm_skin', clean); } catch { /* ignore */ }
+    post('/api/database/save', { section: 'skin', skin: clean }).catch(() => {});
+  }
+  vnToast(`窗口皮肤：${SKIN_NAME[clean]}`);
+}
+function resetWindowPositions() {
+  document.querySelectorAll('.rm-draggable').forEach((node) => {
+    node.style.transform = '';
+    const key = node.dataset.dragKey;
+    if (key) { try { localStorage.removeItem(`p1_winpos_${key}`); } catch { /* ignore */ } }
+  });
+  vnToast('已复位全部窗口位置');
+}
+function initWindowSkinAndDrag() {
+  let savedSkin = 'gilded';
+  try { savedSkin = localStorage.getItem('p1_rm_skin') || 'gilded'; } catch { /* ignore */ }
+  applyWindowSkin(savedSkin, false);
+  // Drag support for NameBox/Message window & HUD status window (persisted per key, double-click resets)
+  document.querySelectorAll('.rm-draggable').forEach((win) => {
+    const key = win.dataset.dragKey;
+    if (!key) return;
+    let pos = { x: 0, y: 0 };
+    try {
+      const parsed = JSON.parse(localStorage.getItem(`p1_winpos_${key}`) || 'null');
+      if (parsed && Number.isFinite(parsed.x) && Number.isFinite(parsed.y)) pos = parsed;
+    } catch { /* ignore */ }
+    if (pos.x || pos.y) win.style.transform = `translate(${pos.x}px, ${pos.y}px)`;
+    const handle = document.querySelector(`[data-drag-handle="${key}"]`) || win;
+    let drag = null;
+    handle.addEventListener('pointerdown', (ev) => {
+      if (ev.target.closest('button, input, textarea, select')) return;
+      if (ev.button !== 0) return;
+      drag = { sx: ev.clientX, sy: ev.clientY, ox: pos.x, oy: pos.y };
+      handle.setPointerCapture?.(ev.pointerId);
+    });
+    handle.addEventListener('pointermove', (ev) => {
+      if (!drag) return;
+      const nx = Math.max(-280, Math.min(280, Math.round(drag.ox + ev.clientX - drag.sx)));
+      const ny = Math.max(-240, Math.min(180, Math.round(drag.oy + ev.clientY - drag.sy)));
+      pos = { x: nx, y: ny };
+      win.style.transform = `translate(${pos.x}px, ${pos.y}px)`;
+    });
+    const endDrag = () => {
+      if (!drag) return;
+      drag = null;
+      try { localStorage.setItem(`p1_winpos_${key}`, JSON.stringify(pos)); } catch { /* ignore */ }
+    };
+    handle.addEventListener('pointerup', endDrag);
+    handle.addEventListener('pointercancel', endDrag);
+    handle.addEventListener('dblclick', () => {
+      pos = { x: 0, y: 0 };
+      win.style.transform = '';
+      try { localStorage.removeItem(`p1_winpos_${key}`); } catch { /* ignore */ }
+      vnToast('已复位该窗口');
+    });
+  });
+  // Corner fixed icon dock bindings (66RPG / MOG quick icons)
+  const dockMap = [
+    ['dock-log', () => $('btn-vn-log')?.click()],
+    ['dock-undo', () => $('btn-vn-undo')?.click()],
+    ['dock-save', () => $('btn-vn-save')?.click()],
+    ['dock-load', () => $('btn-vn-load')?.click()],
+    ['dock-proj', () => $('btn-open-projects')?.click()],
+    ['dock-skin', () => {
+      const cur = $('rm-skin-select')?.value || 'gilded';
+      const next = SKIN_LIST[(SKIN_LIST.indexOf(cur) + 1) % SKIN_LIST.length];
+      applyWindowSkin(next, true);
+    }],
+  ];
+  dockMap.forEach(([id, fn]) => { if ($(id)) onClick($(id), fn); });
+  if ($('rm-skin-select')) $('rm-skin-select').addEventListener('change', (ev) => applyWindowSkin(ev.target.value, true));
+  if ($('btn-reset-winpos')) onClick($('btn-reset-winpos'), resetWindowPositions);
+  // Global shortcuts: Ctrl+S save, Ctrl+L load, Ctrl+Z undo (outside text fields), L backlog
+  document.addEventListener('keydown', (ev) => {
+    const tag = String(ev.target?.tagName || '').toLowerCase();
+    const inField = tag === 'input' || tag === 'textarea' || tag === 'select';
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); $('btn-vn-save')?.click(); }
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'l') { ev.preventDefault(); $('btn-vn-load')?.click(); }
+    if ((ev.ctrlKey || ev.metaKey) && !inField && ev.key.toLowerCase() === 'z') { ev.preventDefault(); $('btn-vn-undo')?.click(); }
+    if (!inField && !ev.ctrlKey && !ev.metaKey && ev.key.toLowerCase() === 'l') { ev.preventDefault(); $('btn-vn-log')?.click(); }
+  });
+}
+function initVisualDatabase() {
+  const overlay = $('rm-db-drawer');
+  if (!overlay) return;
+  let db = null;
+  let activeTab = 'actors';
+  let selIdx = 0;
+  const setStatus = (m) => { if ($('rm-db-status')) $('rm-db-status').textContent = m; };
+  const makeField = (label, value, onChange, type = 'text') => {
+    const wrap = el('label', null, { class: 'rm-db-field' });
+    wrap.appendChild(el('span', label, { style: 'color:#d9b872;font-size:0.78rem' }));
+    const ctrl = type === 'textarea'
+      ? el('textarea', value ?? '', { rows: '3' })
+      : (type === 'checkbox'
+        ? el('input', null, { type: 'checkbox' })
+        : el('input', null, { type, value: String(value ?? '') }));
+    if (type === 'checkbox') ctrl.checked = Boolean(value);
+    ctrl.addEventListener(type === 'checkbox' ? 'change' : 'input', () => {
+      onChange(type === 'checkbox' ? ctrl.checked : (type === 'number' ? Number(ctrl.value) : ctrl.value));
+    });
+    wrap.appendChild(ctrl);
+    return wrap;
+  };
+  const renderForm = () => {
+    const form = $('rm-db-form');
+    if (!form || !db) return;
+    const list = db[activeTab] || [];
+    const item = list[selIdx];
+    if (!item) { form.textContent = '当前分类为空，点左侧「＋ 新增」添加条目。'; return; }
+    const fields = [];
+    if (activeTab === 'actors') {
+      fields.push(
+        makeField('角色 ID（英文/数字）', item.id, (v) => { item.id = v; }),
+        makeField('角色姓名', item.name, (v) => { item.name = v; renderList(); }),
+        makeField('定位 / 身份', item.role, (v) => { item.role = v; }),
+        makeField('信任度 (0-100)', item.trust, (v) => { item.trust = v; }, 'number'),
+        makeField('当前心绪', item.mood, (v) => { item.mood = v; }),
+      );
+    } else if (activeTab === 'maps') {
+      fields.push(
+        makeField('地点 ID', item.id, (v) => { item.id = v; }),
+        makeField('地点名称', item.name, (v) => { item.name = v; renderList(); }),
+        makeField('场景氛围描述', item.desc, (v) => { item.desc = v; }, 'textarea'),
+      );
+    } else if (activeTab === 'items') {
+      fields.push(makeField('物品名称', item.name, (v) => { item.name = v; renderList(); }));
+    } else if (activeTab === 'switches') {
+      fields.push(
+        makeField('开关键名', item.key, (v) => { item.key = v; renderList(); }),
+        makeField('开关状态（勾选 = ON）', item.value, (v) => { item.value = v; renderList(); }, 'checkbox'),
+      );
+    } else if (activeTab === 'variables') {
+      fields.push(
+        makeField('变量键名', item.key, (v) => { item.key = v; renderList(); }),
+        makeField('数值', item.value, (v) => { item.value = v; renderList(); }, 'number'),
+      );
+    } else if (activeTab === 'lorebook') {
+      fields.push(
+        makeField('触发词（逗号分隔）', Array.isArray(item.keys) ? item.keys.join(',') : item.keys, (v) => { item.keys = v; }),
+        makeField('设定内容（命中即注入 LLM）', item.content, (v) => { item.content = v; renderList(); }, 'textarea'),
+      );
+    }
+    form.replaceChildren(...fields);
+  };
+  const renderList = () => {
+    const box = $('rm-db-list');
+    if (!box || !db) return;
+    const list = db[activeTab] || [];
+    box.replaceChildren(...list.map((it, idx) => {
+      const label = activeTab === 'actors' ? `${it.name} (${it.trust})`
+        : (activeTab === 'switches' ? `${it.key}: ${it.value ? 'ON' : 'OFF'}`
+          : (activeTab === 'variables' ? `${it.key} = ${it.value}`
+            : (activeTab === 'lorebook' ? `${(Array.isArray(it.keys) ? it.keys[0] : it.keys) || it.id}` : (it.name || it.id))));
+      const b = el('button', `${String(idx + 1).padStart(2, '0')}  ${label}`, {
+        type: 'button', class: 'rm-db-item', 'aria-selected': idx === selIdx ? 'true' : 'false',
+      });
+      onClick(b, () => { selIdx = idx; renderList(); renderForm(); });
+      return b;
+    }));
+  };
+  const loadDb = () => req('/api/database', { cache: 'no-store' }).then((r) => {
+    if (!r?.ok) return;
+    db = r.database;
+    if (db.skin) applyWindowSkin(db.skin, false);
+    renderList();
+    renderForm();
+    setStatus('已加载当前工程数据库');
+  }).catch(() => setStatus('加载数据库失败'));
+  const openDb = () => { overlay.hidden = false; loadDb(); };
+  const closeDb = () => { overlay.hidden = true; };
+  ['btn-open-db', 'btn-vn-db', 'dock-db'].forEach((id) => { if ($(id)) onClick($(id), openDb); });
+  if ($('btn-close-db')) onClick($('btn-close-db'), closeDb);
+  overlay.querySelectorAll('[data-db-tab]').forEach((btn) => {
+    onClick(btn, () => {
+      activeTab = btn.dataset.dbTab || 'actors';
+      selIdx = 0;
+      overlay.querySelectorAll('[data-db-tab]').forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
+      renderList();
+      renderForm();
+    });
+  });
+  if ($('btn-db-add')) {
+    onClick($('btn-db-add'), () => {
+      if (!db) return;
+      const list = db[activeTab] || [];
+      const blank = activeTab === 'actors' ? { id: `npc_${list.length + 1}`, name: '新角色', role: '旅人', trust: 50, mood: '平静' }
+        : (activeTab === 'maps' ? { id: `map_${list.length + 1}`, name: '新地点', desc: '' }
+          : (activeTab === 'items' ? { id: `item_${list.length + 1}`, name: '新物品' }
+            : (activeTab === 'switches' ? { key: `sw_${list.length + 1}`, value: false }
+              : (activeTab === 'variables' ? { key: `var_${list.length + 1}`, value: 0 }
+                : { id: `lore_${list.length + 1}`, keys: ['新词'], content: '补充设定' }))));
+      list.push(blank);
+      db[activeTab] = list;
+      selIdx = list.length - 1;
+      renderList();
+      renderForm();
+    });
+  }
+  if ($('btn-db-del')) {
+    onClick($('btn-db-del'), () => {
+      if (!db || !(db[activeTab] || []).length) return;
+      db[activeTab].splice(selIdx, 1);
+      selIdx = Math.max(0, selIdx - 1);
+      renderList();
+      renderForm();
+    });
+  }
+  if ($('btn-db-save')) {
+    onClick($('btn-db-save'), () => {
+      if (!db) return;
+      post('/api/database/save', { section: activeTab, items: db[activeTab] || [] }).then((r) => {
+        db = r.database;
+        renderRpState(r);
+        renderList();
+        renderForm();
+        setStatus(`已保存「${activeTab}」并实时同步主窗口`);
+        vnToast('数据库已更新');
+      }).catch((e) => setStatus(`保存失败：${e.message || e}`));
+    });
+  }
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'F9') { ev.preventDefault(); overlay.hidden ? openDb() : closeDb(); }
+    if (ev.key === 'Escape' && !overlay.hidden) { ev.preventDefault(); closeDb(); }
+  });
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true }); else init();

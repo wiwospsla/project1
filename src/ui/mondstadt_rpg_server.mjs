@@ -91,6 +91,11 @@ import {
   createDsmpRpState,
   createDsmpSimNodes,
 } from '../core/presets.mjs';
+import {
+  WINDOW_SKINS,
+  buildDatabaseFromRp,
+  applyDatabasePatch,
+} from '../core/rm_database.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -895,6 +900,62 @@ export function createMondstadtRpgServer({
         const fresh = createDefaultWorldSim();
         setKv('world_sim_plus_state', fresh);
         return sendJson(response, 200, { ok: true, sim: fresh, focusView: projectNodeFocus(fresh, fresh.nodes[0]?.id) });
+      }
+
+      if (method === 'GET' && pathname === '/api/database') {
+        const saved = getKv('rp_mainline_state');
+        const isDsmp = saved?.preset === 'dsmp_s2';
+        const rpState = saved ? (isDsmp ? saved : createRpWorldState(saved)) : createRpWorldState();
+        const customMeta = getKv('rm_database_meta') || {};
+        const locations = Array.isArray(customMeta.locations) && customMeta.locations.length
+          ? customMeta.locations : (isDsmp ? DSMP_LOCATIONS : DEFAULT_LOCATIONS);
+        const npcs = customMeta.npcs && Object.keys(customMeta.npcs).length
+          ? customMeta.npcs : (isDsmp ? DSMP_NPCS : DEFAULT_NPCS);
+        const uiPrefs = getKv('rm_ui_prefs') || { skin: 'gilded' };
+        return sendJson(response, 200, {
+          ok: true,
+          skins: WINDOW_SKINS,
+          database: buildDatabaseFromRp({ rpState, locations, npcs, uiPrefs }),
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/database/save') {
+        const body = await readBody(request);
+        const saved = getKv('rp_mainline_state');
+        const isDsmp = saved?.preset === 'dsmp_s2';
+        const rpState = saved ? (isDsmp ? saved : createRpWorldState(saved)) : createRpWorldState();
+        const customMeta = getKv('rm_database_meta') || {};
+        const res = applyDatabasePatch(rpState, body, customMeta);
+        if (!res.ok) return sendJson(response, 400, res);
+        const uiPrefs = getKv('rm_ui_prefs') || { skin: 'gilded' };
+        if (res.skin) setKv('rm_ui_prefs', { ...uiPrefs, skin: res.skin });
+        if (res.meta !== customMeta) setKv('rm_database_meta', res.meta);
+        if (res.rpState !== rpState) setKv('rp_mainline_state', res.rpState);
+        const nextRp = res.rpState;
+        const nextMeta = res.meta || customMeta;
+        const locs = Array.isArray(nextMeta.locations) && nextMeta.locations.length
+          ? nextMeta.locations : (nextRp.preset === 'dsmp_s2' ? DSMP_LOCATIONS : DEFAULT_LOCATIONS);
+        const npcs = nextMeta.npcs && Object.keys(nextMeta.npcs).length
+          ? nextMeta.npcs : (nextRp.preset === 'dsmp_s2' ? DSMP_NPCS : DEFAULT_NPCS);
+        const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
+        const spCur = getKv('story_process_state') || createStoryProcessState();
+        const lastNarr = [...(nextRp.history || [])].reverse().find((h) => h.role === 'narrator');
+        const turnObj = lastNarr ? { speaker: lastNarr.speaker, narration: lastNarr.content,
+          choices: lastNarr.choices || [], mode: lastNarr.mode } : null;
+        const liveUi = buildLiveStageUi({ rpState: nextRp, simState: simCur, storyProcess: spCur, turn: turnObj });
+        const nextPrefs = res.skin ? { ...uiPrefs, skin: res.skin } : uiPrefs;
+        return sendJson(response, 200, {
+          ok: true,
+          skins: WINDOW_SKINS,
+          database: buildDatabaseFromRp({ rpState: nextRp, locations: locs, npcs, uiPrefs: nextPrefs }),
+          state: nextRp, turn: turnObj, mode: lastNarr?.mode || null,
+          locations: locs, npcs, liveUi,
+          visuals: {
+            backdrop: buildSceneBackdropSvg(nextRp.scene, nextRp.slot),
+            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
+            playerAvatar: buildPortraitSvg(nextRp.playerName || '旅者', '在场'),
+          },
+        });
       }
 
       if (method === 'GET' && pathname === '/api/projects') {
