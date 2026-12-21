@@ -34,21 +34,51 @@
 <button type="button" id="btn-p1-font-lg" aria-label="放大字号">A+</button>
 </nav>
 </header>
-<section id="rp-mainline-panel" class="quick-play-strip" aria-label="大规模 RP 主线模拟器">
-<div class="quick-card" style="grid-column: 1 / -1; border: 1px solid rgba(212,178,114,0.5); background: #0e131d">
+<section id="rp-mainline-panel" class="quick-play-strip" aria-label="开放世界 RP 模拟器">
+<div class="quick-card" style="grid-column: 1 / -1; border: 1px solid rgba(212,178,114,0.55); background: #0e131d">
 <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
-<span class="section-eyebrow" style="margin:0">RP MAINLINE · 外置状态驱动（记忆 / 信任 / 承诺 / 开关全部锁在后端 SQLite，LLM 只负责写活剧情）</span>
-<span id="rp-vars-bar" class="rm-chips" style="font-size:0.82rem;color:#d4b272">第 0 回合 · 信任 50 · 张力 20 · 模式待启动</span>
+<span class="section-eyebrow" style="margin:0">OPEN-WORLD RP SIMULATOR · RPG Maker Plus 机制外置 × LLM 无限自由度（不限选项，随意输入）</span>
+<span id="rp-vars-bar" class="rm-chips" style="font-size:0.82rem;color:#d4b272">第 0 回合 · 信任 50 · 张力 20 · 待启动</span>
 </div>
-<strong id="rp-speaker" style="color:#f0cf6e;display:block;margin-bottom:4px">风花之刻 · 主线</strong>
-<p id="rp-narration" style="margin:0 0 10px;line-height:1.75;white-space:pre-wrap">点击下方「开启 / 继续主线」——后端会把全部外部世界变量打包送入 LLM（若未配 Key 会自动诚实切换到离线演示叙事），生成活剧情与多分支选择；你也可以直接自由输入任何行动。</p>
+<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;font-size:0.82rem">
+<span style="color:#8fa3bf">快捷地点：</span>
+<button type="button" id="rp-loc-plaza" data-rp-act="前往风花广场看看喷泉和人群">风花广场</button>
+<button type="button" id="rp-loc-flower" data-rp-act="前往花语花店找芙萝拉">花语花店</button>
+<button type="button" id="rp-loc-tavern" data-rp-act="前往天使的馈赠酒馆找迪卢克听传闻">天使的馈赠</button>
+<button type="button" id="rp-loc-church" data-rp-act="前往西风大教堂台阶找琴">大教堂台阶</button>
+<button type="button" id="rp-loc-lake" data-rp-act="前往果酒湖栈桥看灯火倒影">果酒湖栈桥</button>
+</div>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin-bottom:10px;font-size:0.82rem">
+<div id="rp-inv-box" style="padding:6px 8px;border:1px solid #2b3446;border-radius:6px;background:#121824">背包：加载中…</div>
+<div id="rp-quest-box" style="padding:6px 8px;border:1px solid #2b3446;border-radius:6px;background:#121824">任务：加载中…</div>
+<div id="rp-rel-box" style="padding:6px 8px;border:1px solid #2b3446;border-radius:6px;background:#121824">关系网：加载中…</div>
+</div>
+<strong id="rp-speaker" style="color:#f0cf6e;display:block;margin-bottom:4px">风花之刻 · 开放世界主线</strong>
+<div id="rp-log" style="max-height:240px;overflow-y:auto;padding:8px;border:1px solid #242d3e;border-radius:6px;background:#0a0f17;margin-bottom:8px;line-height:1.7">
+<p id="rp-narration" style="margin:0;white-space:pre-wrap">点击下方「开启 / 继续主线」，或直接输入任何自由行动（移动、捡物品、套话、许诺、切角色、改剧情）——后端锁定全部世界状态，不把你阉割在固定选项里。</p>
+</div>
+<div class="quick-actions" style="align-items:center;margin-bottom:8px">
+<input id="rp-free-input" type="text" placeholder="自由输入任何行动/台词（如：我买一束风车菊塞给安柏，再去酒馆找迪卢克套话）" style="flex:1 1 320px;padding:8px 10px">
+<button type="button" id="btn-rp-send">开启 / 发送自由行动</button>
+<button type="button" id="btn-rp-reset">重开存档</button>
+</div>
+<div style="font-size:0.78rem;color:#8fa3bf;margin-bottom:4px">灵感建议（可点可无视，随时用上方输入框自由发挥）：</div>
 <div id="rp-choices" class="quick-actions" style="margin-bottom:8px"></div>
-<div class="quick-actions" style="align-items:center">
-<input id="rp-free-input" type="text" placeholder="或直接输入任何自由行动 / 对话（如：我悄悄把诗签藏进斗篷，先去花店）" style="flex:1 1 280px;padding:7px 10px">
-<button type="button" id="btn-rp-send">开启 / 继续主线</button>
-<button type="button" id="btn-rp-reset">重开主线存档</button>
+<p id="rp-mem-bar" style="margin:6px 0 0;color:#8fa3bf;font-size:0.8rem">长期记忆锚点：加载中…</p>
+<details style="margin-top:8px;font-size:0.82rem">
+<summary style="cursor:pointer;color:#9cc2ff">世界书（Lorebook 关键词自动触发）/ 接入 LLM（可直连 NewType v3 代理）</summary>
+<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
+<input id="rp-lore-keys" type="text" placeholder="触发词，逗号分隔（如：风车菊,旧信）" style="flex:1 1 180px">
+<input id="rp-lore-text" type="text" placeholder="命中时注入 LLM 的世界观设定" style="flex:2 1 260px">
+<button type="button" id="btn-rp-lore-add">添加世界书词条</button>
 </div>
-<p id="rp-mem-bar" style="margin:8px 0 0;color:#8fa3bf;font-size:0.82rem">长期记忆锚点：加载中…</p>
+<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center">
+<input id="rp-llm-url" type="text" value="" placeholder="OpenAI 兼容地址（默认本机 18911 NewType 代理）" style="flex:1 1 220px">
+<input id="rp-llm-model" type="text" value="gemini-helium" placeholder="模型名" style="width:150px">
+<input id="rp-llm-key" type="password" placeholder="临时 Bearer Key（仅内存发送，绝不落盘）" style="flex:1 1 220px">
+</div>
+<output id="rp-lore-status" aria-live="polite" style="display:block;margin-top:4px;color:#57c5b6"></output>
+</details>
 </div>
 </section>
 <section id="constellation-section" class="constellation-section" aria-label="星空事件拓扑图">

@@ -55,7 +55,10 @@ import {
 } from '../core/slice_of_life.mjs';
 import { compileSemanticScript, runSemanticScene } from '../core/rpgmaker_plus.mjs';
 import {
+  DEFAULT_LOCATIONS,
+  DEFAULT_NPCS,
   createRpWorldState,
+  retrieveActiveLore,
   buildRpPrompt,
   parseRpTurnOutput,
   synthesizeLocalFallbackTurn,
@@ -761,8 +764,32 @@ export function createMondstadtRpgServer({
 
       if (method === 'GET' && pathname === '/api/rp/state') {
         const saved = getKv('rp_mainline_state');
-        const rpState = saved || createRpWorldState();
-        return sendJson(response, 200, { ok: true, state: rpState });
+        const rpState = saved ? createRpWorldState(saved) : createRpWorldState();
+        const lastNarrator = [...(rpState.history || [])].reverse().find((h) => h.role === 'narrator');
+        const mode = lastNarrator?.mode || null;
+        return sendJson(response, 200, {
+          ok: true, mode, state: rpState,
+          locations: DEFAULT_LOCATIONS, npcs: DEFAULT_NPCS,
+          turn: lastNarrator ? {
+            speaker: lastNarrator.speaker, narration: lastNarrator.content,
+            choices: lastNarrator.choices || [], mode: lastNarrator.mode, loreIds: lastNarrator.loreIds || [],
+          } : null,
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/rp/lore') {
+        const body = await readBody(request);
+        const cur = createRpWorldState(getKv('rp_mainline_state') || {});
+        const keys = Array.isArray(body?.keys)
+          ? body.keys.map((k) => String(k || '').trim()).filter(Boolean)
+          : String(body?.keys || '').split(/[,，\s]+/).map((k) => k.trim()).filter(Boolean);
+        const content = String(body?.content || '').trim().slice(0, 400);
+        if (!keys.length || !content) return sendJson(response, 400, { ok: false, code: 'INVALID_LORE_ENTRY' });
+        const id = String(body?.id || `lore_${cur.lorebook.length + 1}`).trim().slice(0, 48);
+        const nextLore = [...cur.lorebook.filter((l) => l.id !== id), { id, keys, content }].slice(-40);
+        const nextState = createRpWorldState({ ...cur, lorebook: nextLore });
+        setKv('rp_mainline_state', nextState);
+        return sendJson(response, 200, { ok: true, entry: { id, keys, content }, state: nextState });
       }
 
       if (method === 'POST' && pathname === '/api/rp/reset') {
@@ -772,15 +799,16 @@ export function createMondstadtRpgServer({
           companion: typeof body?.companion === 'string' && body.companion.trim() ? body.companion.trim() : '温迪',
         });
         setKv('rp_mainline_state', fresh);
-        return sendJson(response, 200, { ok: true, state: fresh });
+        return sendJson(response, 200, { ok: true, mode: null, state: fresh, locations: DEFAULT_LOCATIONS, npcs: DEFAULT_NPCS });
       }
 
       if (method === 'POST' && pathname === '/api/rp/turn') {
         const body = await readBody(request);
-        const cur = getKv('rp_mainline_state') || createRpWorldState();
+        const cur = createRpWorldState(getKv('rp_mainline_state') || {});
         const playerAction = typeof body?.action === 'string' ? body.action.trim() : '';
         const delta = body?.delta && typeof body.delta === 'object' ? body.delta : {};
         const prompt = buildRpPrompt(cur, playerAction);
+        const activeLore = retrieveActiveLore(cur.lorebook, [playerAction, ...cur.history.slice(-2).map((h) => h.content)]);
         const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
         const llmKey = process.env.P1_LLM_API_KEY || '';
         const llmModel = process.env.P1_LLM_MODEL || 'gemini-helium';
@@ -794,10 +822,11 @@ export function createMondstadtRpgServer({
           ? body.llmBaseUrl.replace(/\/+$/, '') : llmBase;
         if (targetBase && authHdr) {
           try {
+            const headers = { 'Content-Type': 'application/json', Authorization: authHdr };
+            if (targetBase.includes(':18911')) headers['x-nt-project'] = String(body?.projectId || 'p1-rp');
             const upRes = await fetch(`${targetBase}/v1/chat/completions`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', Authorization: authHdr },
-              body: JSON.stringify({ model: body?.model || llmModel, messages: prompt, max_tokens: 800, temperature: 0.8 }),
+              method: 'POST', headers,
+              body: JSON.stringify({ model: body?.model || llmModel, messages: prompt, max_tokens: 900, temperature: 0.8 }),
               signal: AbortSignal.timeout(25000),
             });
             if (upRes.ok) {
@@ -806,12 +835,8 @@ export function createMondstadtRpgServer({
               const parsed = parseRpTurnOutput(raw);
               if (parsed.ok) { turnResult = parsed; mode = 'llm_live'; }
               else llmError = parsed.code;
-            } else {
-              llmError = `HTTP_${upRes.status}`;
-            }
-          } catch (err) {
-            llmError = String(err?.message || err);
-          }
+            } else { llmError = `HTTP_${upRes.status}`; }
+          } catch (err) { llmError = String(err?.message || err); }
         }
         if (!turnResult) {
           turnResult = synthesizeLocalFallbackTurn(cur, playerAction);
@@ -820,7 +845,9 @@ export function createMondstadtRpgServer({
         const nextState = applyRpTurn(cur, { playerAction, delta, turnResult, mode });
         setKv('rp_mainline_state', nextState);
         return sendJson(response, 200, {
-          ok: true, mode, llmError, turn: turnResult, state: nextState, compiledPromptTurns: prompt.length,
+          ok: true, mode, llmError, turn: turnResult, state: nextState,
+          activeLore, locations: DEFAULT_LOCATIONS, npcs: DEFAULT_NPCS,
+          compiledPromptTurns: prompt.length,
         });
       }
 

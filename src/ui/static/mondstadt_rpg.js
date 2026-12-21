@@ -759,22 +759,52 @@ function initFontScale() {
 }
 function renderRpState(payload) {
   const st = payload?.state || {};
-  const turn = payload?.turn || (st.history || []).filter((h) => h.role === 'narrator').at(-1);
+  const hist = Array.isArray(st.history) ? st.history : [];
+  const lastNarr = [...hist].reverse().find((h) => h.role === 'narrator');
+  const turn = payload?.turn || lastNarr;
+  const effMode = payload?.mode || lastNarr?.mode || null;
   const vars = st.variables || {};
-  const modeLbl = payload?.mode === 'llm_live' ? 'LLM 实时生成' : (payload?.mode === 'offline_fallback' ? '离线演示(未配Key)' : '待启动');
-  const errNote = payload?.llmError ? ` · 回退原因:${payload.llmError}` : '';
+  const locMap = Object.fromEntries((payload?.locations || []).map((l) => [l.id, l.name]));
+  const locName = locMap[st.scene] || st.scene || '风花广场';
+  const modeLbl = effMode === 'llm_live' ? 'LLM 实时开放世界' : (effMode === 'offline_fallback' ? '离线规则引擎(未配Key)' : '待启动');
+  const errNote = payload?.llmError ? ` · 回退:${payload.llmError}` : '';
   if ($('rp-vars-bar')) {
-    $('rp-vars-bar').textContent = `第 ${st.turn ?? 0} 回合 · 场景 ${st.scene || 'windblume_plaza'} · 信任 ${vars.trust ?? 50} · 张力 ${vars.tension ?? 20} · ${modeLbl}${errNote}`;
+    $('rp-vars-bar').textContent = `第 ${st.turn ?? 0} 回合 · ${locName} · ${st.slot || 'dusk'} · 同行 ${st.companion || '温迪'} · 信任 ${vars.trust ?? 50} · 张力 ${vars.tension ?? 20} · ${modeLbl}${errNote}`;
+  }
+  if ($('rp-inv-box')) {
+    $('rp-inv-box').textContent = `背包：${(st.inventory || []).join('、') || '空'}`;
+  }
+  if ($('rp-quest-box')) {
+    const qs = (st.quests || []).map((q) => `${q.status === 'done' ? '✓' : '○'}${q.title}`).join('；') || '无';
+    $('rp-quest-box').textContent = `任务：${qs}`;
+  }
+  if ($('rp-rel-box')) {
+    const rels = Object.values(st.relationships || {}).map((r) => `${r.name}:${r.trust}`).join(' · ') || '—';
+    $('rp-rel-box').textContent = `关系网：${rels}`;
   }
   if ($('rp-mem-bar')) {
     const mems = (st.memories || []).slice(-4).join(' ｜ ') || '暂无记忆';
     const proms = (st.promises || []).join('；') || '无';
-    $('rp-mem-bar').textContent = `长期记忆锚点：${mems} ｜ 未兑现承诺：${proms}`;
+    const loreCnt = (st.lorebook || []).length;
+    $('rp-mem-bar').textContent = `记忆：${mems} ｜ 承诺：${proms} ｜ 世界书：${loreCnt} 条`;
+  }
+  const logBox = $('rp-log');
+  if (logBox && hist.length > 0) {
+    logBox.replaceChildren();
+    hist.slice(-10).forEach((entry) => {
+      const p = el('p', null, { style: 'margin:0 0 6px;white-space:pre-wrap' });
+      const who = entry.role === 'player' ? '【你】' : `【${entry.speaker || st.companion || '叙述者'}】`;
+      const tag = el('strong', who, { style: entry.role === 'player' ? 'color:#57c5b6' : 'color:#f0cf6e' });
+      p.appendChild(tag);
+      p.appendChild(document.createTextNode(entry.content || ''));
+      logBox.appendChild(p);
+    });
+    logBox.scrollTop = logBox.scrollHeight;
   }
   const chBox = $('rp-choices');
   if (turn) {
-    if ($('rp-speaker')) $('rp-speaker').textContent = turn.speaker || st.companion || '叙述者';
-    if ($('rp-narration')) $('rp-narration').textContent = turn.narration || turn.content || '';
+    if ($('rp-speaker')) $('rp-speaker').textContent = `${turn.speaker || st.companion || '叙述者'} · ${locName}`;
+    if ($('rp-narration') && (!logBox || hist.length === 0)) $('rp-narration').textContent = turn.narration || turn.content || '';
     if (chBox) {
       chBox.replaceChildren();
       (turn.choices || []).forEach((ch) => {
@@ -788,14 +818,23 @@ function renderRpState(payload) {
 async function sendRpTurn(action = '', delta = {}) {
   const btn = $('btn-rp-send');
   if (btn) btn.disabled = true;
-  if ($('rp-narration') && !action) $('rp-narration').textContent = '正在依据外部世界变量推演主线剧情…';
+  const llmBaseUrl = ($('rp-llm-url')?.value || '').trim() || `${window.location.protocol}//${window.location.hostname}:18911`;
+  const model = ($('rp-llm-model')?.value || '').trim();
+  const key = ($('rp-llm-key')?.value || '').trim();
   try {
-    const r = await post('/api/rp/turn', { action, delta });
+    const hdrs = { 'Content-Type': 'application/json' };
+    if (key) hdrs.Authorization = `Bearer ${key}`;
+    const res = await fetch('/api/rp/turn', {
+      method: 'POST', headers: hdrs,
+      body: JSON.stringify({ action, delta, llmBaseUrl: key ? llmBaseUrl : '', model }),
+    });
+    const r = await res.json();
+    if (!res.ok || !r.ok) throw new Error(r.code || `HTTP ${res.status}`);
     renderRpState(r);
     if ($('rp-free-input')) $('rp-free-input').value = '';
-    if (btn) btn.textContent = '发送行动 / 继续主线';
+    if (btn) btn.textContent = '发送自由行动';
   } catch (e) {
-    if ($('rp-narration')) $('rp-narration').textContent = `推进失败：${e.message || e}`;
+    if ($('rp-lore-status')) $('rp-lore-status').textContent = `推进失败：${e.message || e}`;
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -803,17 +842,40 @@ async function sendRpTurn(action = '', delta = {}) {
 function initRpMainline() {
   if (!$('rp-mainline-panel')) return;
   req('/api/rp/state', { cache: 'no-store' }).then((r) => { if (r?.ok) renderRpState(r); }).catch(() => {});
+  document.querySelectorAll('[data-rp-act]').forEach((b) => {
+    onClick(b, () => sendRpTurn(b.dataset.rpAct || '', {}));
+  });
   if ($('btn-rp-send')) {
-    onClick($('btn-rp-send'), () => {
-      const txt = ($('rp-free-input')?.value || '').trim();
-      sendRpTurn(txt, {});
+    onClick($('btn-rp-send'), () => sendRpTurn(($('rp-free-input')?.value || '').trim(), {}));
+  }
+  if ($('rp-free-input')) {
+    $('rp-free-input').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.shiftKey) {
+        ev.preventDefault();
+        sendRpTurn(($('rp-free-input')?.value || '').trim(), {});
+      }
+    });
+  }
+  if ($('btn-rp-lore-add')) {
+    onClick($('btn-rp-lore-add'), async () => {
+      const keys = ($('rp-lore-keys')?.value || '').trim();
+      const content = ($('rp-lore-text')?.value || '').trim();
+      try {
+        const r = await post('/api/rp/lore', { keys, content });
+        renderRpState(r);
+        if ($('rp-lore-keys')) $('rp-lore-keys').value = '';
+        if ($('rp-lore-text')) $('rp-lore-text').value = '';
+        if ($('rp-lore-status')) $('rp-lore-status').textContent = `已写入世界书词条：${r.entry?.id}（触发词：${(r.entry?.keys || []).join('、')}）`;
+      } catch (e) {
+        if ($('rp-lore-status')) $('rp-lore-status').textContent = `添加失败：${e.message || e}`;
+      }
     });
   }
   if ($('btn-rp-reset')) {
     onClick($('btn-rp-reset'), async () => {
       const r = await post('/api/rp/reset', {});
       renderRpState(r);
-      if ($('rp-narration')) $('rp-narration').textContent = '主线存档已重置。点击「开启 / 继续主线」进入第一幕！';
+      if ($('rp-log')) $('rp-log').replaceChildren(el('p', '主线存档已重置。点击「开启 / 发送自由行动」或直接输入任何行动开玩！', { id: 'rp-narration', style: 'margin:0' }));
       if ($('rp-choices')) $('rp-choices').replaceChildren();
     });
   }
