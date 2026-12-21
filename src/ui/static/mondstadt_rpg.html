@@ -110,6 +110,21 @@ src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
 <output id="quick-play-out" aria-live="polite">点击体验合作博弈或事件调度</output>
 </div>
 </section>
+<section id="story-cards-strip" class="quick-play-strip" aria-label="多形态互动与韩漫式分支卡牌">
+<div class="quick-card" style="grid-column: 1 / -1">
+<span class="section-eyebrow">读者流多形态体验（剧场 ⇄ 卡牌翻页抉择 ⇄ 支线因果书）</span>
+<div class="quick-actions" style="margin:6px 0">
+<button type="button" id="btn-mode-deck" aria-pressed="true">卡牌翻页抉择</button>
+<button type="button" id="btn-mode-branch" aria-pressed="false">展开全部因果分支</button>
+</div>
+<div id="deck-card-box" style="border:1px solid #3c4a66;border-radius:8px;padding:12px;background:#12151e">
+<strong id="deck-title" style="color:#f0cf6e;display:block;margin-bottom:4px">风花夜 · 抉择卡 1/3</strong>
+<p id="deck-desc" style="margin:0 0 8px">广场花灯将熄，温迪递来一张未署名的诗签；同时花店老板挥手叫住你帮忙送最后一束风之花。</p>
+<div id="deck-choices" class="quick-actions"></div>
+<p id="deck-echo" style="margin:8px 0 0;color:#8cc8ff;font-size:13px">选择一张卡牌，立刻查看隐藏代价与后续支线伏笔。</p>
+</div>
+</div>
+</section>
 <section id="festival-command-bar" class="festival-command-bar" aria-label="风花节指令">
 <div id="invite-list" class="invite-list" role="group" aria-label="当前邀约"></div>
 <div id="poem-bar" class="poem-bar" role="group" aria-labelledby="poem-label">

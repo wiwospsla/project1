@@ -738,7 +738,88 @@ function init() {
     bindOp('btn-rpgplus-compile', 'rpgplus-out', () => runPlus('/api/rpgmaker/compile'));
     bindOp('btn-rpgplus-run', 'rpgplus-out', () => runPlus('/api/rpgmaker/run'));
   }
+  initStoryDeck();
   $('viewer-select').addEventListener('change', viewerChange);
   pending = loadAll().catch(report);
+}
+const STORY_DECK = [
+  {
+    title: '风花夜 · 抉择卡 1/3（双线撕裂）',
+    desc: '广场花灯将熄，温迪递来一张未署名的诗签；同时花店老板挥手叫住你帮忙送最后一束风之花。',
+    choices: [
+      { label: '接下诗签追问署名', cost: '代价：花店迟到', echo: '伏笔已埋：诗签背面写着你上个黄昏曾答应却忘了的旧约（信任分支开启）。', next: 1 },
+      { label: '先送风之花守住街坊承诺', cost: '代价：错过吟游诗人暗号', echo: '回响：街角传闻热度 +1，花店老板悄悄多塞了一枝罕见的风车菊。', next: 1 },
+      { label: '委托安柏代送，自己两边照应', cost: '代价：亲历感下降', echo: '支线分叉：触发“第三方见证”隐线，关系稳步但需偿还人情。', next: 2 },
+    ],
+  },
+  {
+    title: '风花夜 · 抉择卡 2/3（回归者视角）',
+    desc: '你突然想起：如果这一夜重来，谁的沉默才是真正的关键？',
+    choices: [
+      { label: '当众点破未兑现的旧约', cost: '代价：气氛陡然紧绷', echo: '冲突爆发（突破口）：隐藏好感与真话同时浮出水面。', next: 2 },
+      { label: '不动声色先收起证据', cost: '代价：短期被误解', echo: '长线收益：解锁“静观其变”暗线结局前置条件。', next: 2 },
+    ],
+  },
+  {
+    title: '风花夜 · 抉择卡 3/3（收束与余韵）',
+    desc: '风停了一瞬，这一夜的每一张翻页卡都在星图上刻下了新的引力线。',
+    choices: [
+      { label: '回到第 1 张换一条线试看', cost: '回溯重演', echo: '已切回起点，尝试不同代价组合看多分支结局。', next: 0 },
+    ],
+  },
+];
+function initStoryDeck() {
+  const box = $('deck-card-box');
+  if (!box) return;
+  let idx = 0;
+  let showAll = false;
+  const render = () => {
+    const tEl = $('deck-title');
+    const dEl = $('deck-desc');
+    const cEl = $('deck-choices');
+    const eEl = $('deck-echo');
+    if (!tEl || !dEl || !cEl || !eEl) return;
+    cEl.replaceChildren();
+    if (!showAll) {
+      const card = STORY_DECK[idx];
+      tEl.textContent = card.title;
+      dEl.textContent = card.desc;
+      card.choices.forEach((ch) => {
+        const b = el('button', `${ch.label}（${ch.cost}）`, { type: 'button' });
+        onClick(b, () => {
+          eEl.textContent = ch.echo;
+          idx = ch.next;
+          render();
+        });
+        cEl.appendChild(b);
+      });
+    } else {
+      tEl.textContent = '全部因果分支总览（韩漫/网文多线展开）';
+      dEl.textContent = '共 3 幕 · 6 种选择路径 · 每条线均有显式代价与伏笔回收：';
+      STORY_DECK.forEach((card) => {
+        const sec = el('div', null, { style: 'width:100%;padding:6px 0;border-top:1px solid #2b3446' });
+        sec.appendChild(el('strong', card.title, { style: 'color:#f0cf6e;display:block' }));
+        card.choices.forEach((ch) => {
+          sec.appendChild(el('div', `• ${ch.label} [${ch.cost}] → ${ch.echo}`, { style: 'font-size:13px;margin:2px 0' }));
+        });
+        cEl.appendChild(sec);
+      });
+    }
+  };
+  const bDeck = $('btn-mode-deck');
+  const bBranch = $('btn-mode-branch');
+  if (bDeck) onClick(bDeck, () => {
+    showAll = false;
+    bDeck.setAttribute('aria-pressed', 'true');
+    if (bBranch) bBranch.setAttribute('aria-pressed', 'false');
+    render();
+  });
+  if (bBranch) onClick(bBranch, () => {
+    showAll = true;
+    bBranch.setAttribute('aria-pressed', 'true');
+    if (bDeck) bDeck.setAttribute('aria-pressed', 'false');
+    render();
+  });
+  render();
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true }); else init();
