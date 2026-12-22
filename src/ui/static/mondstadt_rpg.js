@@ -874,6 +874,88 @@ function initViewSwitcher() {
   apply(initView);
   if (initView === 'all') { nav.hidden = false; if (menuBtn) menuBtn.setAttribute('aria-expanded', 'true'); }
 }
+let twState = { beats: [], idx: 0, shown: 0, timer: null, fullKey: '' };
+
+function splitVnBeats(rawText) {
+  const clean = String(rawText ?? '').replace(/\r/g, '').trim();
+  if (!clean) return ['……'];
+  const paras = clean.split(/\n+/).map((s) => s.trim()).filter(Boolean);
+  const out = [];
+  for (const p of paras) {
+    if (p.length <= 74) { out.push(p); continue; }
+    const sents = p.match(/[^。！？!?…]+[。！？!?…]*|[^。！？!?…]+$/g) || [p];
+    let buf = '';
+    for (const s of sents) {
+      if (buf && (buf + s).length > 74) { out.push(buf.trim()); buf = s; }
+      else buf += s;
+    }
+    if (buf.trim()) out.push(buf.trim());
+  }
+  return out.length ? out : [clean];
+}
+
+function updateBeatPager() {
+  const cnt = $('vn-beat-counter');
+  const arr = $('btn-vn-next-beat');
+  const total = Math.max(1, twState.beats.length);
+  const curBeat = twState.beats[twState.idx] || '';
+  const typing = twState.shown < curBeat.length;
+  if (cnt) cnt.textContent = `${twState.idx + 1} / ${total}`;
+  if (arr) {
+    const more = typing || twState.idx < total - 1;
+    arr.classList.toggle('is-done', !more);
+    arr.textContent = typing ? '»' : (twState.idx < total - 1 ? '▼' : '●');
+  }
+}
+
+function startBeatTypewriter() {
+  clearInterval(twState.timer);
+  const box = $('orange-text');
+  const curBeat = twState.beats[twState.idx] || '';
+  if (!box) return;
+  twState.shown = 0;
+  box.textContent = '';
+  box.scrollTop = 0;
+  updateBeatPager();
+  if (!curBeat) return;
+  twState.timer = setInterval(() => {
+    twState.shown = Math.min(curBeat.length, twState.shown + 1);
+    box.textContent = curBeat.slice(0, twState.shown);
+    if (twState.shown >= curBeat.length) {
+      clearInterval(twState.timer);
+      twState.timer = null;
+      updateBeatPager();
+    }
+  }, 26);
+}
+
+function setVnDialogue(rawText, forceRestart = false) {
+  const key = String(rawText ?? '');
+  if (!forceRestart && key === twState.fullKey && twState.beats.length > 0) return;
+  twState.fullKey = key;
+  twState.beats = splitVnBeats(key);
+  twState.idx = 0;
+  startBeatTypewriter();
+}
+
+function advanceVnDialogue() {
+  const box = $('orange-text');
+  const curBeat = twState.beats[twState.idx] || '';
+  if (!box || !curBeat) return;
+  if (twState.shown < curBeat.length) {
+    clearInterval(twState.timer);
+    twState.timer = null;
+    twState.shown = curBeat.length;
+    box.textContent = curBeat;
+    updateBeatPager();
+    return;
+  }
+  if (twState.idx < twState.beats.length - 1) {
+    twState.idx += 1;
+    startBeatTypewriter();
+  }
+}
+
 function renderLiveOrangeStage(payload) {
   if (!$('live-orange-stage')) return;
   const vis = payload?.visuals || {};
@@ -904,9 +986,20 @@ function renderLiveOrangeStage(payload) {
   if ($('btn-preset-dsmp')) $('btn-preset-dsmp').setAttribute('aria-pressed', isDsmp ? 'true' : 'false');
   const brand = document.querySelector('.brand-mark');
   if (brand) brand.textContent = isDsmp ? 'DSMP · 第二季' : '风花之刻';
-  if ($('orange-text') && turn) {
-    $('orange-text').textContent = turn.narration || turn.content || '';
-    $('orange-text').scrollTop = 0;
+  if ($('orange-text')) {
+    const nextTxt = turn ? (turn.narration || turn.content || '') : '';
+    const presetChanged = twState.lastPreset && twState.lastPreset !== (st.preset || payload?.preset || 'windblume');
+    twState.lastPreset = st.preset || payload?.preset || 'windblume';
+    if (nextTxt) {
+      setVnDialogue(nextTxt, presetChanged);
+    } else if (presetChanged) {
+      setVnDialogue(
+        isDsmp
+          ? '北境雪屋炉火轻响，Technoblade 披着沾雪的红斗篷坐在桌前。点击下方选项或输入自由行动开始。'
+          : '风花节广场暮色渐落，温迪拨响琴弦朝你招手。点击下方选项或输入自由行动开始。',
+        true,
+      );
+    }
   }
   const inp = $('orange-input');
   if (inp) {
@@ -915,13 +1008,32 @@ function renderLiveOrangeStage(payload) {
       : '输入自由行动（Enter 发送 · 1/2/3 选分支，如：去花语花店找芙萝拉）';
   }
   const chBox = $('orange-choices');
-  if (chBox && turn) {
+  if (chBox) {
     chBox.replaceChildren();
-    (turn.choices || []).forEach((ch) => {
-      const b = el('button', ch.label, { type: 'button' });
-      onClick(b, () => sendRpTurn(ch.action || ch.label, ch.delta || {}));
-      chBox.appendChild(b);
-    });
+    if (turn && Array.isArray(turn.choices) && turn.choices.length > 0) {
+      turn.choices.forEach((ch) => {
+        const b = el('button', ch.label, { type: 'button' });
+        onClick(b, () => sendRpTurn(ch.action || ch.label, ch.delta || {}));
+        chBox.appendChild(b);
+      });
+    } else {
+      const defaults = isDsmp
+        ? [
+          { label: '接过热茶询问密信来历', action: '接过热茶询问密信来历' },
+          { label: '起身望向北境雪岭动静', action: '起身望向北境雪岭动静' },
+          { label: '去叫 Philza 来一起商议', action: '去叫 Philza 来一起商议' },
+        ]
+        : [
+          { label: '走近风花广场喷泉听温迪弹琴', action: '走近风花广场喷泉听温迪弹琴' },
+          { label: '去天使的馈赠找迪卢克打听传闻', action: '前往天使的馈赠酒馆找迪卢克听传闻' },
+          { label: '去花语花店帮芙萝拉送花', action: '前往花语花店找芙萝拉' },
+        ];
+      defaults.forEach((ch) => {
+        const b = el('button', ch.label, { type: 'button' });
+        onClick(b, () => sendRpTurn(ch.action, {}));
+        chBox.appendChild(b);
+      });
+    }
   }
   const nest = $('orange-nested-ui');
   if (nest && Array.isArray(live.widgets)) {
@@ -1332,6 +1444,13 @@ function initRpgQualityOfLife() {
     }).catch(() => {});
   };
   if ($('btn-vn-log')) onClick($('btn-vn-log'), openLog);
+  if ($('orange-text')) onClick($('orange-text'), advanceVnDialogue);
+  if ($('btn-vn-next-beat')) onClick($('btn-vn-next-beat'), advanceVnDialogue);
+  if ($('orange-text')) {
+    $('orange-text').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); advanceVnDialogue(); }
+    });
+  }
   if ($('btn-close-log')) onClick($('btn-close-log'), () => { if (logDrawer) logDrawer.hidden = true; });
   if ($('btn-vn-undo')) {
     onClick($('btn-vn-undo'), () => post('/api/rp/undo', {}).then((r) => {

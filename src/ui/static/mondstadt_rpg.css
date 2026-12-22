@@ -480,7 +480,45 @@ audio { width: 100%; max-width: 360px; margin-top: 0.25rem; }
 .rm-namebox strong { color: inherit; font-weight: 600; }
 
 #vn-msg-window {
-  margin-top: 1.4rem; padding: 1.45rem 1.35rem 1rem; gap: 0.62rem; overflow: visible;
+  margin-top: 0.75rem; padding: 1.35rem 1.25rem 0.92rem; gap: 0.56rem; overflow: visible;
+}
+.vn-stage-actors {
+  display: flex; align-items: flex-start; gap: 0.5rem; margin-left: auto;
+}
+.rm-msg-inner {
+  display: grid; grid-template-columns: 124px 1fr; gap: 0.9rem; align-items: start;
+}
+.rm-face-frame {
+  width: 124px; height: 138px; border-radius: 10px; overflow: hidden;
+  border: 2px solid var(--win-border); background: #10141f;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5), inset 0 0 10px rgba(0, 0, 0, 0.45);
+}
+.rm-face-frame .vn-portrait {
+  width: 100%; height: 100%; border-radius: 0; border: 0; box-shadow: none; object-fit: cover;
+}
+.rm-msg-content { display: flex; flex-direction: column; gap: 0.42rem; min-width: 0; }
+.rm-msg-content .vn-text {
+  min-height: 76px; max-height: 152px; font-size: 1.03rem; line-height: 1.72;
+  cursor: pointer; user-select: none;
+}
+.rm-pager-row {
+  display: flex; justify-content: flex-end; align-items: center; gap: 0.55rem; min-height: 22px;
+}
+.rm-beat-counter { font-size: 0.74rem; color: var(--win-border); opacity: 0.85; letter-spacing: 0.04em; }
+.rm-next-arrow {
+  padding: 0.08rem 0.52rem; font-size: 0.86rem; line-height: 1.2; border-radius: 999px;
+  border: 1px solid var(--win-border); background: rgba(217, 184, 114, 0.14); color: var(--win-name-fg);
+  cursor: pointer; animation: rm-arrow-bob 1.2s ease-in-out infinite;
+}
+.rm-next-arrow.is-done { opacity: 0.45; animation: none; }
+@keyframes rm-arrow-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(3px); }
+}
+@media (max-width: 600px) {
+  .rm-msg-inner { grid-template-columns: 76px 1fr; gap: 0.58rem; }
+  .rm-face-frame { width: 76px; height: 86px; }
+  .rm-msg-content .vn-text { font-size: 0.92rem; min-height: 64px; max-height: 138px; }
 }
 .skin-parchment .vn-text { color: #2a1f14; }
 .skin-parchment .vn-choices button {
@@ -577,10 +615,10 @@ audio { width: 100%; max-width: 360px; margin-top: 0.25rem; }
   #theater { padding: 0 0.65rem 2.5rem; }
   .invite-list { grid-template-columns: 1fr; }
   .constellation-svg { min-height: 185px; }
-  .vn-nested-ui { max-width: 100%; }
-  .vn-portrait { width: 88px; height: 88px; }
-  .vn-player { width: 48px; height: 48px; }
-  .vn-corner-dock { flex-direction: row; top: 8px; right: 8px; }
-  .dock-btn { width: 32px; height: 32px; }
-  .vn-portrait-wrap { padding-right: 0; margin-top: 2.2rem; }
+  .vn-viewport { padding: 0.75rem; gap: 0.55rem; }
+  .vn-nested-ui { max-width: 100%; width: 100%; }
+  .vn-corner-dock { position: static; flex-direction: row; flex-wrap: wrap; justify-content: flex-end; gap: 4px; order: -1; }
+  .dock-btn { width: 34px; height: 32px; }
+  .vn-stage-actors { display: none; }
+  .vn-portrait-wrap { padding-right: 0; margin-top: 0; }
 }

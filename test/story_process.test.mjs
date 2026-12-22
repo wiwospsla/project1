@@ -9,6 +9,7 @@ import {
   addAuthorOverride,
   auditStoryProcess,
   compileStorySteeringBlock,
+  evaluateStoryGridScene,
 } from '../src/core/story_process.mjs';
 
 test('STORYPROC-1 enforces grounded Fabula/Syuzhet, Chekhov gun evidence, and BDI+ToM blind spots', () => {
@@ -49,4 +50,26 @@ test('STORYPROC-1 enforces grounded Fabula/Syuzhet, Chekhov gun evidence, and BD
   assert.ok(block.includes('认知盲区=尚不知酒馆二楼已有目击者'));
   assert.ok(block.includes('作者纠偏红线'));
   assert.ok(block.includes('正式法令 vs 民间潜规则'));
+  assert.ok(block.includes('Story Grid 控制思想'));
+  assert.equal(aud.storyGridOk, true);
+
+  // Shawn Coyne Story Grid 5 Commandments + Value Shift gate
+  const flatScene = evaluateStoryGridScene({
+    incitingIncident: '出现问题', startValue: '平静', endValue: '平静',
+  });
+  assert.equal(flatScene.ok, false);
+  assert.equal(flatScene.verdict, 'SCENE_FLAT_OR_INCOMPLETE');
+  assert.equal(flatScene.hasValueShift, false);
+
+  const realScene = evaluateStoryGridScene({
+    incitingIncident: '诗签出现',
+    progressiveComplications: '行会拒交临时税',
+    crisis: '强压戒严还是公开旧约',
+    climax: '当众坦白旧约',
+    resolution: '短期撕裂但换回公信',
+    startValue: '隐瞒表象(-)',
+    endValue: '互信重建(+)',
+  });
+  assert.equal(realScene.ok, true);
+  assert.equal(realScene.verdict, 'SCENE_WORKS');
 });

@@ -113,8 +113,7 @@
 </div>
 <div class="vn-top-row">
 <div id="orange-nested-ui" class="vn-nested-ui rm-draggable rm-windowskin" data-drag-key="hud" title="拖动可自由移动（双击复位）" aria-label="实时嵌套状态窗"></div>
-<div class="vn-portrait-wrap">
-<img id="orange-portrait" class="vn-portrait" alt="当前同行角色立绘" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<div class="vn-stage-actors">
 <img id="orange-player" class="vn-player" alt="玩家头像" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
 </div>
 </div>
@@ -126,6 +125,11 @@
 <div id="vn-namebox" class="rm-namebox" data-drag-handle="msg" title="按住名牌拖动对话框 · 双击复位">
 <strong id="orange-speaker">温迪 · 风花广场</strong>
 </div>
+<div class="rm-msg-inner">
+<div class="rm-face-frame" title="RPGMaker 角色头像/立绘窗（支持在 F9 或后续上传 PNG/JPG）">
+<img id="orange-portrait" class="vn-portrait" alt="当前同行角色立绘" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+</div>
+<div class="rm-msg-content">
 <div class="vn-speaker-row">
 <span id="orange-mode-badge" class="vn-badge">待启动</span>
 <div class="vn-quick-tools" aria-label="RPG 快捷操作">
@@ -137,7 +141,13 @@
 <span id="vn-toast" class="vn-toast" aria-live="polite"></span>
 </div>
 </div>
-<div id="orange-text" class="vn-text" title="点击立即显示全文">点击下方选项或直接输入自由行动，背景、立绘与状态栏会实时随剧情变化。</div>
+<div id="orange-text" class="vn-text" role="button" tabindex="0" title="点击立即补全 / 继续下一拍">点击下方选项或直接输入自由行动，背景、立绘与状态栏会实时随剧情变化。</div>
+<div class="rm-pager-row">
+<span id="vn-beat-counter" class="rm-beat-counter">1 / 1</span>
+<button type="button" id="btn-vn-next-beat" class="rm-next-arrow" title="立即显示全文或翻下一句">▼</button>
+</div>
+</div>
+</div>
 <div id="orange-choices" class="vn-choices"></div>
 <div class="vn-input-row">
 <input id="orange-input" type="text" placeholder="输入自由行动/台词（Enter 发送 · 1/2/3 选分支 · 拖名牌可移窗）">

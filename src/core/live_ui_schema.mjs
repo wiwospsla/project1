@@ -188,20 +188,100 @@ const ACTOR_COLORS = {
   '同行者': ['#d4b272', '#2d2415', '旅'],
 };
 
+const PORTRAIT_RECIPES = {
+  '迪卢克': {
+    bg1: '#2d1215', bg2: '#120a0c', rim: '#e05a47', hair: '#b92b27', hairHi: '#e64b3b',
+    coat: '#1c1b22', trim: '#d9b872', eye: '#e04f3e', skin: '#f6dfcc',
+    extra: '<path d="M52 136 L90 158 L128 136 L142 198 L38 198 Z" fill="#1b1a22" stroke="#d9b872" stroke-width="2"/>'
+      + '<path d="M74 138 L90 166 L106 138" fill="#8f241f"/>'
+      + '<circle cx="90" cy="144" r="5" fill="#f3c969"/>'
+      + '<path d="M56 80 Q50 116 60 144 Q72 128 70 98 Z" fill="#9c221f"/>'
+      + '<path d="M124 80 Q130 116 120 144 Q108 128 110 98 Z" fill="#9c221f"/>'
+      + '<path d="M62 54 Q90 30 120 54 L126 78 Q106 60 90 66 Q74 60 54 78 Z" fill="#b92b27"/>'
+      + '<path d="M66 56 Q90 38 112 52" stroke="#f06e5c" stroke-width="2" fill="none" opacity="0.65"/>'
+      + '<path d="M72 88 L82 90 M108 88 L98 90" stroke="#4a1616" stroke-width="2.4" stroke-linecap="round"/>',
+  },
+  '温迪': {
+    bg1: '#123333', bg2: '#08181b', rim: '#57c5b6', hair: '#2a4d5c', hairHi: '#57c5b6',
+    coat: '#1f4e4b', trim: '#d9c487', eye: '#4cd4be', skin: '#f9e6d8',
+    extra: '<path d="M56 140 L90 156 L124 140 L140 198 L40 198 Z" fill="#234d49" stroke="#e4cf95" stroke-width="2"/>'
+      + '<path d="M62 126 Q90 148 118 126" fill="none" stroke="#e8e2cf" stroke-width="8"/>'
+      + '<path d="M58 84 Q52 124 64 150 Q70 126 68 98 Z" fill="#2c5f66"/>'
+      + '<path d="M122 84 Q128 124 116 150 Q110 126 112 98 Z" fill="#2c5f66"/>'
+      + '<path d="M56 142 L60 156 M124 142 L120 156" stroke="#57c5b6" stroke-width="3" stroke-linecap="round"/>'
+      + '<path d="M52 54 Q90 22 128 52 L114 48 Q90 36 66 48 Z" fill="#204a42"/>'
+      + '<path d="M114 42 Q132 22 142 36 Q128 42 118 50 Z" fill="#f7f7f2"/>'
+      + '<path d="M60 54 Q90 36 120 56 L122 76 Q104 62 90 68 Q76 62 58 76 Z" fill="#2a4d5c"/>',
+  },
+  Technoblade: {
+    bg1: '#35141f', bg2: '#12080c', rim: '#f2a7b3', hair: '#d87a8c', hairHi: '#f7c2cc',
+    coat: '#5c1925', trim: '#e6be67', eye: '#b81d38', skin: '#f6d7d2',
+    extra: '<path d="M46 136 Q90 154 134 136 L146 198 L34 198 Z" fill="#6b1d2a" stroke="#e6be67" stroke-width="2"/>'
+      + '<path d="M52 136 Q90 152 128 136" stroke="#f5f1ed" stroke-width="11" fill="none"/>'
+      + '<path d="M60 56 Q90 34 120 56 L126 112 Q116 96 114 78 Q90 62 66 78 Q64 96 54 112 Z" fill="#d87a8c"/>'
+      + '<path d="M60 52 L66 32 L78 46 L90 26 L102 46 L114 32 L120 52 Z" fill="#f0c85c" stroke="#9e741c" stroke-width="2"/>'
+      + '<circle cx="90" cy="44" r="3.5" fill="#d62828"/><circle cx="71" cy="46" r="2.5" fill="#2a9d8f"/>'
+      + '<circle cx="109" cy="46" r="2.5" fill="#2a9d8f"/>',
+  },
+  '琴': {
+    bg1: '#162842', bg2: '#09111d', rim: '#90cdf4', hair: '#e8c86b', hairHi: '#fae6a2',
+    coat: '#203b66', trim: '#d9b872', eye: '#5ba4cf', skin: '#f7e5d6',
+    extra: '<path d="M54 138 L90 158 L126 138 L142 198 L38 198 Z" fill="#1e385f" stroke="#d9b872" stroke-width="2"/>'
+      + '<path d="M58 58 Q90 32 122 58 L126 86 Q104 64 90 70 Q76 64 54 86 Z" fill="#e8c86b"/>'
+      + '<path d="M84 36 Q92 22 104 34" stroke="#2c5385" stroke-width="5" fill="none" stroke-linecap="round"/>',
+  },
+  '旅者': {
+    bg1: '#282114', bg2: '#0f0d09', rim: '#d4b272', hair: '#c9a659', hairHi: '#ebd294',
+    coat: '#f1efe8', trim: '#d4b272', eye: '#d49d3b', skin: '#f8e6d4',
+    extra: '<path d="M54 138 L90 156 L126 138 L142 198 L38 198 Z" fill="#ece8dc" stroke="#d4b272" stroke-width="2"/>'
+      + '<path d="M62 138 L90 162 L118 138" fill="#2b2620"/>'
+      + '<path d="M58 58 Q90 32 122 58 L124 84 Q104 62 90 68 Q76 62 56 84 Z" fill="#c9a659"/>',
+  },
+};
+
 export function buildPortraitSvg(name = '温迪', mood = '平静') {
   const [fg, bg, glyph] = ACTOR_COLORS[name] || ['#d4b272', '#1d2433', String(name).slice(0, 1) || '角'];
+  const rec = PORTRAIT_RECIPES[name];
+  const mouth = /笑|喜|安|释然/.test(mood)
+    ? '<path d="M83 108 Q90 114 97 108" stroke="#9e5a54" stroke-width="2" fill="none" stroke-linecap="round"/>'
+    : (/怒|冷|凝|警|戒|紧/.test(mood)
+      ? '<path d="M84 110 L96 109" stroke="#8a4d4a" stroke-width="2" fill="none" stroke-linecap="round"/>'
+      : '<path d="M84 109 Q90 111 96 109" stroke="#9e5a54" stroke-width="1.8" fill="none" stroke-linecap="round"/>');
+  if (rec) {
+    const svg = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 200">',
+      `<defs><linearGradient id="pbg" x1="0" y1="0" x2="0" y2="1">`,
+      `<stop offset="0%" stop-color="${rec.bg1}"/><stop offset="100%" stop-color="${rec.bg2}"/></linearGradient></defs>`,
+      '<rect width="180" height="200" rx="12" fill="url(#pbg)"/>',
+      `<circle cx="90" cy="84" r="56" fill="${rec.rim}" opacity="0.16"/>`,
+      '<rect x="81" y="114" width="18" height="26" rx="6" fill="#eccab6"/>',
+      `<ellipse cx="90" cy="86" rx="31" ry="35" fill="${rec.skin}"/>`,
+      '<ellipse cx="77" cy="91" rx="6.5" ry="5" fill="#fff"/>',
+      '<ellipse cx="103" cy="91" rx="6.5" ry="5" fill="#fff"/>',
+      `<circle cx="77" cy="91" r="4" fill="${rec.eye}"/><circle cx="103" cy="91" r="4" fill="${rec.eye}"/>`,
+      '<circle cx="78.5" cy="89.5" r="1.4" fill="#fff"/><circle cx="104.5" cy="89.5" r="1.4" fill="#fff"/>',
+      mouth,
+      rec.extra,
+      `<rect x="3" y="3" width="174" height="194" rx="10" fill="none" stroke="${rec.rim}" stroke-opacity="0.7" stroke-width="2.5"/>`,
+      `<rect x="14" y="168" width="152" height="22" rx="6" fill="rgba(7,10,16,0.78)" stroke="${rec.rim}" stroke-opacity="0.4"/>`,
+      `<text x="90" y="183" text-anchor="middle" fill="#f7f4eb" font-size="11" `
+        + `font-family="Microsoft YaHei,sans-serif">${name} · ${mood}</text>`,
+      '</svg>',
+    ].join('');
+    return svgUri(svg);
+  }
   const caption = `${name} · ${mood}`;
   const fontSize = caption.length > 12 ? 9.5 : (caption.length > 8 ? 11 : 12.5);
   const svg = [
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180">',
-    `<rect width="180" height="180" rx="90" fill="${bg}"/>`,
-    `<circle cx="90" cy="90" r="82" fill="none" stroke="${fg}" stroke-width="4" opacity="0.8"/>`,
-    `<circle cx="90" cy="66" r="27" fill="${fg}" opacity="0.88"/>`,
-    `<path d="M40 144 Q90 100 140 144" fill="${fg}" opacity="0.72"/>`,
-    `<text x="90" y="75" text-anchor="middle" fill="${bg}" font-size="24" font-weight="bold" `
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 200">',
+    `<rect width="180" height="200" rx="12" fill="${bg}"/>`,
+    `<rect x="4" y="4" width="172" height="192" rx="10" fill="none" stroke="${fg}" stroke-width="3" opacity="0.8"/>`,
+    `<circle cx="90" cy="76" r="30" fill="${fg}" opacity="0.88"/>`,
+    `<path d="M36 164 Q90 108 144 164 L144 196 L36 196 Z" fill="${fg}" opacity="0.72"/>`,
+    `<text x="90" y="85" text-anchor="middle" fill="${bg}" font-size="24" font-weight="bold" `
       + `font-family="Microsoft YaHei,sans-serif">${glyph}</text>`,
-    `<rect x="18" y="138" width="144" height="24" rx="12" fill="rgba(7,10,16,0.72)"/>`,
-    `<text x="90" y="154" text-anchor="middle" fill="#f4f5f7" font-size="${fontSize}" `
+    `<rect x="14" y="166" width="152" height="24" rx="6" fill="rgba(7,10,16,0.78)"/>`,
+    `<text x="90" y="182" text-anchor="middle" fill="#f4f5f7" font-size="${fontSize}" `
       + `font-family="Microsoft YaHei,sans-serif">${caption}</text>`,
     '</svg>',
   ].join('');

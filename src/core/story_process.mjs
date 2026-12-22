@@ -108,6 +108,18 @@ export function createStoryProcessState() {
       }),
     ]),
     authorOverrides: freeze([]),
+    storyGrid: freeze({
+      genre: '社会政治/道德悬疑（外部制度压力 × 内部信任危机）',
+      controllingIdea: '唯有在冲突中主动承认旧约与制度盲区、以透明代价重建互信（+），方能换取持久秩序；掩盖与强压（-）只会招致沉默退出与失序。',
+      valueAxis: freeze({ start: '秩序表象 / 隐瞒旧约（-）', end: '代价透明 / 互信重建（+）' }),
+      foolscap: freeze({
+        incitingIncident: '去年未赴的旧约以无名诗签重现，同时商贸行会不满临时戒严。',
+        progressiveComplications: '官方公文与酒馆潜规则正面摩擦，每个角色都被迫亮出局部盲区与代价。',
+        crisis: '在「依法强推戒严（保短期秩序、失信任）」与「当众坦白旧约（短期撕裂、换长久公信）」之间二选一。',
+        climax: '主角在风花灯熄前做出不可逆选择并承担相应代价。',
+        resolution: '局势依据是否真正回应价值反转而落回新平衡（正/负/反讽）。',
+      }),
+    }),
   });
 }
 
@@ -173,6 +185,30 @@ export function addAuthorOverride(state, rule = '') {
   return { ok: true, state: freeze({ ...state, authorOverrides: freeze(list) }) };
 }
 
+// Shawn Coyne Story Grid: verify a scene carries all 5 Commandments & a real value shift (no flat filler).
+export function evaluateStoryGridScene(scene = {}) {
+  const keys = [
+    ['incitingIncident', '激励事件'],
+    ['progressiveComplications', '渐进复杂化（转折）'],
+    ['crisis', '两难危机（二选一）'],
+    ['climax', '高潮选择'],
+    ['resolution', '结局新平衡'],
+  ];
+  const missing = keys.filter(([k]) => !normText(scene?.[k], 160)).map(([, label]) => label);
+  const startVal = normText(scene?.startValue, 40);
+  const endVal = normText(scene?.endValue, 40);
+  const hasShift = Boolean(startVal && endVal && startVal !== endVal);
+  if (!hasShift) missing.push('价值反转（起始≠结束）');
+  return freeze({
+    ok: missing.length === 0,
+    schema: 'p1.story_grid_scene.v1',
+    hasValueShift: hasShift,
+    valuePolarity: hasShift ? `${startVal} → ${endVal}` : 'FLAT_NO_SHIFT',
+    missingCommandments: freeze(missing),
+    verdict: missing.length === 0 ? 'SCENE_WORKS' : 'SCENE_FLAT_OR_INCOMPLETE',
+  });
+}
+
 // Audit the current storytelling table honestly (catches dangling guns, omniscience leaks, and missing costs).
 export function auditStoryProcess(state) {
   const warnings = [];
@@ -181,6 +217,13 @@ export function auditStoryProcess(state) {
   const secretCount = state.fabula.filter((e) => !e.public).length;
   const actorList = Object.values(state.characters || {});
   const missingBlindSpots = actorList.filter((c) => !c.blindSpot || c.blindSpot.length < 4).map((c) => c.name);
+  const sgCheck = state.storyGrid?.foolscap
+    ? evaluateStoryGridScene({
+      ...state.storyGrid.foolscap,
+      startValue: state.storyGrid.valueAxis?.start,
+      endValue: state.storyGrid.valueAxis?.end,
+    })
+    : { ok: false, missingCommandments: ['Story Grid 五诫未配置'] };
   if (openGuns.length >= 3) {
     warnings.push({ code: 'DANGLING_FORESHADOWS', msg: `当前有 ${openGuns.length} 条伏笔尚未回收，谨防“挖坑不填”。` });
   }
@@ -190,6 +233,9 @@ export function auditStoryProcess(state) {
   if (missingBlindSpots.length > 0) {
     warnings.push({ code: 'OMNISCIENT_RISK', msg: `角色缺少认知盲区（易变全知工具人）：${missingBlindSpots.join('、')}` });
   }
+  if (!sgCheck.ok) {
+    warnings.push({ code: 'STORY_GRID_INCOMPLETE', msg: `五诫缺项：${sgCheck.missingCommandments.join('、')}` });
+  }
   return freeze({
     ok: true,
     syuzhetMode: state.syuzhetMode,
@@ -198,6 +244,8 @@ export function auditStoryProcess(state) {
     hiddenFactCount: secretCount,
     institutionCount: state.institutions.length,
     overrideCount: state.authorOverrides.length,
+    storyGridOk: sgCheck.ok,
+    storyGridShift: sgCheck.valuePolarity || null,
     warnings: freeze(warnings),
   });
 }
@@ -216,6 +264,10 @@ export function compileStorySteeringBlock(state, { activeActorId = '' } = {}) {
   }
   if (state.institutions.length) {
     lines.push(`- 现实制度摩擦: ${state.institutions.map((i) => i.name).join('；')}`);
+  }
+  if (state.storyGrid?.controllingIdea) {
+    lines.push(`- Story Grid 控制思想: ${state.storyGrid.controllingIdea}`);
+    lines.push(`- 本幕价值反转轴: ${state.storyGrid.valueAxis?.start} → ${state.storyGrid.valueAxis?.end}`);
   }
   if (state.authorOverrides.length) {
     lines.push(`- 作者纠偏红线: ${state.authorOverrides.join('；')}`);
