@@ -130,8 +130,24 @@ const assetExtensions = new Map([
 const assetMimes = new Map([...assetExtensions].map(([mime, ext]) => [ext, mime]));
 const allowedSlots = new Set([
   'bg', 'portrait', 'avatar', 'bgm',
-  'portrait_neutral', 'portrait_happy', 'portrait_think', 'portrait_sad', 'portrait_surprise'
+  'portrait_neutral', 'portrait_happy', 'portrait_think', 'portrait_sad', 'portrait_surprise',
+  'actor_venti', 'actor_diluc', 'actor_jean', 'actor_flora', 'actor_amber', 'actor_traveler',
+  'actor_technoblade', 'actor_philza', 'actor_tommy', 'actor_ranboo', 'actor_dream',
 ]);
+
+const ACTOR_SLOT_MAP = Object.freeze({
+  '温迪': 'actor_venti',
+  '迪卢克': 'actor_diluc',
+  '琴': 'actor_jean',
+  '芙萝拉': 'actor_flora',
+  '安柏': 'actor_amber',
+  '旅者': 'actor_traveler',
+  Technoblade: 'actor_technoblade',
+  Philza: 'actor_philza',
+  Tommy: 'actor_tommy',
+  Ranboo: 'actor_ranboo',
+  Dream: 'actor_dream',
+});
 
 const mappingChoices = {
   pov: ['observer', 'first_person', 'tactical'],
@@ -350,6 +366,27 @@ export function createMondstadtRpgServer({
     };
   }
 
+  function resolveStageVisuals(rpState, liveUi, speaker = '') {
+    const cleanSpk = String(speaker || '').split(/[·\s]/)[0].trim();
+    const who = (cleanSpk && cleanSpk !== '叙述者') ? cleanSpk : (liveUi.companion || rpState.companion || '温迪');
+    const relList = Object.values(rpState?.relationships || {});
+    const matchedActor = relList.find((n) => n?.name === who);
+    const mood = matchedActor?.mood || liveUi.mood || '平静';
+    const slotKey = ACTOR_SLOT_MAP[who] || `actor_${who.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+    const customPortrait = assetSlots[slotKey]?.url || assetSlots.portrait?.url || null;
+    const customBg = assetSlots.bg?.url || null;
+    const customAvatar = assetSlots.avatar?.url || assetSlots.actor_traveler?.url || null;
+    return {
+      backdrop: customBg || buildSceneBackdropSvg(rpState.scene, rpState.slot),
+      portrait: customPortrait || buildPortraitSvg(who, mood),
+      portraitSpeaker: who,
+      portraitMood: mood,
+      portraitSlot: slotKey,
+      portraitCustom: Boolean(customPortrait),
+      playerAvatar: customAvatar || buildPortraitSvg(rpState.playerName || '旅者', '在场'),
+    };
+  }
+
   function duelSnapshot() {
     return {
       ...duelState,
@@ -512,6 +549,16 @@ export function createMondstadtRpgServer({
 
       if (method === 'POST' && pathname === '/api/assets/upload') {
         return uploadAsset(response, await readBody(request));
+      }
+
+      if (method === 'POST' && pathname === '/api/assets/clear') {
+        const { slot } = await readBody(request);
+        if (!allowedSlots.has(slot)) return sendJson(response, 400, { ok: false, code: 'INVALID_SLOT' });
+        const nextSlots = { ...assetSlots };
+        delete nextSlots[slot];
+        setKv('asset_slots', nextSlots);
+        assetSlots = nextSlots;
+        return sendJson(response, 200, { ok: true, slot, cleared: true, slots: assetSlots });
       }
 
       if (method === 'POST' && pathname === '/api/duel/action') {
@@ -950,11 +997,7 @@ export function createMondstadtRpgServer({
           database: buildDatabaseFromRp({ rpState: nextRp, locations: locs, npcs, uiPrefs: nextPrefs }),
           state: nextRp, turn: turnObj, mode: lastNarr?.mode || null,
           locations: locs, npcs, liveUi,
-          visuals: {
-            backdrop: buildSceneBackdropSvg(nextRp.scene, nextRp.slot),
-            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
-            playerAvatar: buildPortraitSvg(nextRp.playerName || '旅者', '在场'),
-          },
+          visuals: resolveStageVisuals(nextRp, liveUi, turnObj?.speaker || liveUi.companion),
         });
       }
 
@@ -1007,11 +1050,7 @@ export function createMondstadtRpgServer({
           locations: srcRp.preset === 'dsmp_s2' ? DSMP_LOCATIONS : DEFAULT_LOCATIONS,
           npcs: srcRp.preset === 'dsmp_s2' ? DSMP_NPCS : DEFAULT_NPCS,
           liveUi,
-          visuals: {
-            backdrop: buildSceneBackdropSvg(srcRp.scene, srcRp.slot),
-            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
-            playerAvatar: buildPortraitSvg(srcRp.playerName || '旅者', '在场'),
-          },
+          visuals: resolveStageVisuals(srcRp, liveUi, turnObj?.speaker || liveUi.companion),
         });
       }
 
@@ -1036,11 +1075,7 @@ export function createMondstadtRpgServer({
           locations: rp.preset === 'dsmp_s2' ? DSMP_LOCATIONS : DEFAULT_LOCATIONS,
           npcs: rp.preset === 'dsmp_s2' ? DSMP_NPCS : DEFAULT_NPCS,
           liveUi,
-          visuals: {
-            backdrop: buildSceneBackdropSvg(rp.scene, rp.slot),
-            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
-            playerAvatar: buildPortraitSvg(rp.playerName || '旅者', '在场'),
-          },
+          visuals: resolveStageVisuals(rp, liveUi, turnObj?.speaker || liveUi.companion),
         });
       }
 
@@ -1086,11 +1121,7 @@ export function createMondstadtRpgServer({
           locations: rpState.preset === 'dsmp_s2' ? DSMP_LOCATIONS : DEFAULT_LOCATIONS,
           npcs: rpState.preset === 'dsmp_s2' ? DSMP_NPCS : DEFAULT_NPCS,
           liveUi,
-          visuals: {
-            backdrop: buildSceneBackdropSvg(rpState.scene, rpState.slot),
-            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
-            playerAvatar: buildPortraitSvg(rpState.playerName || '旅者', '在场'),
-          },
+          visuals: resolveStageVisuals(rpState, liveUi, turnObj?.speaker || liveUi.companion),
         });
       }
 
@@ -1115,11 +1146,7 @@ export function createMondstadtRpgServer({
           locations: nextRp.preset === 'dsmp_s2' ? DSMP_LOCATIONS : DEFAULT_LOCATIONS,
           npcs: nextRp.preset === 'dsmp_s2' ? DSMP_NPCS : DEFAULT_NPCS,
           liveUi,
-          visuals: {
-            backdrop: buildSceneBackdropSvg(nextRp.scene, nextRp.slot),
-            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
-            playerAvatar: buildPortraitSvg(nextRp.playerName || '旅者', '在场'),
-          },
+          visuals: resolveStageVisuals(nextRp, liveUi, turnObj?.speaker || liveUi.companion),
         });
       }
 
@@ -1156,11 +1183,7 @@ export function createMondstadtRpgServer({
           locations: locs, npcs, phases: presetId === 'dsmp_s2' ? DSMP_PHASES : [],
           sim: nextSim, focusView: projectNodeFocus(nextSim, nextSim.nodes[0]?.id),
           liveUi, turn: turnObj,
-          visuals: {
-            backdrop: buildSceneBackdropSvg(fresh.scene, fresh.slot),
-            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
-            playerAvatar: buildPortraitSvg(fresh.playerName || '旅者', '在场'),
-          },
+          visuals: resolveStageVisuals(fresh, liveUi, turnObj?.speaker || liveUi.companion),
         });
       }
 
@@ -1186,11 +1209,7 @@ export function createMondstadtRpgServer({
           inventoryDelta: lastNarrator?.inventoryDelta || [],
           locations: locs, npcs,
           liveUi,
-          visuals: {
-            backdrop: buildSceneBackdropSvg(rpState.scene, rpState.slot),
-            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
-            playerAvatar: buildPortraitSvg(rpState.playerName || '旅者', '在场'),
-          },
+          visuals: resolveStageVisuals(rpState, liveUi, turnObj?.speaker || liveUi.companion),
           turn: turnObj,
         });
       }
@@ -1223,11 +1242,7 @@ export function createMondstadtRpgServer({
         return sendJson(response, 200, {
           ok: true, mode: null, state: fresh, locations: DEFAULT_LOCATIONS, npcs: DEFAULT_NPCS,
           liveUi,
-          visuals: {
-            backdrop: buildSceneBackdropSvg(fresh.scene, fresh.slot),
-            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
-            playerAvatar: buildPortraitSvg(fresh.playerName || '旅者', '在场'),
-          },
+          visuals: resolveStageVisuals(fresh, liveUi, liveUi.companion),
         });
       }
 
@@ -1303,11 +1318,7 @@ export function createMondstadtRpgServer({
           inventoryDelta: lastHist?.inventoryDelta || [],
           activeLore, locations: locs, npcs,
           liveUi,
-          visuals: {
-            backdrop: buildSceneBackdropSvg(nextState.scene, nextState.slot),
-            portrait: buildPortraitSvg(liveUi.companion, liveUi.mood),
-            playerAvatar: buildPortraitSvg(nextState.playerName || '旅者', '在场'),
-          },
+          visuals: resolveStageVisuals(nextState, liveUi, turnResult?.speaker || liveUi.companion),
           compiledPromptTurns: prompt.length,
         });
       }

@@ -593,6 +593,10 @@ audio { width: 100%; max-width: 360px; margin-top: 0.25rem; }
 .rm-db-list-ops button { flex: 1; font-size: 0.76rem; padding: 0.3rem 0.4rem; }
 .rm-db-form-pane { display: flex; flex-direction: column; gap: 0.6rem; overflow-y: auto; padding-right: 4px; }
 .rm-db-form { display: grid; gap: 0.5rem; font-size: 0.85rem; }
+.rm-asset-upload-box {
+  padding: 0.58rem 0.72rem; border-radius: 8px;
+  border: 1px dashed rgba(217,184,114,0.45); background: rgba(255,255,255,0.03);
+}
 .rm-db-field { display: grid; gap: 0.25rem; }
 .rm-db-field input, .rm-db-field textarea, .rm-db-field select { width: 100%; padding: 0.42rem 0.6rem; }
 .rm-db-save-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-top: auto; }

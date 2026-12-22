@@ -1784,6 +1784,40 @@ function initVisualDatabase() {
       }).catch((e) => setStatus(`保存失败：${e.message || e}`));
     });
   }
+  const assetStatus = (m) => { if ($('rm-asset-status')) $('rm-asset-status').textContent = m; };
+  if ($('btn-rm-asset-upload')) {
+    onClick($('btn-rm-asset-upload'), () => {
+      const slot = $('rm-asset-slot')?.value || 'actor_diluc';
+      const file = $('rm-asset-file')?.files?.[0];
+      if (!file) { assetStatus('请先选择一张本地 PNG / JPG / WebP / GIF 图片'); return; }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const raw = String(reader.result || '');
+        const b64 = raw.includes(',') ? raw.split(',')[1] : '';
+        if (!b64) { assetStatus('图片编码读取失败'); return; }
+        post('/api/assets/upload', { slot, filename: file.name, mime: file.type || 'image/png', dataBase64: b64 })
+          .then((r) => {
+            assetStatus(`已替换槽位 ${slot} → ${r.url}`);
+            return req('/api/rp/state', { cache: 'no-store' });
+          })
+          .then((st) => { if (st?.ok) renderRpState(st); vnToast('立绘/背景已更新'); })
+          .catch((e) => assetStatus(`上传失败：${e.message || e}`));
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  if ($('btn-rm-asset-clear')) {
+    onClick($('btn-rm-asset-clear'), () => {
+      const slot = $('rm-asset-slot')?.value || 'actor_diluc';
+      post('/api/assets/clear', { slot })
+        .then(() => {
+          assetStatus(`已恢复槽位 ${slot} 为内置离线 SVG`);
+          return req('/api/rp/state', { cache: 'no-store' });
+        })
+        .then((st) => { if (st?.ok) renderRpState(st); vnToast('已恢复默认 SVG'); })
+        .catch((e) => assetStatus(`恢复失败：${e.message || e}`));
+    });
+  }
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'F9') { ev.preventDefault(); overlay.hidden ? openDb() : closeDb(); }
     if (ev.key === 'Escape' && !overlay.hidden) { ev.preventDefault(); closeDb(); }
