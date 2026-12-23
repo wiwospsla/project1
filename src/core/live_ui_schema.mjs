@@ -153,7 +153,7 @@ export function buildSceneBackdropSvg(sceneId = 'windblume_plaza', slot = 'dusk'
   const moonY = slot === 'night' ? 76 : (slot === 'morning' ? 110 : 128);
   const deco = SCENE_ELEMENTS[sceneId] || '';
   const pillW = Math.min(340, label.length * 16 + 38);
-  const pillX = Math.round(520 - pillW / 2);
+  const pillX = 28;
   const svg = [
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 460">',
     `<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">`,
@@ -164,9 +164,9 @@ export function buildSceneBackdropSvg(sceneId = 'windblume_plaza', slot = 'dusk'
     '<path d="M0 320 Q220 260 440 310 T960 285 L960 460 L0 460 Z" fill="#0d131d" opacity="0.68"/>',
     deco,
     '<path d="M0 365 Q300 325 600 370 T960 350 L960 460 L0 460 Z" fill="#070a10" opacity="0.88"/>',
-    `<rect x="${pillX}" y="14" width="${pillW}" height="32" rx="16" fill="rgba(7,10,16,0.68)" `
+    `<rect x="${pillX}" y="12" width="${pillW}" height="30" rx="15" fill="rgba(7,10,16,0.68)" `
       + `stroke="${acc}" stroke-opacity="0.35"/>`,
-    `<text x="520" y="35" text-anchor="middle" fill="${acc}" font-size="14" opacity="0.96" `
+    `<text x="${pillX + pillW / 2}" y="32" text-anchor="middle" fill="${acc}" font-size="13.5" opacity="0.96" `
       + `font-family="Microsoft YaHei,sans-serif">${label}</text>`,
     '</svg>',
   ].join('');
