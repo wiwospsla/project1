@@ -967,6 +967,16 @@ function renderLiveOrangeStage(payload) {
   const effMode = payload?.mode || lastNarr?.mode || null;
   if (vis.backdrop && $('orange-bg')) $('orange-bg').src = vis.backdrop;
   if (vis.portrait && $('orange-portrait')) $('orange-portrait').src = vis.portrait;
+  const exprEl = $('orange-portrait-expr');
+  if (exprEl) {
+    if (vis.portraitExpr) { exprEl.src = vis.portraitExpr; exprEl.hidden = false; }
+    else { exprEl.hidden = true; }
+  }
+  const outfitEl = $('orange-portrait-outfit');
+  if (outfitEl) {
+    if (vis.portraitOutfit) { outfitEl.src = vis.portraitOutfit; outfitEl.hidden = false; }
+    else { outfitEl.hidden = true; }
+  }
   if (vis.playerAvatar && $('orange-player')) $('orange-player').src = vis.playerAvatar;
   if (vis.portraitSlot) state.lastPortraitSlot = vis.portraitSlot;
   const faceFrame = $('rm-face-frame');

@@ -131,6 +131,7 @@ const assetMimes = new Map([...assetExtensions].map(([mime, ext]) => [ext, mime]
 const allowedSlots = new Set([
   'bg', 'portrait', 'avatar', 'bgm',
   'portrait_neutral', 'portrait_happy', 'portrait_think', 'portrait_sad', 'portrait_surprise',
+  'portrait_expr', 'portrait_outfit',
   'actor_venti', 'actor_diluc', 'actor_jean', 'actor_flora', 'actor_amber', 'actor_traveler',
   'actor_technoblade', 'actor_philza', 'actor_tommy', 'actor_ranboo', 'actor_dream',
 ]);
@@ -383,6 +384,8 @@ export function createMondstadtRpgServer({
       portraitMood: mood,
       portraitSlot: slotKey,
       portraitCustom: Boolean(customPortrait),
+      portraitExpr: assetSlots.portrait_expr?.url || null,
+      portraitOutfit: assetSlots.portrait_outfit?.url || null,
       playerAvatar: customAvatar || buildPortraitSvg(rpState.playerName || '旅者', '在场'),
     };
   }
