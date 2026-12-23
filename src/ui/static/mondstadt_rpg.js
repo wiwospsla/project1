@@ -968,6 +968,15 @@ function renderLiveOrangeStage(payload) {
   if (vis.backdrop && $('orange-bg')) $('orange-bg').src = vis.backdrop;
   if (vis.portrait && $('orange-portrait')) $('orange-portrait').src = vis.portrait;
   if (vis.playerAvatar && $('orange-player')) $('orange-player').src = vis.playerAvatar;
+  if (vis.portraitSlot) state.lastPortraitSlot = vis.portraitSlot;
+  const faceFrame = $('rm-face-frame');
+  if (faceFrame) {
+    faceFrame.classList.remove('mood-happy', 'mood-tense', 'mood-think');
+    const m = String(vis.portraitMood || live.mood || '');
+    if (/轻快|高兴|愉悦|温暖|信任|happy/i.test(m)) faceFrame.classList.add('mood-happy');
+    else if (/警惕|紧张|冷|怒|压|戒|tense|angry/i.test(m)) faceFrame.classList.add('mood-tense');
+    else if (/思|疑|审|克制|think/i.test(m)) faceFrame.classList.add('mood-think');
+  }
   if (vis.backdrop && $('stage-bg')) $('stage-bg').src = vis.backdrop;
   if (vis.portrait && $('rival-portrait')) $('rival-portrait').src = vis.portrait;
   if (vis.playerAvatar && $('player-avatar')) $('player-avatar').src = vis.playerAvatar;
@@ -1010,11 +1019,16 @@ function renderLiveOrangeStage(payload) {
   const chBox = $('orange-choices');
   if (chBox) {
     chBox.replaceChildren();
+    const mkChoiceBtn = (label, idx, onAct) => {
+      const b = el('button', null, { type: 'button' });
+      b.appendChild(el('span', String(idx + 1), { class: 'vn-choice-key', 'aria-hidden': 'true' }));
+      b.appendChild(el('span', label));
+      onClick(b, onAct);
+      return b;
+    };
     if (turn && Array.isArray(turn.choices) && turn.choices.length > 0) {
-      turn.choices.forEach((ch) => {
-        const b = el('button', ch.label, { type: 'button' });
-        onClick(b, () => sendRpTurn(ch.action || ch.label, ch.delta || {}));
-        chBox.appendChild(b);
+      turn.choices.forEach((ch, idx) => {
+        chBox.appendChild(mkChoiceBtn(ch.label, idx, () => sendRpTurn(ch.action || ch.label, ch.delta || {})));
       });
     } else {
       const defaults = isDsmp
@@ -1028,10 +1042,8 @@ function renderLiveOrangeStage(payload) {
           { label: '去天使的馈赠找迪卢克打听传闻', action: '前往天使的馈赠酒馆找迪卢克听传闻' },
           { label: '去花语花店帮芙萝拉送花', action: '前往花语花店找芙萝拉' },
         ];
-      defaults.forEach((ch) => {
-        const b = el('button', ch.label, { type: 'button' });
-        onClick(b, () => sendRpTurn(ch.action, {}));
-        chBox.appendChild(b);
+      defaults.forEach((ch, idx) => {
+        chBox.appendChild(mkChoiceBtn(ch.label, idx, () => sendRpTurn(ch.action, {})));
       });
     }
   }
@@ -1732,9 +1744,33 @@ function initVisualDatabase() {
     renderForm();
     setStatus('已加载当前工程数据库');
   }).catch(() => setStatus('加载数据库失败'));
-  const openDb = () => { overlay.hidden = false; loadDb(); };
+  const openDb = () => {
+    overlay.hidden = false;
+    loadDb();
+    if (state.lastPortraitSlot && $('rm-asset-slot')) {
+      $('rm-asset-slot').value = state.lastPortraitSlot;
+    }
+  };
   const closeDb = () => { overlay.hidden = true; };
-  ['btn-open-db', 'btn-vn-db', 'dock-db'].forEach((id) => { if ($(id)) onClick($(id), openDb); });
+  ['btn-open-db', 'btn-vn-db', 'dock-db', 'rm-face-frame'].forEach((id) => {
+    if ($(id)) onClick($(id), openDb);
+  });
+  if ($('sg-mini-hud') && $('sg-popover')) {
+    onClick($('sg-mini-hud'), async () => {
+      const pop = $('sg-popover');
+      if (!pop.hidden) { pop.hidden = true; return; }
+      pop.hidden = false;
+      pop.textContent = '读取 Story Grid 状态中…';
+      try {
+        const r = await req('/api/story-process/state', { cache: 'no-store' });
+        const sg = r?.storyProcess?.storyGrid || {};
+        const fs = sg.foolscap || {};
+        pop.textContent = `价值反转：${sg.valueAxis?.start || '—'} → ${sg.valueAxis?.end || '—'} ｜ 激励：${fs.incitingIncident || '—'} ｜ 危机：${fs.crisis || '—'} ｜ 高潮：${fs.climax || '—'}`;
+      } catch {
+        pop.textContent = '暂时无法读取 Story Grid 状态。';
+      }
+    });
+  }
   if ($('btn-close-db')) onClick($('btn-close-db'), closeDb);
   overlay.querySelectorAll('[data-db-tab]').forEach((btn) => {
     onClick(btn, () => {

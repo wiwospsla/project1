@@ -126,12 +126,14 @@
 <strong id="orange-speaker">温迪 · 风花广场</strong>
 </div>
 <div class="rm-msg-inner">
-<div class="rm-face-frame" title="RPGMaker 角色头像/立绘窗（支持在 F9 或后续上传 PNG/JPG）">
+<div id="rm-face-frame" class="rm-face-frame" role="button" tabindex="0" title="点击直接打开 F9 替换当前角色立绘 PNG/JPG">
 <img id="orange-portrait" class="vn-portrait" alt="当前同行角色立绘" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<span class="rm-face-hint">换立绘</span>
 </div>
 <div class="rm-msg-content">
 <div class="vn-speaker-row">
 <span id="orange-mode-badge" class="vn-badge">待启动</span>
+<button type="button" id="sg-mini-hud" class="sg-mini-pill" title="展开/收起 Story Grid 五诫与价值反转">Story Grid · 价值反转</button>
 <div class="vn-quick-tools" aria-label="RPG 快捷操作">
 <button type="button" id="btn-vn-log" title="回看历史对话">回看</button>
 <button type="button" id="btn-vn-undo" title="撤销上一回合">撤回</button>
@@ -148,6 +150,7 @@
 </div>
 </div>
 </div>
+<div id="sg-popover" class="sg-popover" hidden aria-live="polite"></div>
 <div id="orange-choices" class="vn-choices"></div>
 <div class="vn-input-row">
 <input id="orange-input" type="text" placeholder="输入自由行动/台词（Enter 发送 · 1/2/3 选分支 · 拖名牌可移窗）">
