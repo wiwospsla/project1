@@ -1860,9 +1860,15 @@ function initVisualDatabase() {
     });
   }
   const assetStatus = (m) => { if ($('rm-asset-status')) $('rm-asset-status').textContent = m; };
+  const resolveUploadSlot = () => {
+    const base = $('rm-asset-slot')?.value || 'actor_diluc';
+    const layer = $('rm-asset-layer')?.value || '';
+    if (layer && base.startsWith('actor_')) return `${base}${layer}`;
+    return base;
+  };
   if ($('btn-rm-asset-upload')) {
     onClick($('btn-rm-asset-upload'), () => {
-      const slot = $('rm-asset-slot')?.value || 'actor_diluc';
+      const slot = resolveUploadSlot();
       const file = $('rm-asset-file')?.files?.[0];
       if (!file) { assetStatus('请先选择一张本地 PNG / JPG / WebP / GIF 图片'); return; }
       const reader = new FileReader();
@@ -1883,7 +1889,7 @@ function initVisualDatabase() {
   }
   if ($('btn-rm-asset-clear')) {
     onClick($('btn-rm-asset-clear'), () => {
-      const slot = $('rm-asset-slot')?.value || 'actor_diluc';
+      const slot = resolveUploadSlot();
       post('/api/assets/clear', { slot })
         .then(() => {
           assetStatus(`已恢复槽位 ${slot} 为内置离线 SVG`);

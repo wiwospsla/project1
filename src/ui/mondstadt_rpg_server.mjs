@@ -128,14 +128,6 @@ const assetExtensions = new Map([
 ]);
 
 const assetMimes = new Map([...assetExtensions].map(([mime, ext]) => [ext, mime]));
-const allowedSlots = new Set([
-  'bg', 'portrait', 'avatar', 'bgm',
-  'portrait_neutral', 'portrait_happy', 'portrait_think', 'portrait_sad', 'portrait_surprise',
-  'portrait_expr', 'portrait_outfit',
-  'actor_venti', 'actor_diluc', 'actor_jean', 'actor_flora', 'actor_amber', 'actor_traveler',
-  'actor_technoblade', 'actor_philza', 'actor_tommy', 'actor_ranboo', 'actor_dream',
-]);
-
 const ACTOR_SLOT_MAP = Object.freeze({
   '温迪': 'actor_venti',
   '迪卢克': 'actor_diluc',
@@ -149,6 +141,15 @@ const ACTOR_SLOT_MAP = Object.freeze({
   Ranboo: 'actor_ranboo',
   Dream: 'actor_dream',
 });
+
+const allowedSlots = new Set([
+  'bg', 'portrait', 'avatar', 'bgm',
+  'portrait_neutral', 'portrait_happy', 'portrait_think', 'portrait_sad', 'portrait_surprise',
+  'portrait_expr', 'portrait_outfit',
+  ...Object.values(ACTOR_SLOT_MAP),
+  ...Object.values(ACTOR_SLOT_MAP).map((s) => `${s}_expr`),
+  ...Object.values(ACTOR_SLOT_MAP).map((s) => `${s}_outfit`),
+]);
 
 const mappingChoices = {
   pov: ['observer', 'first_person', 'tactical'],
@@ -384,8 +385,10 @@ export function createMondstadtRpgServer({
       portraitMood: mood,
       portraitSlot: slotKey,
       portraitCustom: Boolean(customPortrait),
-      portraitExpr: assetSlots.portrait_expr?.url || null,
-      portraitOutfit: assetSlots.portrait_outfit?.url || null,
+      portraitExpr: assetSlots[`${slotKey}_expr`]?.url || assetSlots.portrait_expr?.url || null,
+      portraitOutfit: assetSlots[`${slotKey}_outfit`]?.url || assetSlots.portrait_outfit?.url || null,
+      portraitExprSlot: `${slotKey}_expr`,
+      portraitOutfitSlot: `${slotKey}_outfit`,
       playerAvatar: customAvatar || buildPortraitSvg(rpState.playerName || '旅者', '在场'),
     };
   }
