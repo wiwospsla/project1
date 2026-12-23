@@ -511,8 +511,8 @@ audio { width: 100%; max-width: 360px; margin-top: 0.25rem; }
   position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none;
 }
 .vn-event-map {
-  display: flex; flex-wrap: wrap; gap: 6px; padding: 0.45rem 0.55rem; max-width: 440px;
-  margin-left: auto; align-items: center;
+  display: flex; flex-wrap: wrap; gap: 6px; padding: 0.45rem 0.55rem; max-width: 340px;
+  margin-left: auto; margin-top: 2.3rem; align-items: center;
 }
 .vn-map-tile {
   display: inline-flex; align-items: center; gap: 4px; padding: 0.24rem 0.58rem;
@@ -693,7 +693,7 @@ audio { width: 100%; max-width: 360px; margin-top: 0.25rem; }
   .vn-viewport { padding: 0.75rem; gap: 0.55rem; }
   .vn-top-row { flex-direction: column; align-items: stretch; gap: 0.5rem; }
   .vn-nested-ui { max-width: 100%; width: 100%; }
-  .vn-event-map { max-width: 100%; width: 100%; margin-left: 0; }
+  .vn-event-map { max-width: 100%; width: 100%; margin-left: 0; margin-top: 0; }
   .vn-corner-dock { position: static; flex-direction: row; flex-wrap: wrap; justify-content: flex-end; gap: 4px; order: -1; }
   .dock-btn { width: 34px; height: 32px; }
   .vn-stage-actors { display: none; }
