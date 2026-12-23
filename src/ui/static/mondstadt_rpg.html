@@ -113,10 +113,9 @@
 </div>
 <div class="vn-top-row">
 <div id="orange-nested-ui" class="vn-nested-ui rm-draggable rm-windowskin" data-drag-key="hud" title="拖动可自由移动（双击复位）" aria-label="实时嵌套状态窗"></div>
-<div class="vn-stage-actors">
-<img id="orange-player" class="vn-player" alt="玩家头像" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<nav id="vn-event-map" class="vn-event-map rm-windowskin" aria-label="RPG 地点与事件格"></nav>
 </div>
-</div>
+<div id="vn-scene-narration" class="vn-scene-narration" aria-live="polite">当前场景氛围：等待开启剧情。</div>
 <div id="vn-msg-window" class="vn-dialogue-panel rm-windowskin rm-draggable" data-drag-key="msg">
 <span class="rm-corner tl" aria-hidden="true"></span>
 <span class="rm-corner tr" aria-hidden="true"></span>
@@ -126,8 +125,10 @@
 <strong id="orange-speaker">温迪 · 风花广场</strong>
 </div>
 <div class="rm-msg-inner">
-<div id="rm-face-frame" class="rm-face-frame" role="button" tabindex="0" title="点击直接打开 F9 替换当前角色立绘 PNG/JPG">
-<img id="orange-portrait" class="vn-portrait" alt="当前同行角色立绘" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<div id="rm-face-frame" class="rm-face-frame" role="button" tabindex="0" data-assembly="modular-3layer" title="点击直接打开 F9 替换当前角色立绘 PNG/JPG">
+<img id="orange-portrait" class="vn-portrait" data-portrait-layer="base" alt="当前同行角色立绘" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<img id="orange-portrait-expr" class="vn-portrait-layer" data-portrait-layer="expr" alt="" hidden>
+<img id="orange-portrait-outfit" class="vn-portrait-layer" data-portrait-layer="outfit" alt="" hidden>
 <span class="rm-face-hint">换立绘</span>
 </div>
 <div class="rm-msg-content">
@@ -151,6 +152,15 @@
 </div>
 </div>
 <div id="sg-popover" class="sg-popover" hidden aria-live="polite"></div>
+</div>
+<div id="vn-player-box" class="vn-player-box rm-windowskin" aria-label="玩家独立行动对话框">
+<div class="vn-player-head">
+<img id="orange-player" class="vn-player-mini" alt="玩家头像" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
+<div class="vn-player-meta">
+<strong id="vn-player-name">旅者 · 你的行动</strong>
+<span class="vn-player-sub">按 1/2/3 快速选分支，或直接写下你要说的话 / 做的事</span>
+</div>
+</div>
 <div id="orange-choices" class="vn-choices"></div>
 <div class="vn-input-row">
 <input id="orange-input" type="text" placeholder="输入自由行动/台词（Enter 发送 · 1/2/3 选分支 · 拖名牌可移窗）">

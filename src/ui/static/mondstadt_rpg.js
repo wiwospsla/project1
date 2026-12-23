@@ -985,6 +985,35 @@ function renderLiveOrangeStage(payload) {
   if ($('orange-speaker')) {
     $('orange-speaker').textContent = `${turn?.speaker || live.companion || st.companion || '温迪'} · ${locName}`;
   }
+  const evMap = $('vn-event-map');
+  if (evMap && Array.isArray(payload?.locations) && payload.locations.length > 0) {
+    evMap.replaceChildren();
+    payload.locations.slice(0, 6).forEach((loc, idx) => {
+      const icon = ['◆', '◇', '✦', '❖', '◈', '●'][idx % 6];
+      const here = loc.id === st.scene;
+      const b = el('button', `${icon} ${loc.name}`, {
+        type: 'button',
+        class: here ? 'vn-map-tile is-here' : 'vn-map-tile',
+        title: here ? '当前所在地点' : `前往「${loc.name}」触发事件`,
+      });
+      onClick(b, () => {
+        if (!here) sendRpTurn(`前往${loc.name}`, {});
+      });
+      evMap.appendChild(b);
+    });
+  }
+  const sceneBar = $('vn-scene-narration');
+  if (sceneBar) {
+    const slotZh = st.slot === 'night' ? '夜晚' : (st.slot === 'morning' ? '清晨' : (st.slot === 'noon' ? '正午' : '黄昏'));
+    const curLocObj = (payload?.locations || []).find((l) => l.id === st.scene);
+    const vibe = curLocObj?.desc || curLocObj?.atmosphere || '';
+    sceneBar.textContent = vibe
+      ? `场景 · ${locName}（${slotZh}）— ${vibe}`
+      : `场景 · ${locName}（${slotZh}）— 当前同行：${live.companion || st.companion || '温迪'}，情绪：${vis.portraitMood || live.mood || '平静'}`;
+  }
+  if ($('vn-player-name')) {
+    $('vn-player-name').textContent = `${st.playerName || '旅者'} · 你的行动`;
+  }
   const modeLbl = effMode === 'llm_live' ? 'LLM 实时生成'
     : (effMode === 'preset_opening' ? '序幕已就位' : (effMode === 'offline_fallback' ? '离线规则引擎' : '待启动'));
   if ($('orange-mode-badge')) {
