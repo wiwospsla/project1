@@ -34,6 +34,7 @@ function initStudioApp() {
   let extraOut = null;
   let modalOpen = false;
   let modalDock = 'right';
+  let povMode = 'god';
   const lastOut = { patch: null, vmTrace: null, why: null, scrub: null, compare: null, capsule: null };
 
   const topbar = h('nav', { class: 'st-top-bar', id: 'st-top-bar', 'aria-label': 'P1 工作区切换' });
@@ -66,13 +67,69 @@ function initStudioApp() {
   });
   topbar.append(brand, tabs, gameletTrigger);
 
+  const castStrip = h('div', { class: 'st-cast-strip', id: 'st-cast-strip' });
   const panelHost = h('div', { class: 'st-panel-host', id: 'st-panel-host', hidden: '' });
   const modalHost = h('div', { id: 'st-gamelet-host' });
 
   // Insert clean single-row bar at the top of #theater without removing existing stage DOM.
   host.prepend(panelHost);
+  host.prepend(castStrip);
   host.prepend(topbar);
   document.body.append(modalHost);
+
+  function renderCastStrip() {
+    castStrip.replaceChildren();
+    if (!snap) return;
+    const actors = snap.actors || [];
+    const activeId = snap.activeActorId;
+    const wrapLeft = h('div', { class: 'st-cast-group' });
+    wrapLeft.append(h('span', { class: 'st-cast-lbl' }, '同场角色：'));
+    actors.forEach((a) => {
+      const defOn = Boolean(a.switches?.[`${a.id}_defending`]);
+      const chip = h('button', {
+        type: 'button',
+        class: `st-cast-chip${a.id === activeId ? ' is-focus' : ' is-dim'}${defOn ? ' is-def' : ''}`,
+        'data-cast-id': a.id,
+      }, `${a.name}${defOn ? ' · 防御' : ''}`);
+      chip.addEventListener('click', () => refresh({ op: 'select_focus', actorId: a.id }));
+      wrapLeft.append(chip);
+    });
+
+    const wrapRight = h('div', { class: 'st-cast-group' });
+    const povBtn = h('button', {
+      type: 'button',
+      class: `st-btn${povMode === 'actor' ? ' primary' : ''}`,
+      id: 'st-pov-toggle',
+    }, povMode === 'actor' ? '视角：角色第一视角' : '视角：上帝真相');
+    povBtn.addEventListener('click', () => {
+      povMode = povMode === 'god' ? 'actor' : 'god';
+      renderCastStrip();
+    });
+    wrapRight.append(povBtn);
+    castStrip.append(wrapLeft, wrapRight);
+
+    const povBanner = h('div', { class: `st-pov-banner${povMode === 'actor' ? ' is-actor' : ''}`, id: 'st-pov-banner' });
+    const lens = snap.dualLens;
+    if (lens) {
+      if (povMode === 'actor') {
+        const knows = (lens.actorPov?.knows || []).join('、') || '暂无明确已知情报';
+        const susp = (lens.actorPov?.suspects || []).join('、') || '暂无怀疑';
+        const visTr = (lens.actorPov?.visibleSceneTraces || []).length;
+        povBanner.append(
+          h('strong', {}, `第一视角 · ${lens.actorName}（盲区与秘密已遮蔽）`),
+          h('span', {}, `已知：${knows} ｜ 怀疑：${susp} ｜ 可见痕迹：${visTr}`),
+        );
+      } else {
+        const g = lens.godOnly || {};
+        const blindTxt = g.blindSpot || '未设盲区';
+        povBanner.append(
+          h('strong', {}, `上帝真相 · ${lens.actorName}`),
+          h('span', {}, `盲区：${blindTxt} ｜ 隐藏痕迹：${(g.hiddenTraces || []).length} ｜ 体感：${snap.vibe?.summary || '平稳'}`),
+        );
+      }
+      castStrip.append(povBanner);
+    }
+  }
 
   const oldEls = () => ({
     oldHeader: host.querySelector('.topbar-minimal'),
@@ -108,8 +165,10 @@ function initStudioApp() {
     }
     if (o.oldOc) o.oldOc.hidden = !isDeduce;
     if (o.oldSp) o.oldSp.hidden = id !== 'world';
+    castStrip.hidden = !isPlay;
     panelHost.hidden = isPlay;
-    if (!isPlay) renderSection();
+    if (isPlay) renderCastStrip();
+    else renderSection();
   }
 
   function refresh(actionBody = null) {
@@ -120,6 +179,7 @@ function initStudioApp() {
         Object.keys(lastOut).forEach((k) => { if (d.actionResult[k]) lastOut[k] = d.actionResult[k]; });
         extraOut = { ...lastOut };
       }
+      renderCastStrip();
       if (activeSection !== 'play') renderSection();
       if (d.activeGamelet && modalOpen) renderGameletModal();
     }).catch(() => {});
@@ -405,7 +465,7 @@ function initStudioApp() {
     const cVal = h('input', { class: 'st-input', type: 'number', value: '50', placeholder: '阈值', title: '触发阈值' });
     const cMode = h('select', { class: 'st-select' });
     [['all', '全部满足(all)'], ['any', '任一满足(any)'], ['not', '取反(not)']].forEach(([v, l]) => cMode.append(h('option', { value: v }, l)));
-    const cKey2 = h('input', { class: 'st-input', placeholder: '可选第2条件键(如 rumor)' });
+    const cKey2 = h('input', { class: 'st-input', placeholder: '如 rumor' });
     const cVal2 = h('input', { class: 'st-input', type: 'number', value: '', placeholder: '阈值2' });
     const cmdOp = h('select', { class: 'st-select' });
     [['launch_gamelet', '弹出博弈台'], ['pulse_stock', '增减存量'], ['set_switch', '置位开关'], ['add_trace', '写入痕迹']].forEach(([v, l]) => {
