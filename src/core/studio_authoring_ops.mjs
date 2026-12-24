@@ -3,6 +3,7 @@
 // Kept separate from unified_studio_store.mjs so each module stays compact and focused.
 
 import { registerStock, interceptInFlight } from './timescale_engine.mjs';
+import { exportCoreCapsule, importCoreCapsuleToAu } from './entity_cards.mjs';
 
 export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
   if (op === 'add_trace') {
@@ -184,6 +185,41 @@ export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
         actors: isScene ? cur.actors : nextDict,
         scenes: isScene ? nextDict : cur.scenes,
         lastResult: { kind: 'signal_intercepted', action: act, signalId: body.signalId },
+      },
+    };
+  }
+  if (op === 'export_capsule') {
+    const a = cur.actors[actorId];
+    if (!a) return { ok: false, code: 'UNKNOWN_ACTOR' };
+    const capsule = exportCoreCapsule(a);
+    return {
+      ok: true,
+      capsule,
+      state: {
+        ...cur,
+        lastResult: { kind: 'capsule_exported', actorId: a.id, schema: capsule.schema },
+      },
+    };
+  }
+  if (op === 'import_capsule') {
+    const cap = body.capsule;
+    if (!cap || cap.schema !== 'p1.oc_core_capsule.v1') {
+      return { ok: false, code: 'INVALID_CAPSULE' };
+    }
+    const baseId = String(body.newId || `${cap.id}_au_${Object.keys(cur.actors).length + 1}`)
+      .replace(/[^a-z0-9_]/gi, '_');
+    const auActor = importCoreCapsuleToAu(cap, {
+      newId: baseId,
+      newBeliefs: { knows: [], suspects: [], misreads: [], blindSpot: '' },
+    });
+    return {
+      ok: true,
+      actorId: baseId,
+      state: {
+        ...cur,
+        actors: { ...cur.actors, [baseId]: auActor },
+        activeActorId: baseId,
+        lastResult: { kind: 'capsule_imported', actorId: baseId, fromId: cap.id },
       },
     };
   }

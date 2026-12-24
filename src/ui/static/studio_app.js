@@ -219,6 +219,29 @@ function initStudioApp() {
       axRow.append(axKey, axLbl, axLayer);
       axBox.append(axRow, axBtn);
       right.append(axBox);
+
+      const capBox = h('div', { style: 'margin-top:10px;border-top:1px solid rgba(148,163,184,0.14);padding-top:8px' });
+      capBox.append(h('div', { style: 'font-size:0.74rem;color:#93c5fd;margin-bottom:4px' }, '跨 AU 灵魂胶囊（p1.oc_core_capsule.v1）'));
+      const capJson = h('textarea', {
+        class: 'st-textarea', rows: '2', style: 'width:100%;margin-bottom:6px',
+        placeholder: '点「导出胶囊」生成灵魂 JSON，或粘贴胶囊 JSON 一键导入为 AU 新角色…',
+      });
+      if (extraOut?.capsule) capJson.value = JSON.stringify(extraOut.capsule, null, 2);
+      const capRow = h('div', { class: 'st-row', style: 'margin-bottom:0' });
+      const bExp = h('button', { type: 'button', class: 'st-btn' }, '导出胶囊');
+      bExp.addEventListener('click', () => refresh({ op: 'export_capsule' }));
+      const bImp = h('button', { type: 'button', class: 'st-btn primary' }, '导入为 AU 新角色');
+      bImp.addEventListener('click', () => {
+        try {
+          const parsed = JSON.parse(capJson.value || '{}');
+          refresh({ op: 'import_capsule', capsule: parsed });
+        } catch {
+          capJson.value = 'JSON 格式不正确，请粘贴有效的 p1.oc_core_capsule.v1 对象。';
+        }
+      });
+      capRow.append(bExp, bImp);
+      capBox.append(capJson, capRow);
+      right.append(capBox);
     }
     if (snap?.dualLens) {
       const god = snap.dualLens.godOnly;

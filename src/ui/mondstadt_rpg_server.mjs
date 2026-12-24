@@ -1504,6 +1504,7 @@ export function createMondstadtRpgServer({
             compare: res.compare || null,
             why: res.why || null,
             scrub: res.scrub || null,
+            capsule: res.capsule || null,
           },
         });
       }

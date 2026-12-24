@@ -72,3 +72,19 @@ test('STUDIO-AUTH-2 intercepts an in-flight delayed signal emitted by solo inter
   const afterSnap = buildStudioSnapshot(drop.state);
   assert.equal(afterSnap.inFlight.some((s) => s.id === sig.id), false);
 });
+
+test('STUDIO-AUTH-3 exports & imports cross-AU Core Capsule cleanly without leaking beliefs', () => {
+  let st = createEmptyStudioState();
+  st = applyStudioAction(st, { op: 'add_memory', event: '旧雪夜', keywords: '雪', scar: '怕失联', intensity: 90 }).state;
+  const exp = applyStudioAction(st, { op: 'export_capsule' });
+  assert.equal(exp.ok, true);
+  assert.equal(exp.capsule.schema, 'p1.oc_core_capsule.v1');
+  assert.equal(exp.capsule.beliefs, undefined);
+
+  const imp = applyStudioAction(st, { op: 'import_capsule', capsule: exp.capsule, newId: 'oc_au_cafe' });
+  assert.equal(imp.ok, true);
+  assert.equal(imp.actorId, 'oc_au_cafe');
+  assert.ok(imp.state.actors.oc_au_cafe);
+  assert.equal(imp.state.actors.oc_au_cafe.memories.length, 1);
+  assert.equal(imp.state.activeActorId, 'oc_au_cafe');
+});
