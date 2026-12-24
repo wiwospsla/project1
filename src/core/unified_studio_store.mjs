@@ -39,6 +39,8 @@ import {
   describeVibeFromState,
 } from './vibe_compiler.mjs';
 import { applyAuthoringOp } from './studio_authoring_ops.mjs';
+import { applySlotOp } from './studio_slot_ops.mjs';
+import { listAllSlots, VM_OP_CATALOG, LAYER_ZH, DECAY_MODE_ZH, TRIGGER_ZH, GAMELET_ZH } from './slot_registry.mjs';
 
 export function createEmptyStudioState() {
   const actor = createActorCard({
@@ -144,6 +146,16 @@ export function buildStudioSnapshot(state) {
       actorCount: Object.keys(b.actors || {}).length,
       sceneCount: Object.keys(b.scenes || {}).length,
     })),
+    switches: { ...(st.switches || {}) },
+    commonEvents: st.commonEvents || {},
+    slots: listAllSlots(st),
+    zhDict: {
+      layers: LAYER_ZH,
+      decayModes: DECAY_MODE_ZH,
+      triggers: TRIGGER_ZH,
+      gamelets: GAMELET_ZH,
+      vmOps: VM_OP_CATALOG,
+    },
   };
 }
 
@@ -310,5 +322,7 @@ export function applyStudioAction(state, body = {}) {
   }
   const authored = applyAuthoringOp(cur, op, body, { actorId, sceneId });
   if (authored) return authored;
+  const slotted = applySlotOp(cur, op, body, { actorId, sceneId });
+  if (slotted) return slotted;
   return { ok: false, code: 'UNKNOWN_STUDIO_OP' };
 }

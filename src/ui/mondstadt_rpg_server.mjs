@@ -144,7 +144,9 @@ const assets = new Map([
   ['/oc_lab.css', ['oc_lab.css', 'text/css']],
   ['/oc_lab.js', ['oc_lab.js', 'application/javascript']],
   ['/studio_app.css', ['studio_app.css', 'text/css']],
-  ['/studio_app.js', ['studio_app.js', 'application/javascript']]
+  ['/studio_app.js', ['studio_app.js', 'application/javascript']],
+  ['/blocks_shell.css', ['blocks_shell.css', 'text/css']],
+  ['/blocks_shell.js', ['blocks_shell.js', 'application/javascript']]
 ]);
 
 const assetExtensions = new Map([
@@ -1522,6 +1524,7 @@ export function createMondstadtRpgServer({
             why: res.why || null,
             scrub: res.scrub || null,
             capsule: res.capsule || null,
+            refs: res.refs || null,
           },
         });
       }
