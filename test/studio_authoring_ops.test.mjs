@@ -159,3 +159,33 @@ test('STUDIO-AUTH-5 supports multi-command pages and all/any/not condition trees
   assert.ok(neg.state.pages.find((p) => p.id === 'pg_not').condition.not);
   assert.equal(buildStudioSnapshot(neg.state).vmMatch.winner.id, 'pg_not');
 });
+
+test('STUDIO-AUTH-6 connects/disconnects bidirectional scene exits and toggles selfSwitches A-D', () => {
+  let st = createEmptyStudioState();
+  st = applyStudioAction(st, { op: 'create_scene', id: 'sc_2', name: '钟楼' }).state;
+
+  const link = applyStudioAction(st, {
+    op: 'upsert_scene_exit', fromSceneId: 'sc_1', toSceneId: 'sc_2',
+    costTicks: 3, lockSwitch: 'door_locked', bidirectional: true,
+  });
+  assert.equal(link.ok, true);
+  st = link.state;
+  assert.equal(st.scenes.sc_1.exits.length, 1);
+  assert.equal(st.scenes.sc_2.exits.length, 1);
+  assert.equal(st.scenes.sc_1.exits[0].costTicks, 3);
+  assert.equal(st.scenes.sc_1.exits[0].lockSwitch, 'door_locked');
+
+  const sw = applyStudioAction(st, { op: 'toggle_self_switch', sceneId: 'sc_2', letter: 'C' });
+  assert.equal(sw.ok, true);
+  assert.equal(sw.state.scenes.sc_2.selfSwitches.C, true);
+
+  const swOff = applyStudioAction(sw.state, { op: 'toggle_self_switch', sceneId: 'sc_2', letter: 'C' });
+  assert.equal(swOff.state.scenes.sc_2.selfSwitches.C, false);
+
+  const un = applyStudioAction(swOff.state, {
+    op: 'remove_scene_exit', fromSceneId: 'sc_1', toSceneId: 'sc_2', bidirectional: true,
+  });
+  assert.equal(un.ok, true);
+  assert.equal(un.state.scenes.sc_1.exits.length, 0);
+  assert.equal(un.state.scenes.sc_2.exits.length, 0);
+});

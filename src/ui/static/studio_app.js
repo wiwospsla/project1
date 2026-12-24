@@ -345,11 +345,52 @@ function initStudioApp() {
       left.append(renderStockGrid(cur.stocks));
       const swRow = h('div', { class: 'st-row', style: 'margin-top:8px' });
       const ss = cur.selfSwitches || {};
-      swRow.append(h('span', { style: 'font-size:0.72rem;color:#94a3b8' }, '独立开关：'));
+      swRow.append(h('span', { style: 'font-size:0.72rem;color:#94a3b8' }, '独立开关（点击切换）：'));
       ['A', 'B', 'C', 'D'].forEach((lt) => {
-        swRow.append(h('span', { class: `st-pill${ss[lt] ? ' st-ok-pill' : ''}` }, `${lt}:${ss[lt] ? 'ON' : 'OFF'}`));
+        const bSw = h('button', {
+          type: 'button',
+          class: `st-btn${ss[lt] ? ' primary' : ''}`,
+          style: 'padding:2px 8px;font-size:0.7rem',
+        }, `${lt}:${ss[lt] ? 'ON' : 'OFF'}`);
+        bSw.addEventListener('click', () => refresh({ op: 'toggle_self_switch', letter: lt }));
+        swRow.append(bSw);
       });
       left.append(swRow);
+
+      // Scene topology exits (target scene, travel ticks, optional lock switch)
+      const exBox = h('div', { style: 'margin-top:10px;border-top:1px solid rgba(148,163,184,0.14);padding-top:8px' });
+      exBox.append(h('div', { style: 'font-size:0.74rem;color:#93c5fd;margin-bottom:4px' }, '场景连通路径（耗时拍数 / 封锁开关）'));
+      const others = (snap?.scenes || []).filter((s) => s.id !== cur.id);
+      if (others.length > 0) {
+        const toSel = h('select', { class: 'st-select' });
+        others.forEach((o) => toSel.append(h('option', { value: o.id }, o.name)));
+        const costIn = h('input', { class: 'st-input', type: 'number', value: '1', min: '1', max: '20', title: '耗时拍数' });
+        const lockIn = h('input', { class: 'st-input', placeholder: '可选封锁开关' });
+        const addEx = h('button', { type: 'button', class: 'st-btn' }, '连接路径');
+        addEx.addEventListener('click', () => {
+          refresh({
+            op: 'upsert_scene_exit', fromSceneId: cur.id, toSceneId: toSel.value,
+            costTicks: Number(costIn.value) || 1, lockSwitch: lockIn.value.trim(), bidirectional: true,
+          });
+        });
+        const exRow = h('div', { class: 'st-edit-row' });
+        exRow.append(toSel, costIn, lockIn);
+        exBox.append(exRow, addEx);
+      } else {
+        exBox.append(h('div', { style: 'font-size:0.72rem;color:#94a3b8;margin-bottom:4px' }, '再新建一个场景即可连接双向路径。'));
+      }
+      if ((cur.exits || []).length > 0) {
+        cur.exits.forEach((ex) => {
+          const line = h('div', { class: 'st-beat', style: 'margin-top:6px;display:flex;justify-content:space-between;align-items:center;gap:6px' });
+          const lockTxt = ex.lockSwitch ? ` · 封锁=${ex.lockSwitch}` : '';
+          line.append(h('span', {}, `↔ ${ex.label || ex.toSceneId} · 耗时 ${ex.costTicks || 1} 拍${lockTxt}`));
+          const rmEx = h('button', { type: 'button', class: 'st-mini-btn' }, '断开');
+          rmEx.addEventListener('click', () => refresh({ op: 'remove_scene_exit', fromSceneId: cur.id, toSceneId: ex.toSceneId }));
+          line.append(rmEx);
+          exBox.append(line);
+        });
+      }
+      left.append(exBox);
     }
 
     const right = h('div', { class: 'st-card' });

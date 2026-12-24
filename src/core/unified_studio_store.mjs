@@ -121,6 +121,7 @@ export function buildStudioSnapshot(state) {
     })),
     scenes: scenesArr.map((sc) => ({
       id: sc.id, name: sc.name, visibility: sc.visibility, occupants: sc.occupants,
+      exits: sc.exits || [],
       selfSwitches: sc.selfSwitches, traces: sc.traces,
       stocks: Object.fromEntries(Object.entries(sc.dynamics.stocks).map(([k, s]) => [k.split('.')[1] || k, s])),
       switches: sc.dynamics.switches,

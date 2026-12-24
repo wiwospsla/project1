@@ -371,5 +371,68 @@ export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
       },
     };
   }
+  if (op === 'upsert_scene_exit') {
+    const fromId = String(body.fromSceneId || sceneId || '').trim();
+    const toId = String(body.toSceneId || '').trim();
+    const fromSc = cur.scenes[fromId];
+    const toSc = cur.scenes[toId];
+    if (!fromSc || !toSc || fromId === toId) {
+      return { ok: false, code: 'INVALID_SCENE_EXIT' };
+    }
+    const costTicks = Math.max(1, Math.min(20, Math.trunc(Number(body.costTicks) || 1)));
+    const lockSwitch = String(body.lockSwitch || '').trim().slice(0, 48);
+    const label = String(body.label || toSc.name).trim().slice(0, 32);
+    const exitObj = { toSceneId: toId, label, costTicks, lockSwitch };
+    const nextFromExits = [...(fromSc.exits || []).filter((e) => e.toSceneId !== toId), exitObj];
+    let nextScenes = { ...cur.scenes, [fromId]: { ...fromSc, exits: nextFromExits } };
+    if (body.bidirectional !== false) {
+      const revObj = { toSceneId: fromId, label: fromSc.name, costTicks, lockSwitch };
+      const nextToExits = [...(toSc.exits || []).filter((e) => e.toSceneId !== fromId), revObj];
+      nextScenes[toId] = { ...toSc, exits: nextToExits };
+    }
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        scenes: nextScenes,
+        lastResult: { kind: 'scene_exit_saved', fromId, toId, costTicks, lockSwitch },
+      },
+    };
+  }
+  if (op === 'remove_scene_exit') {
+    const fromId = String(body.fromSceneId || sceneId || '').trim();
+    const toId = String(body.toSceneId || '').trim();
+    const fromSc = cur.scenes[fromId];
+    if (!fromSc) return { ok: false, code: 'UNKNOWN_SCENE' };
+    const nextFrom = { ...fromSc, exits: (fromSc.exits || []).filter((e) => e.toSceneId !== toId) };
+    const nextScenes = { ...cur.scenes, [fromId]: nextFrom };
+    const toSc = cur.scenes[toId];
+    if (toSc && body.bidirectional !== false) {
+      nextScenes[toId] = { ...toSc, exits: (toSc.exits || []).filter((e) => e.toSceneId !== fromId) };
+    }
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        scenes: nextScenes,
+        lastResult: { kind: 'scene_exit_removed', fromId, toId },
+      },
+    };
+  }
+  if (op === 'toggle_self_switch') {
+    const sc = cur.scenes[sceneId];
+    const letter = String(body.letter || '').trim().toUpperCase();
+    if (!sc || !['A', 'B', 'C', 'D'].includes(letter)) return { ok: false, code: 'BAD_SELF_SWITCH' };
+    const nextVal = body.value === undefined ? !sc.selfSwitches?.[letter] : Boolean(body.value);
+    const nextSc = { ...sc, selfSwitches: { ...sc.selfSwitches, [letter]: nextVal } };
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        scenes: { ...cur.scenes, [sceneId]: nextSc },
+        lastResult: { kind: 'self_switch_toggled', sceneId, letter, value: nextVal },
+      },
+    };
+  }
   return null;
 }
