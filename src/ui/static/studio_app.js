@@ -33,6 +33,7 @@ function initStudioApp() {
   let activeSection = 'play';
   let extraOut = null;
   let modalOpen = false;
+  let modalDock = 'right';
 
   const topbar = h('nav', { class: 'st-top-bar', id: 'st-top-bar', 'aria-label': 'P1 工作区切换' });
   const brand = h('span', { class: 'st-brand' }, 'P1 Story Engine · 6 分区');
@@ -47,7 +48,7 @@ function initStudioApp() {
   ];
   const tabBtns = {};
   sectionDefs.forEach(([id, label]) => {
-    const b = h('button', { type: 'button', class: 'st-tab', 'data-st-tab': id }, label);
+    const b = h('button', { type: 'button', class: 'st-tab', 'data-st-tab': id, 'aria-pressed': 'false' }, label);
     b.addEventListener('click', () => switchSection(id));
     tabBtns[id] = b;
     tabs.append(b);
@@ -82,9 +83,17 @@ function initStudioApp() {
     oldRight: document.getElementById('rm-right-inspector'),
   });
 
+  function syncActiveTabs(id) {
+    Object.entries(tabBtns).forEach(([k, b]) => {
+      const on = k === id;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
   function switchSection(id) {
     activeSection = id;
-    Object.entries(tabBtns).forEach(([k, b]) => b.classList.toggle('is-active', k === id));
+    syncActiveTabs(id);
     const o = oldEls();
     const isPlay = id === 'play';
     const isDeduce = id === 'deduce';
@@ -171,9 +180,49 @@ function initStudioApp() {
     });
     right.append(catRow);
     if (snap?.vibe?.summary) right.append(h('div', { class: 'st-beat' }, `当前体感：${snap.vibe.summary}`));
+    if (cur) {
+      const memBox = h('div', { style: 'margin-top:8px' });
+      memBox.append(h('div', { style: 'font-size:0.74rem;color:#93c5fd;margin-bottom:4px' }, `经历与印记 (${(cur.memories || []).length})`));
+      (cur.memories || []).slice(-4).reverse().forEach((m) => {
+        memBox.append(h('div', { class: 'st-beat' },
+          `[t=${m.tick}] ${m.event}${m.scar ? ` · 印记「${m.scar}」` : ''}（关键词：${(m.keywords || []).join(',') || '无'}）`));
+      });
+      const mEvt = h('input', { class: 'st-input', placeholder: '新增经历事件…' });
+      const mKw = h('input', { class: 'st-input', placeholder: '触发词(逗号分隔)' });
+      const mScar = h('input', { class: 'st-input', placeholder: '心理印记/执念…' });
+      const mAdd = h('button', { type: 'button', class: 'st-btn' }, '＋ 写入经历');
+      mAdd.addEventListener('click', () => {
+        if (!mEvt.value.trim()) return;
+        refresh({ op: 'add_memory', event: mEvt.value.trim(), keywords: mKw.value.trim(), scar: mScar.value.trim() });
+      });
+      const mRow = h('div', { class: 'st-edit-row' });
+      mRow.append(mEvt, mKw, mScar);
+      memBox.append(mRow, mAdd);
+      right.append(memBox);
+
+      const axBox = h('div', { style: 'margin-top:10px;border-top:1px solid rgba(148,163,184,0.14);padding-top:8px' });
+      axBox.append(h('div', { style: 'font-size:0.74rem;color:#93c5fd;margin-bottom:4px' }, '＋ 自定义扩展轴（零改引擎代码）'));
+      const axKey = h('input', { class: 'st-input', placeholder: '键名(如 sanity)' });
+      const axLbl = h('input', { class: 'st-input', placeholder: '显示名(如 理智)' });
+      const axLayer = h('select', { class: 'st-select' });
+      ['L0', 'L1', 'L2', 'L3'].forEach((lv) => axLayer.append(h('option', { value: lv }, lv)));
+      axLayer.value = 'L1';
+      const axBtn = h('button', { type: 'button', class: 'st-btn' }, '新增轴');
+      axBtn.addEventListener('click', () => {
+        if (!axKey.value.trim()) return;
+        refresh({
+          op: 'add_custom_axis', scope: 'actor', key: axKey.value.trim(),
+          label: axLbl.value.trim() || axKey.value.trim(), layer: axLayer.value, value: 70,
+        });
+      });
+      const axRow = h('div', { class: 'st-edit-row' });
+      axRow.append(axKey, axLbl, axLayer);
+      axBox.append(axRow, axBtn);
+      right.append(axBox);
+    }
     if (snap?.dualLens) {
       const god = snap.dualLens.godOnly;
-      right.append(h('pre', { class: 'st-pre' },
+      right.append(h('pre', { class: 'st-pre', style: 'margin-top:8px' },
         `【视角隔离校验】角色已知=${JSON.stringify(snap.dualLens.actorPov.knows)}\n`
         + `仅上帝可见=${JSON.stringify({ blindSpot: god.blindSpot, secrets: god.secrets, hiddenTraces: god.hiddenTraces.length })}`));
     }
@@ -205,17 +254,54 @@ function initStudioApp() {
     left.lastChild.append(newSc, addSc, tick1, tick5);
 
     const cur = (snap?.scenes || []).find((s) => s.id === snap.activeSceneId);
-    if (cur) left.append(renderStockGrid(cur.stocks));
+    if (cur) {
+      left.append(renderStockGrid(cur.stocks));
+      const swRow = h('div', { class: 'st-row', style: 'margin-top:8px' });
+      const ss = cur.selfSwitches || {};
+      swRow.append(h('span', { style: 'font-size:0.72rem;color:#94a3b8' }, '独立开关：'));
+      ['A', 'B', 'C', 'D'].forEach((lt) => {
+        swRow.append(h('span', { class: `st-pill${ss[lt] ? ' st-ok-pill' : ''}` }, `${lt}:${ss[lt] ? 'ON' : 'OFF'}`));
+      });
+      left.append(swRow);
+    }
 
     const right = h('div', { class: 'st-card' });
-    right.append(h('h3', {}, '场景痕迹与新鲜度衰变（环境叙事）'));
+    right.append(h('h3', {}, '场景痕迹与新鲜度衰变（可直接增删）'));
+    const trText = h('input', { class: 'st-input', placeholder: '痕迹描述（如：窗台沾湿的蜡封）' });
+    const trKind = h('input', { class: 'st-input', placeholder: '类型(scuff/note)' });
+    const trKw = h('input', { class: 'st-input', placeholder: '触发词(逗号)' });
+    const trDec = h('input', { class: 'st-input', type: 'number', value: '5', min: '1', max: '25', title: '每拍衰变速度' });
+    const trAdd = h('button', { type: 'button', class: 'st-btn primary' }, '＋ 留下痕迹');
+    trAdd.addEventListener('click', () => {
+      if (!trText.value.trim()) return;
+      refresh({
+        op: 'add_trace', text: trText.value.trim(), kind: trKind.value.trim() || 'residue',
+        keywords: trKw.value.trim(), decayPerTick: Number(trDec.value) || 5,
+      });
+    });
+    const trRow = h('div', { class: 'st-edit-row' });
+    trRow.append(trText, trKind, trKw, trDec);
+    right.append(trRow, h('div', { class: 'st-row' }, ''));
+    right.lastChild.append(trAdd);
+
     if (cur?.traces?.length) {
       cur.traces.slice(-8).reverse().forEach((tr) => {
-        right.append(h('div', { class: 'st-beat' },
-          `[${tr.kind}] ${tr.text} · 新鲜度=${tr.freshness}（发现阈=${tr.discoverThreshold}）`));
+        const card = h('div', { class: 'st-beat' });
+        const head = h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:6px' });
+        head.append(h('span', {}, `[${tr.kind}] ${tr.text} · 新鲜度=${Math.round(tr.freshness)}（发现阈=${tr.discoverThreshold}）`));
+        const del = h('button', { type: 'button', class: 'st-mini-btn' }, '删除');
+        del.addEventListener('click', () => refresh({ op: 'remove_trace', traceId: tr.id }));
+        head.append(del);
+        const bar = h('div', { class: 'st-trace-bar' });
+        bar.append(h('div', {
+          class: `st-trace-fill${tr.freshness < tr.discoverThreshold ? ' stale' : ''}`,
+          style: `width:${Math.max(0, Math.min(100, Math.round(tr.freshness)))}%`,
+        }));
+        card.append(head, bar);
+        right.append(card);
       });
     } else {
-      right.append(h('div', { class: 'st-beat' }, '暂无痕迹；在角色室互动或事件 VM 写入后会按拍衰变。'));
+      right.append(h('div', { class: 'st-beat' }, '暂无痕迹；在上方添加或在角色室互动后会自动按拍衰变。'));
     }
     wrap.append(left, right);
     return wrap;
@@ -224,7 +310,7 @@ function initStudioApp() {
   function renderEventSection() {
     const wrap = h('div', { class: 'st-grid-2' });
     const left = h('div', { class: 'st-card' });
-    left.append(h('h3', {}, 'RM 升级事件 VM（优先级匹配 / 零 eval）'));
+    left.append(h('h3', {}, 'RM 升级事件 VM（可视化增删事件页 / 零 eval）'));
     const runBtn = h('button', { type: 'button', class: 'st-btn primary' }, '执行当前命中事件页');
     runBtn.addEventListener('click', () => refresh({ op: 'run_vm' }));
     left.append(h('div', { class: 'st-row' }, ''));
@@ -232,11 +318,58 @@ function initStudioApp() {
       `校验=${snap?.lint?.ok ? 'PASS' : 'ERR'} (${snap?.lint?.issueCount || 0})`));
     (snap?.vmMatch?.evaluated || []).forEach((ev) => {
       const hit = snap.vmMatch.winner?.id === ev.id;
-      left.append(h('div', { class: `st-beat${hit ? ' high' : ''}` },
-        `P${ev.priority} · ${ev.label} [${ev.trigger}] · ${ev.ok ? (hit ? '命中执行' : '条件满足') : '未满足'}`));
+      const box = h('div', { class: `st-beat${hit ? ' high' : ''}` });
+      const top = h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:6px' });
+      top.append(h('span', {}, `P${ev.priority} · ${ev.label} [${ev.trigger}] · ${ev.ok ? (hit ? '命中执行' : '条件满足') : '未满足'}`));
+      const del = h('button', { type: 'button', class: 'st-mini-btn' }, '删除');
+      del.addEventListener('click', () => refresh({ op: 'delete_page', id: ev.id }));
+      top.append(del);
+      box.append(top);
+      left.append(box);
     });
+
     const right = h('div', { class: 'st-card' });
-    right.append(h('h3', {}, 'VM 执行轨迹与诊断'));
+    right.append(h('h3', {}, '＋ 新增/更新事件页 & VM 执行轨迹'));
+    const pgLabel = h('input', { class: 'st-input', placeholder: '事件页名称（如：警戒拉响）' });
+    const pgPri = h('input', { class: 'st-input', type: 'number', value: '50', placeholder: '优先级' });
+    const pgTrig = h('select', { class: 'st-select' });
+    [['autorun', '自动抢占(autorun)'], ['parallel', '并行(parallel)'], ['action', '交互(action)'], ['touch', '触碰(touch)']].forEach(([v, l]) => {
+      pgTrig.append(h('option', { value: v }, l));
+    });
+    const cScope = h('select', { class: 'st-select' });
+    [['actor', '角色存量'], ['scene', '场景存量']].forEach(([v, l]) => cScope.append(h('option', { value: v }, l)));
+    const cKey = h('input', { class: 'st-input', placeholder: '存量键(arousal/rumor)', value: 'arousal' });
+    const cVal = h('input', { class: 'st-input', type: 'number', value: '50', placeholder: '阈值' });
+    const cmdOp = h('select', { class: 'st-select' });
+    [['launch_gamelet', '弹出博弈台'], ['pulse_stock', '增减存量'], ['set_switch', '置位开关'], ['add_trace', '写入痕迹']].forEach(([v, l]) => {
+      cmdOp.append(h('option', { value: v }, l));
+    });
+    const cmdArg = h('input', { class: 'st-input', placeholder: '博弈类型/开关名/痕迹词', value: 'beat_tension' });
+    const savePg = h('button', { type: 'button', class: 'st-btn primary' }, '保存事件页并立即校验');
+    savePg.addEventListener('click', () => {
+      if (!pgLabel.value.trim()) return;
+      const body = {
+        op: 'upsert_page',
+        label: pgLabel.value.trim(),
+        priority: Number(pgPri.value) || 30,
+        trigger: pgTrig.value,
+        condScope: cScope.value,
+        condKey: cKey.value.trim(),
+        condOp: '>=',
+        condVal: Number(cVal.value) || 0,
+        cmdOp: cmdOp.value,
+      };
+      if (cmdOp.value === 'launch_gamelet') body.gameletType = cmdArg.value.trim() || 'beat_tension';
+      else if (cmdOp.value === 'set_switch') body.cmdKey = cmdArg.value.trim() || 'event_flag';
+      else if (cmdOp.value === 'add_trace') body.cmdText = cmdArg.value.trim() || pgLabel.value.trim();
+      else if (cmdOp.value === 'pulse_stock') { body.cmdKey = cKey.value.trim() || 'arousal'; body.cmdDelta = 12; }
+      refresh(body);
+    });
+    const r1 = h('div', { class: 'st-edit-row' }); r1.append(pgLabel, pgPri, pgTrig);
+    const r2 = h('div', { class: 'st-edit-row' }); r2.append(cScope, cKey, cVal);
+    const r3 = h('div', { class: 'st-edit-row' }); r3.append(cmdOp, cmdArg);
+    right.append(r1, r2, r3, h('div', { class: 'st-row' }, ''));
+    right.lastChild.append(savePg);
     right.append(h('pre', { class: 'st-pre' }, JSON.stringify(extraOut?.vmTrace || snap?.lastResult || {}, null, 2)));
     wrap.append(left, right);
     return wrap;
@@ -263,6 +396,20 @@ function initStudioApp() {
     c2.append(h('div', { class: 'st-row' }, ''));
     c2.lastChild.append(bWhy, bScrub);
     c2.append(h('div', { class: 'st-beat' }, `在途延迟信号：${snap?.inFlight?.length || 0} 条`));
+    (snap?.inFlight || []).slice(0, 5).forEach((sig) => {
+      const box = h('div', { class: 'st-beat' });
+      box.append(h('div', {}, `${sig.from} → ${sig.to} (${sig.channel}) · Δ${sig.amount} · ETA=${sig.etaTicks}拍`));
+      const row = h('div', { class: 'st-row', style: 'margin-top:4px;margin-bottom:0' });
+      [['drop', '拦截'], ['accelerate', '加速'], ['dampen', '削弱']].forEach(([act, lbl]) => {
+        const b = h('button', { type: 'button', class: 'st-btn' }, lbl);
+        b.addEventListener('click', () => refresh({
+          op: 'intercept_signal', scope: sig.scope || 'scene', signalId: sig.id, action: act, fidelityScale: 0.5,
+        }));
+        row.append(b);
+      });
+      box.append(row);
+      c2.append(box);
+    });
     if (extraOut?.why) c2.append(h('pre', { class: 'st-pre' }, (extraOut.why.summaryLines || []).join('\n') || '暂无变更记录'));
     if (extraOut?.scrub) c2.append(h('pre', { class: 'st-pre' }, JSON.stringify(extraOut.scrub.snapshot, null, 2)));
 
@@ -326,12 +473,22 @@ function initStudioApp() {
     modalHost.replaceChildren();
     const g = snap?.activeGamelet;
     if (!g) return;
-    const box = h('div', { class: 'st-gamelet-modal', id: 'st-gamelet-modal' });
+    const box = h('div', {
+      class: `st-gamelet-modal${modalDock === 'right' ? ' dock-right' : ''}`,
+      id: 'st-gamelet-modal',
+    });
     const head = h('div', { class: 'st-row', style: 'justify-content:space-between' });
     head.append(h('strong', { style: 'font-size:0.86rem;color:#93c5fd' }, `非二分博弈台 · ${g.title}`));
+    const ctrl = h('div', { class: 'st-row', style: 'margin-bottom:0' });
+    const dockBtn = h('button', { type: 'button', class: 'st-btn' }, modalDock === 'right' ? '置底' : '靠右上');
+    dockBtn.addEventListener('click', () => {
+      modalDock = modalDock === 'right' ? 'bottom' : 'right';
+      renderGameletModal();
+    });
     const closeBtn = h('button', { type: 'button', class: 'st-btn' }, '收起');
     closeBtn.addEventListener('click', () => { modalOpen = false; modalHost.replaceChildren(); });
-    head.append(closeBtn);
+    ctrl.append(dockBtn, closeBtn);
+    head.append(ctrl);
 
     const switchRow = h('div', { class: 'st-row' });
     [['progress_clocks', '多钟竞速'], ['wits_duel', '心理暗出'], ['beat_tension', '张力四曲线']].forEach(([t, l]) => {

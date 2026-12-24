@@ -1,0 +1,191 @@
+// src/core/studio_authoring_ops.mjs - Live authoring actions for Studio V3 (traces, pages, custom axes, signals).
+// Pure zero-dependency ESM (no clock, no randomness, no IO, <= 140 cols, no raw newline split).
+// Kept separate from unified_studio_store.mjs so each module stays compact and focused.
+
+import { registerStock, interceptInFlight } from './timescale_engine.mjs';
+
+export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
+  if (op === 'add_trace') {
+    const sc = cur.scenes[sceneId];
+    if (!sc) return { ok: false, code: 'UNKNOWN_SCENE' };
+    const text = String(body.text || '').trim().slice(0, 120);
+    if (!text) return { ok: false, code: 'EMPTY_TRACE_TEXT' };
+    const kind = String(body.kind || 'residue').trim().slice(0, 24) || 'residue';
+    const kwRaw = String(body.keywords || '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+    const trace = {
+      id: `tr_${sc.traces.length + 1}_${cur.tick || 0}`,
+      kind,
+      text,
+      keywords: kwRaw,
+      freshness: Math.max(10, Math.min(100, Number(body.freshness) || 100)),
+      decayPerTick: Math.max(0.5, Math.min(30, Number(body.decayPerTick) || 4)),
+      discoverThreshold: Math.max(0, Math.min(90, Number(body.discoverThreshold) || 25)),
+      createdAtTick: cur.tick || 0,
+      linkedActorId: body.linkedActorId || actorId || null,
+    };
+    const nextScene = { ...sc, traces: [...sc.traces, trace].slice(-24) };
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        scenes: { ...cur.scenes, [sceneId]: nextScene },
+        lastResult: { kind: 'trace_added', sceneId, traceId: trace.id },
+      },
+    };
+  }
+  if (op === 'remove_trace') {
+    const sc = cur.scenes[sceneId];
+    if (!sc) return { ok: false, code: 'UNKNOWN_SCENE' };
+    const traceId = String(body.traceId || '').trim();
+    const nextTraces = sc.traces.filter((t) => t.id !== traceId);
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        scenes: { ...cur.scenes, [sceneId]: { ...sc, traces: nextTraces } },
+        lastResult: { kind: 'trace_removed', traceId },
+      },
+    };
+  }
+  if (op === 'upsert_page') {
+    const id = String(body.id || `pg_${(cur.pages || []).length + 1}`).replace(/[^a-z0-9_]/gi, '_');
+    const label = String(body.label || id).trim().slice(0, 48) || id;
+    const priority = Math.max(0, Math.min(999, Math.trunc(Number(body.priority) || 20)));
+    const trigger = ['action', 'touch', 'autorun', 'parallel'].includes(body.trigger) ? body.trigger : 'autorun';
+    const condKey = String(body.condKey || '').trim();
+    const condScope = body.condScope === 'scene' ? 'scene' : 'actor';
+    const condVal = Number(body.condVal);
+    const condOp = ['>=', '>', '<=', '<', '=='].includes(body.condOp) ? body.condOp : '>=';
+    const condition = condKey && Number.isFinite(condVal)
+      ? {
+        stockCmp: {
+          scope: condScope,
+          targetId: condScope === 'scene' ? sceneId : actorId,
+          key: condKey,
+          op: condOp,
+          value: condVal,
+        },
+      }
+      : (body.condition && typeof body.condition === 'object' ? body.condition : {});
+    const cmdType = String(body.cmdOp || 'none').trim();
+    const commands = Array.isArray(body.commands)
+      ? body.commands
+      : (cmdType === 'launch_gamelet'
+        ? [{ op: 'launch_gamelet', gameletType: body.gameletType || 'beat_tension', title: label }]
+        : (cmdType === 'pulse_stock'
+          ? [{
+            op: 'pulse_stock', scope: condScope, targetId: condScope === 'scene' ? sceneId : actorId,
+            key: body.cmdKey || 'arousal', delta: Number(body.cmdDelta) || 10, reason: label,
+          }]
+          : (cmdType === 'set_switch' && body.cmdKey
+            ? [{ op: 'set_switch', key: String(body.cmdKey), value: body.cmdValue !== false }]
+            : (cmdType === 'add_trace' && body.cmdText
+              ? [{ op: 'add_trace', sceneId, text: String(body.cmdText), kind: 'event_mark' }]
+              : []))));
+    const nextPage = { id, label, priority, trigger, condition, commands };
+    const rest = (cur.pages || []).filter((p) => p.id !== id);
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        pages: [...rest, nextPage],
+        lastResult: { kind: 'page_saved', pageId: id },
+      },
+    };
+  }
+  if (op === 'delete_page') {
+    const id = String(body.id || '').trim();
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        pages: (cur.pages || []).filter((p) => p.id !== id),
+        lastResult: { kind: 'page_deleted', pageId: id },
+      },
+    };
+  }
+  if (op === 'add_custom_axis') {
+    const isScene = body.scope === 'scene';
+    const dict = isScene ? cur.scenes : cur.actors;
+    const tid = isScene ? sceneId : actorId;
+    const ent = dict[tid];
+    if (!ent) return { ok: false, code: isScene ? 'UNKNOWN_SCENE' : 'UNKNOWN_ACTOR' };
+    const key = String(body.key || '').trim().replace(/[^a-z0-9_]/gi, '_');
+    if (!key) return { ok: false, code: 'EMPTY_AXIS_KEY' };
+    const layer = ['L0', 'L1', 'L2', 'L3'].includes(body.layer) ? body.layer : 'L1';
+    const val = Number.isFinite(Number(body.value)) ? Number(body.value) : 50;
+    const res = registerStock(ent.dynamics, {
+      id: `${tid}.${key}`,
+      label: String(body.label || key).slice(0, 32),
+      layer,
+      owner: tid,
+      min: Number.isFinite(Number(body.min)) ? Number(body.min) : 0,
+      max: Number.isFinite(Number(body.max)) ? Number(body.max) : 100,
+      baseline: Number.isFinite(Number(body.baseline)) ? Number(body.baseline) : val,
+      value: val,
+      tau: Math.max(1, Number(body.tau) || (layer === 'L0' ? 3 : (layer === 'L3' ? 80 : 18))),
+    });
+    if (!res.ok) return res;
+    const nextDict = { ...dict, [tid]: { ...ent, dynamics: res.state } };
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        actors: isScene ? cur.actors : nextDict,
+        scenes: isScene ? nextDict : cur.scenes,
+        lastResult: { kind: 'custom_axis_added', stockId: res.id },
+      },
+    };
+  }
+  if (op === 'add_memory') {
+    const a = cur.actors[actorId];
+    if (!a) return { ok: false, code: 'UNKNOWN_ACTOR' };
+    const event = String(body.event || '').trim().slice(0, 120);
+    if (!event) return { ok: false, code: 'EMPTY_MEMORY_EVENT' };
+    const mem = {
+      id: `mem_${a.memories.length + 1}_${cur.tick || 0}`,
+      tick: cur.tick || 0,
+      keywords: String(body.keywords || '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean),
+      event,
+      scar: String(body.scar || '').trim().slice(0, 100),
+      intensity: Math.max(10, Math.min(100, Number(body.intensity) || 65)),
+      halfLife: Math.max(4, Number(body.halfLife) || 30),
+      arousalShift: Number(body.arousalShift) || 14,
+      linkedSceneId: body.linkedSceneId || sceneId || null,
+      linkedActorId: body.linkedActorId || null,
+    };
+    const nextA = { ...a, memories: [...a.memories, mem] };
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        actors: { ...cur.actors, [actorId]: nextA },
+        lastResult: { kind: 'memory_added', actorId, memoryId: mem.id },
+      },
+    };
+  }
+  if (op === 'intercept_signal') {
+    const isScene = body.scope === 'scene';
+    const dict = isScene ? cur.scenes : cur.actors;
+    const tid = isScene ? sceneId : actorId;
+    const ent = dict[tid];
+    if (!ent) return { ok: false, code: 'MISSING_ENTITY' };
+    const act = ['drop', 'accelerate', 'dampen'].includes(body.action) ? body.action : 'drop';
+    const res = interceptInFlight(ent.dynamics, String(body.signalId || ''), {
+      action: act,
+      fidelityScale: Number.isFinite(Number(body.fidelityScale)) ? Number(body.fidelityScale) : 0.5,
+    });
+    if (!res.ok) return res;
+    const nextDict = { ...dict, [tid]: { ...ent, dynamics: res.state } };
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        actors: isScene ? cur.actors : nextDict,
+        scenes: isScene ? nextDict : cur.scenes,
+        lastResult: { kind: 'signal_intercepted', action: act, signalId: body.signalId },
+      },
+    };
+  }
+  return null;
+}

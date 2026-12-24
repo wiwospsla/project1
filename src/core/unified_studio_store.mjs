@@ -36,6 +36,7 @@ import {
   compileVibeToPatch,
   describeVibeFromState,
 } from './vibe_compiler.mjs';
+import { applyAuthoringOp } from './studio_authoring_ops.mjs';
 
 export function createEmptyStudioState() {
   const actor = createActorCard({
@@ -95,8 +96,8 @@ export function buildStudioSnapshot(state) {
   const beats = siftDramaticBeats({ actors: actorsArr, scenes: scenesArr, dynState: activeActor?.dynamics });
   const dualLens = activeActor ? projectDualLens(activeActor, activeScene) : null;
   const vibe = describeVibeFromState({ actor: activeActor, scene: activeScene });
-  const inFlight = activeScene ? listInFlightSignals(activeScene.dynamics) : [];
-  const actorInFlight = activeActor ? listInFlightSignals(activeActor.dynamics) : [];
+  const inFlight = activeScene ? listInFlightSignals(activeScene.dynamics).map((s) => ({ ...s, scope: 'scene' })) : [];
+  const actorInFlight = activeActor ? listInFlightSignals(activeActor.dynamics).map((s) => ({ ...s, scope: 'actor' })) : [];
   return {
     ok: true,
     schema: st.schema,
@@ -294,5 +295,7 @@ export function applyStudioAction(state, body = {}) {
     if (!actor) return { ok: false, code: 'UNKNOWN_ACTOR' };
     return { ok: true, scrub: scrubToTick(actor.dynamics, body.tick ?? 0), state: cur };
   }
+  const authored = applyAuthoringOp(cur, op, body, { actorId, sceneId });
+  if (authored) return authored;
   return { ok: false, code: 'UNKNOWN_STUDIO_OP' };
 }
