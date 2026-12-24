@@ -238,22 +238,41 @@ export function synthesizeLocalFallbackTurn(state, playerAction = '') {
   const actText = String(playerAction || '').trim();
   const sig = parseFreeActionSignals(actText);
   const nextScene = sig.moveTo || state.scene;
+  const isDsmp = state.preset === 'dsmp_s2' || String(state.scene || '').startsWith('snow_');
   const loc = DEFAULT_LOCATIONS.find((l) => l.id === nextScene) || { id: nextScene, name: nextScene, desc: '' };
   const npcEntry = sig.speakTo ? state.relationships?.[sig.speakTo] : null;
   const speaker = npcEntry ? npcEntry.name : state.companion;
   const loreHits = retrieveActiveLore(state.lorebook, [actText, loc.name], { maxEntries: 2 });
   const loreNote = loreHits.length ? `\n[世界书触发] ${loreHits[0].content}` : '';
   const isFirst = state.turn === 0 && !actText;
-  const moveNote = sig.moveTo && sig.moveTo !== state.scene ? `你穿过大街小巷来到「${loc.name}」，${loc.desc}` : '';
+  const moveNote = sig.moveTo && sig.moveTo !== state.scene ? `你来到「${loc.name}」，${loc.desc}` : '';
   const itemNote = sig.itemGain ? `你的背包新增了「${sig.itemGain}」。` : '';
   const questNote = sig.questDone ? '对应任务已在任务日志标记完成！' : '';
-  const narration = isFirst
-    ? `风花节暮色漫过蒙德城墙，${speaker}靠在喷泉石栏上朝你眨眼：`
+  const ambientNote = isDsmp
+    ? '北境雪风掠过门缝，各自保留的底牌与传闻悄然移动。'
+    : '周围的风花节人群与传闻随之流动。';
+  const openLine = isDsmp
+    ? `寒风扫过雪屋檐角，${speaker}没有急着拆开那封无署名密信，只冷眼打量门外的新脚印：`
+      + '“可以直接输入任何行动（拆信核验、找 Philza 对账、去议事厅探风声、沉默留白、起博弈台）。”'
+    : `风花节暮色漫过蒙德城墙，${speaker}靠在喷泉石栏上朝你眨眼：`
       + '“有人托我转交一封无名诗签，芙萝拉也在花店等你送最后一束风之花——'
-      + '你可以直接输入任何想做的事（去酒馆/教堂/湖边、藏起诗签、套话、许诺、切角色），绝不限于下方建议！”'
+      + '你可以直接输入任何想做的事（去酒馆/教堂/湖边、藏起诗签、套话、许诺、切角色），绝不限于下方建议！”';
+  const narration = isFirst
+    ? openLine
     : `${moveNote || `你执行了自由行动：「${actText}」。`}${speaker}抬眼接住了你的话头，`
-      + `周围的风花节人群与传闻随之流动。${itemNote}${questNote}${loreNote}\n`
+      + `${ambientNote}${itemNote}${questNote}${loreNote}\n`
       + '（当前为离线规则引擎；接入 LLM Key 或走 NewType v3 代理后自动升为实时无限开放世界剧情）';
+  const choices = isDsmp
+    ? [
+      { label: '与 Philza 私下核对蜡封', action: '找 Philza 私下核对密信蜡封与笔迹', delta: { trust: 5, tension: -2 } },
+      { label: '去议事厅探听外部风声', action: '前往辛迪加议事厅听取多方传闻', delta: { tension: 6 } },
+      { label: '暂扣密信观察谁先沉不住气', action: '暂扣密信保持沉默，观察在场人反应', delta: { tension: 5 } },
+    ]
+    : [
+      { label: '去天使的馈赠打听传闻', action: '前往天使的馈赠听大家议论风花节', delta: { tension: 4 } },
+      { label: '拆开无名诗签追查署名', action: '拆开无名诗签细看背面印记', delta: { trust: 4, tension: 6 } },
+      { label: '去果酒湖栈桥许下约定', action: '前往果酒湖栈桥答应今晚再来', delta: { trust: 7, tension: -3 } },
+    ];
   const relDelta = {};
   if (sig.speakTo) relDelta[sig.speakTo] = 4;
   return {
@@ -261,11 +280,7 @@ export function synthesizeLocalFallbackTurn(state, playerAction = '') {
     mode: 'offline_fallback',
     speaker,
     narration,
-    choices: [
-      { label: '去天使的馈赠打听传闻', action: '前往天使的馈赠听大家议论风花节', delta: { tension: 4 } },
-      { label: '拆开无名诗签追查署名', action: '拆开无名诗签细看背面印记', delta: { trust: 4, tension: 6 } },
-      { label: '去果酒湖栈桥许下约定', action: '前往果酒湖栈桥答应今晚再来', delta: { trust: 7, tension: -3 } },
-    ],
+    choices,
     memoryAdd: actText ? `第${state.turn + 1}回合(${loc.name})：${actText.slice(0, 42)}` : '黄昏开场：拿到无名诗签线索',
     nextScene: sig.moveTo || '',
     companion: npcEntry ? npcEntry.name : '',

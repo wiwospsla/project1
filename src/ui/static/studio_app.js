@@ -34,6 +34,7 @@ function initStudioApp() {
   let extraOut = null;
   let modalOpen = false;
   let modalDock = 'right';
+  const lastOut = { patch: null, vmTrace: null, why: null, scrub: null, compare: null, capsule: null };
 
   const topbar = h('nav', { class: 'st-top-bar', id: 'st-top-bar', 'aria-label': 'P1 工作区切换' });
   const brand = h('span', { class: 'st-brand' }, 'P1 Story Engine · 6 分区');
@@ -115,7 +116,10 @@ function initStudioApp() {
     const p = actionBody ? stPost(actionBody) : stReq('/api/studio/state', { cache: 'no-store' });
     return p.then((d) => {
       snap = d;
-      if (d.actionResult) extraOut = d.actionResult;
+      if (d.actionResult) {
+        Object.keys(lastOut).forEach((k) => { if (d.actionResult[k]) lastOut[k] = d.actionResult[k]; });
+        extraOut = { ...lastOut };
+      }
       if (activeSection !== 'play') renderSection();
       if (d.activeGamelet && modalOpen) renderGameletModal();
     }).catch(() => {});
@@ -302,8 +306,9 @@ function initStudioApp() {
         keywords: trKw.value.trim(), decayPerTick: Number(trDec.value) || 5,
       });
     });
+    const trLbl = (txt, ctrl) => { const w = h('label', { class: 'st-form-lbl' }, txt); w.append(ctrl); return w; };
     const trRow = h('div', { class: 'st-edit-row' });
-    trRow.append(trText, trKind, trKw, trDec);
+    trRow.append(trLbl('痕迹描述', trText), trLbl('类型', trKind), trLbl('触发词', trKw), trLbl('每拍衰变', trDec));
     right.append(trRow, h('div', { class: 'st-row' }, ''));
     right.lastChild.append(trAdd);
 
@@ -354,7 +359,7 @@ function initStudioApp() {
     const right = h('div', { class: 'st-card' });
     right.append(h('h3', {}, '＋ 新增/更新事件页 & VM 执行轨迹'));
     const pgLabel = h('input', { class: 'st-input', placeholder: '事件页名称（如：警戒拉响）' });
-    const pgPri = h('input', { class: 'st-input', type: 'number', value: '50', placeholder: '优先级' });
+    const pgPri = h('input', { class: 'st-input', type: 'number', value: '50', placeholder: '优先级', title: '优先级（数值越大越优先）' });
     const pgTrig = h('select', { class: 'st-select' });
     [['autorun', '自动抢占(autorun)'], ['parallel', '并行(parallel)'], ['action', '交互(action)'], ['touch', '触碰(touch)']].forEach(([v, l]) => {
       pgTrig.append(h('option', { value: v }, l));
@@ -362,12 +367,13 @@ function initStudioApp() {
     const cScope = h('select', { class: 'st-select' });
     [['actor', '角色存量'], ['scene', '场景存量']].forEach(([v, l]) => cScope.append(h('option', { value: v }, l)));
     const cKey = h('input', { class: 'st-input', placeholder: '存量键(arousal/rumor)', value: 'arousal' });
-    const cVal = h('input', { class: 'st-input', type: 'number', value: '50', placeholder: '阈值' });
+    const cVal = h('input', { class: 'st-input', type: 'number', value: '50', placeholder: '阈值', title: '触发阈值' });
     const cmdOp = h('select', { class: 'st-select' });
     [['launch_gamelet', '弹出博弈台'], ['pulse_stock', '增减存量'], ['set_switch', '置位开关'], ['add_trace', '写入痕迹']].forEach(([v, l]) => {
       cmdOp.append(h('option', { value: v }, l));
     });
     const cmdArg = h('input', { class: 'st-input', placeholder: '博弈类型/开关名/痕迹词', value: 'beat_tension' });
+    const cmdDelta = h('input', { class: 'st-input', type: 'number', value: '12', placeholder: '变化量', title: 'pulse_stock 变化量' });
     const savePg = h('button', { type: 'button', class: 'st-btn primary' }, '保存事件页并立即校验');
     savePg.addEventListener('click', () => {
       if (!pgLabel.value.trim()) return;
@@ -385,12 +391,19 @@ function initStudioApp() {
       if (cmdOp.value === 'launch_gamelet') body.gameletType = cmdArg.value.trim() || 'beat_tension';
       else if (cmdOp.value === 'set_switch') body.cmdKey = cmdArg.value.trim() || 'event_flag';
       else if (cmdOp.value === 'add_trace') body.cmdText = cmdArg.value.trim() || pgLabel.value.trim();
-      else if (cmdOp.value === 'pulse_stock') { body.cmdKey = cKey.value.trim() || 'arousal'; body.cmdDelta = 12; }
+      else if (cmdOp.value === 'pulse_stock') {
+        body.cmdKey = cKey.value.trim() || 'arousal';
+        body.cmdDelta = Number(cmdDelta.value) || 12;
+      }
       refresh(body);
     });
-    const r1 = h('div', { class: 'st-edit-row' }); r1.append(pgLabel, pgPri, pgTrig);
-    const r2 = h('div', { class: 'st-edit-row' }); r2.append(cScope, cKey, cVal);
-    const r3 = h('div', { class: 'st-edit-row' }); r3.append(cmdOp, cmdArg);
+    const lblWrap = (txt, ctrl) => { const w = h('label', { class: 'st-form-lbl' }, txt); w.append(ctrl); return w; };
+    const r1 = h('div', { class: 'st-edit-row' });
+    r1.append(lblWrap('事件页名称', pgLabel), lblWrap('优先级', pgPri), lblWrap('触发模式', pgTrig));
+    const r2 = h('div', { class: 'st-edit-row' });
+    r2.append(lblWrap('条件作用域', cScope), lblWrap('存量键', cKey), lblWrap('阈值(>=)', cVal));
+    const r3 = h('div', { class: 'st-edit-row' });
+    r3.append(lblWrap('指令动作', cmdOp), lblWrap('参数(类型/开关/痕迹)', cmdArg), lblWrap('增减值', cmdDelta));
     right.append(r1, r2, r3, h('div', { class: 'st-row' }, ''));
     right.lastChild.append(savePg);
     right.append(h('pre', { class: 'st-pre' }, JSON.stringify(extraOut?.vmTrace || snap?.lastResult || {}, null, 2)));
@@ -433,8 +446,14 @@ function initStudioApp() {
       box.append(row);
       c2.append(box);
     });
-    if (extraOut?.why) c2.append(h('pre', { class: 'st-pre' }, (extraOut.why.summaryLines || []).join('\n') || '暂无变更记录'));
-    if (extraOut?.scrub) c2.append(h('pre', { class: 'st-pre' }, JSON.stringify(extraOut.scrub.snapshot, null, 2)));
+    if (extraOut?.why) {
+      c2.append(h('div', { style: 'font-size:0.7rem;color:#93c5fd;margin-top:6px' }, '因果溯源（Why?）'));
+      c2.append(h('pre', { class: 'st-pre' }, (extraOut.why.summaryLines || []).join('\n') || '暂无变更记录'));
+    }
+    if (extraOut?.scrub) {
+      c2.append(h('div', { style: 'font-size:0.7rem;color:#93c5fd;margin-top:6px' }, `历史快照 t=${extraOut.scrub.tick}`));
+      c2.append(h('pre', { class: 'st-pre' }, JSON.stringify(extraOut.scrub.snapshot, null, 2)));
+    }
 
     const c3 = h('div', { class: 'st-card' });
     c3.append(h('h3', {}, '反事实分叉对比 (Fork Diff)'));
