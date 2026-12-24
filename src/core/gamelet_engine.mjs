@@ -9,10 +9,11 @@
 //   3. beat_tension    : Expression mode (direct/oblique/silence/humor/approach) x tact -> 4 orthogonal curves
 
 import { injectPulse } from './timescale_engine.mjs';
+import { createDuelState, stepDuelTurn, PLAYER_ACTIONS } from './duel_layer_b.mjs';
 
 const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, Math.round(Number(v) * 100) / 100));
 
-export const GAMELET_TYPES = Object.freeze(['progress_clocks', 'wits_duel', 'beat_tension']);
+export const GAMELET_TYPES = Object.freeze(['progress_clocks', 'wits_duel', 'beat_tension', 'tactical_duel']);
 
 // Recommend the best non-binary gamelet from live scene/actor context (zero binary gate).
 export function recommendGamelet({ actors = [], scene = null, intentText = '' } = {}) {
@@ -275,6 +276,68 @@ export function stepBeatTension(g, { mode = 'oblique', tact = 1 } = {}) {
       log: [...g.log, `${spec.note}（分寸×${mult}）`].slice(-16),
     },
     summary: spec.note,
+  };
+}
+
+// 4. Compatible Tactical Duel adapter wrapping existing src/core/duel_layer_b.mjs into non-binary costVectors.
+export function createTacticalDuelGamelet({
+  id = 'g_tactical',
+  title = '战术与资源对峙',
+  seed = 42,
+  playerHp = 20,
+  enemyHp = 20,
+} = {}) {
+  const duel = createDuelState({ seed, playerHp, enemyHp });
+  return {
+    id,
+    type: 'tactical_duel',
+    title,
+    duel,
+    round: 0,
+    settled: false,
+    outcomeTier: 'ongoing',
+    log: [],
+  };
+}
+
+export function stepTacticalDuelGamelet(g, { action = 'GUARD', wager = 0 } = {}) {
+  if (!g || g.type !== 'tactical_duel' || !g.duel) return { ok: false, code: 'INVALID_GAMELET' };
+  const act = String(action || 'GUARD').toUpperCase();
+  if (!Object.values(PLAYER_ACTIONS).includes(act)) return { ok: false, code: 'INVALID_DUEL_ACTION' };
+  const res = stepDuelTurn(g.duel, { action: act, wager: Number(wager) || 0 });
+  if (!res.ok) return { ok: false, code: res.code, summary: res.code };
+  const d = res.state;
+  const pLost = Math.max(0, g.duel.player.hp - d.player.hp);
+  const eLost = Math.max(0, g.duel.enemy.hp - d.enemy.hp);
+  const settled = d.outcome !== null;
+  let outcomeTier = 'ongoing';
+  if (settled) {
+    if (d.outcome === 'DRAW') outcomeTier = 'mutual_attrition';
+    else if (d.outcome === 'WIN') outcomeTier = d.player.hp <= d.player.maxHp * 0.5 ? 'costly_breakthrough' : 'clean_hold';
+    else outcomeTier = d.enemy.hp <= d.enemy.maxHp * 0.5 ? 'contested_retreat' : 'forced_withdrawal';
+  }
+  const costVector = {
+    arousal: 6 + pLost * 2 + eLost,
+    fatigue: act === 'INTERRUPT' ? 10 : (act === 'STRIKE' ? 6 : 4),
+    exposure: (d.player.exposed || 0) * 6,
+    safety: pLost > 0 ? -pLost * 2 : 2,
+    dignity: act === 'GUARD' ? 0 : (eLost > 0 ? 4 : -2),
+  };
+  const note = `第${d.turn}回合 [${act}]：HP ${d.player.hp}/${d.player.maxHp} ⊥ 敌 ${d.enemy.hp}/${d.enemy.maxHp}`
+    + ` · 专注${d.player.focus}${settled ? `（收束=${outcomeTier}）` : ''}`;
+  return {
+    ok: true,
+    costVector,
+    outcomeTier,
+    gamelet: {
+      ...g,
+      duel: d,
+      round: d.turn,
+      settled,
+      outcomeTier,
+      log: [...g.log, note].slice(-16),
+    },
+    summary: note,
   };
 }
 

@@ -514,7 +514,12 @@ function initStudioApp() {
     head.append(ctrl);
 
     const switchRow = h('div', { class: 'st-row' });
-    [['progress_clocks', '多钟竞速'], ['wits_duel', '心理暗出'], ['beat_tension', '张力四曲线']].forEach(([t, l]) => {
+    [
+      ['progress_clocks', '多钟竞速'],
+      ['wits_duel', '心理暗出'],
+      ['beat_tension', '张力四曲线'],
+      ['tactical_duel', '战术对峙'],
+    ].forEach(([t, l]) => {
       const b = h('button', { type: 'button', class: `st-btn${g.type === t ? ' primary' : ''}` }, l);
       b.addEventListener('click', () => refresh({ op: 'launch_gamelet', type: t }));
       switchRow.append(b);
@@ -556,6 +561,17 @@ function initStudioApp() {
       [['direct', '直说'], ['oblique', '绕弯'], ['silence', '沉默'], ['humor', '幽默'], ['approach', '逼近']].forEach(([mv, lbl]) => {
         const b = h('button', { type: 'button', class: 'st-btn' }, lbl);
         b.addEventListener('click', () => refresh({ op: 'step_gamelet', mode: mv, tact: 1 }));
+        mr.append(b);
+      });
+      box.append(mr);
+    } else if (g.type === 'tactical_duel' && g.duel) {
+      const d = g.duel;
+      box.append(h('div', { class: 'st-pill', style: 'margin-bottom:6px' },
+        `HP ${d.player.hp}/${d.player.maxHp} ⊥ 敌 ${d.enemy.hp}/${d.enemy.maxHp} · 专注${d.player.focus} · 意图=${d.enemy.intent}`));
+      const mr = h('div', { class: 'st-row' });
+      [['STRIKE', '进攻'], ['GUARD', '稳守'], ['INTERRUPT', '打断']].forEach(([mv, lbl]) => {
+        const b = h('button', { type: 'button', class: 'st-btn' }, lbl);
+        b.addEventListener('click', () => refresh({ op: 'step_gamelet', action: mv }));
         mr.append(b);
       });
       box.append(mr);

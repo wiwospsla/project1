@@ -17,6 +17,8 @@ import {
   stepWitsDuel,
   createBeatTensionGamelet,
   stepBeatTension,
+  createTacticalDuelGamelet,
+  stepTacticalDuelGamelet,
   applyGameletVectorToActor,
 } from './gamelet_engine.mjs';
 import {
@@ -233,14 +235,16 @@ export function applyStudioAction(state, body = {}) {
   if (op === 'launch_gamelet') {
     const type = String(body.type || 'progress_clocks');
     const g = type === 'wits_duel' ? createWitsDuelGamelet()
-      : (type === 'beat_tension' ? createBeatTensionGamelet() : createClocksGamelet());
+      : (type === 'beat_tension' ? createBeatTensionGamelet()
+        : (type === 'tactical_duel' ? createTacticalDuelGamelet() : createClocksGamelet()));
     return { ok: true, state: { ...cur, activeGamelet: g } };
   }
   if (op === 'step_gamelet') {
     const g = cur.activeGamelet;
     if (!g) return { ok: false, code: 'NO_ACTIVE_GAMELET' };
     const r = g.type === 'wits_duel' ? stepWitsDuel(g, body)
-      : (g.type === 'beat_tension' ? stepBeatTension(g, body) : stepClocksGamelet(g, body));
+      : (g.type === 'beat_tension' ? stepBeatTension(g, body)
+        : (g.type === 'tactical_duel' ? stepTacticalDuelGamelet(g, body) : stepClocksGamelet(g, body)));
     if (!r.ok) return r;
     const actor = cur.actors[actorId];
     const applied = actor ? applyGameletVectorToActor(actor, r.costVector, { reason: g.type }) : null;

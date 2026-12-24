@@ -18,6 +18,8 @@ import {
   stepWitsDuel,
   createBeatTensionGamelet,
   stepBeatTension,
+  createTacticalDuelGamelet,
+  stepTacticalDuelGamelet,
   applyGameletVectorToActor,
 } from '../src/core/gamelet_engine.mjs';
 import {
@@ -140,4 +142,21 @@ test('M4-1 non-binary gamelets (Progress Clocks, Wits Duel, Beat Tension) emit c
   const applied = applyGameletVectorToActor(actor, s1.costVector, { reason: 'devils_bargain' });
   assert.ok(applied.actor.dynamics.stocks['oc_g.exposure'].value > 20);
   assert.ok(applied.relationAfter.debt > 0);
+});
+
+test('M4-2 tactical_duel adapter wraps duel_layer_b into non-binary costVectors', () => {
+  const g0 = createTacticalDuelGamelet({ seed: 7, playerHp: 20, enemyHp: 8 });
+  const s1 = stepTacticalDuelGamelet(g0, { action: 'GUARD' });
+  assert.equal(s1.ok, true);
+  assert.equal(s1.gamelet.round, 1);
+  assert.ok(s1.costVector.fatigue > 0 && s1.costVector.arousal > 0);
+
+  const s2 = stepTacticalDuelGamelet(s1.gamelet, { action: 'STRIKE' });
+  assert.equal(s2.ok, true);
+  const s3 = stepTacticalDuelGamelet(s2.gamelet, { action: 'STRIKE' });
+  assert.equal(s3.ok, true);
+  assert.equal(s3.gamelet.settled, true);
+  assert.notEqual(s3.outcomeTier, 'win', 'must map duel outcome to non-binary tier');
+  assert.notEqual(s3.outcomeTier, 'lose', 'must map duel outcome to non-binary tier');
+  assert.ok(['clean_hold', 'costly_breakthrough', 'mutual_attrition', 'contested_retreat', 'forced_withdrawal'].includes(s3.outcomeTier));
 });
