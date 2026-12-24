@@ -35,6 +35,8 @@ function initStudioApp() {
   let modalOpen = false;
   let modalDock = 'right';
   let povMode = 'god';
+  let noticeMsg = '';
+  let noticeKind = 'info';
   const lastOut = { patch: null, vmTrace: null, why: null, scrub: null, compare: null, capsule: null };
 
   const topbar = h('nav', { class: 'st-top-bar', id: 'st-top-bar', 'aria-label': 'P1 工作区切换' });
@@ -68,14 +70,32 @@ function initStudioApp() {
   topbar.append(brand, tabs, gameletTrigger);
 
   const castStrip = h('div', { class: 'st-cast-strip', id: 'st-cast-strip' });
+  const noticeBar = h('div', { class: 'st-notice-bar', id: 'st-notice-bar', hidden: '' });
   const panelHost = h('div', { class: 'st-panel-host', id: 'st-panel-host', hidden: '' });
   const modalHost = h('div', { id: 'st-gamelet-host' });
 
   // Insert clean single-row bar at the top of #theater without removing existing stage DOM.
   host.prepend(panelHost);
   host.prepend(castStrip);
+  host.prepend(noticeBar);
   host.prepend(topbar);
   document.body.append(modalHost);
+
+  function showNotice(msg, kind = 'warn') {
+    noticeMsg = String(msg || '').trim();
+    noticeKind = kind;
+    noticeBar.replaceChildren();
+    if (!noticeMsg) {
+      noticeBar.hidden = true;
+      return;
+    }
+    noticeBar.className = `st-notice-bar is-${kind}`;
+    noticeBar.append(h('span', {}, noticeMsg));
+    const close = h('button', { type: 'button', class: 'st-mini-btn' }, '知道了');
+    close.addEventListener('click', () => showNotice(''));
+    noticeBar.append(close);
+    noticeBar.hidden = false;
+  }
 
   function renderCastStrip() {
     castStrip.replaceChildren();
@@ -179,10 +199,24 @@ function initStudioApp() {
         Object.keys(lastOut).forEach((k) => { if (d.actionResult[k]) lastOut[k] = d.actionResult[k]; });
         extraOut = { ...lastOut };
       }
+      if (d.lastResult?.kind === 'scene_traveled') {
+        const trNote = d.lastResult.triggeredCount > 0 ? `，唤醒了 ${d.lastResult.triggeredCount} 条记忆/痕迹` : '';
+        showNotice(`已沿路径前往目标场景 · 推进 ${d.lastResult.costTicks} 拍（背景衰变已同步）${trNote}`, 'ok');
+      } else if (actionBody) {
+        showNotice('');
+      }
       renderCastStrip();
       if (activeSection !== 'play') renderSection();
       if (d.activeGamelet && modalOpen) renderGameletModal();
-    }).catch(() => {});
+    }).catch((err) => {
+      const code = String(err?.message || 'REQUEST_FAILED');
+      const friendly = code === 'EXIT_LOCKED'
+        ? '该路径当前被封锁开关锁住：请先在对应场景/全局关闭封锁开关后再前往。'
+        : (code === 'EXIT_NOT_CONNECTED' ? '这两个场景之间还没有连接路径。'
+          : (code === 'INVALID_CAPSULE' ? '灵魂胶囊格式无效（需要 p1.oc_core_capsule.v1）。'
+            : `操作未完成：${code}`));
+      showNotice(friendly, 'warn');
+    });
   }
 
   function renderStockGrid(stocks = {}) {
