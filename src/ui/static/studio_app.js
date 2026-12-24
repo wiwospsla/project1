@@ -346,6 +346,7 @@ function initStudioApp() {
       `校验=${snap?.lint?.ok ? 'PASS' : 'ERR'} (${snap?.lint?.issueCount || 0})`));
     (snap?.vmMatch?.evaluated || []).forEach((ev) => {
       const hit = snap.vmMatch.winner?.id === ev.id;
+      const fullPg = (snap?.pages || []).find((p) => p.id === ev.id);
       const box = h('div', { class: `st-beat${hit ? ' high' : ''}` });
       const top = h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:6px' });
       top.append(h('span', {}, `P${ev.priority} · ${ev.label} [${ev.trigger}] · ${ev.ok ? (hit ? '命中执行' : '条件满足') : '未满足'}`));
@@ -353,6 +354,40 @@ function initStudioApp() {
       del.addEventListener('click', () => refresh({ op: 'delete_page', id: ev.id }));
       top.append(del);
       box.append(top);
+      const condObj = fullPg?.condition || {};
+      const condTag = condObj.all ? `all(${condObj.all.length})` : (condObj.any ? `any(${condObj.any.length})` : (condObj.not ? 'not(...)' : (condObj.stockCmp ? `${condObj.stockCmp.scope}.${condObj.stockCmp.key}${condObj.stockCmp.op}${condObj.stockCmp.value}` : '无条件')));
+      const cmdList = fullPg?.commands || [];
+      box.append(h('div', { style: 'font-size:0.7rem;color:#94a3b8;margin-top:3px' }, `条件=${condTag} · 指令数=${cmdList.length}`));
+      cmdList.forEach((cmd, idx) => {
+        const cr = h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:0.7rem;color:#cbd5e1;margin-top:2px' });
+        const desc = cmd.op === 'launch_gamelet' ? `博弈(${cmd.gameletType})`
+          : (cmd.op === 'pulse_stock' ? `存量(${cmd.key}${cmd.delta >= 0 ? '+' : ''}${cmd.delta})`
+            : (cmd.op === 'set_switch' ? `开关(${cmd.key}=${cmd.value})`
+              : (cmd.op === 'add_trace' ? `痕迹(${cmd.text})` : cmd.op)));
+        cr.append(h('span', {}, `  ${idx + 1}. ${desc}`));
+        const rmb = h('button', { type: 'button', class: 'st-mini-btn' }, '×');
+        rmb.addEventListener('click', () => refresh({ op: 'remove_page_cmd', id: ev.id, index: idx }));
+        cr.append(rmb);
+        box.append(cr);
+      });
+      const addCr = h('div', { class: 'st-row', style: 'margin-top:5px;margin-bottom:0' });
+      const acSel = h('select', { class: 'st-select', style: 'font-size:0.7rem;padding:2px 4px' });
+      [['set_switch', '+开关'], ['pulse_stock', '+张力(+10)'], ['add_trace', '+痕迹'], ['launch_gamelet', '+博弈']].forEach(([v, l]) => {
+        acSel.append(h('option', { value: v }, l));
+      });
+      const acArg = h('input', { class: 'st-input', placeholder: '开关名/痕迹/博弈类型', style: 'font-size:0.7rem;padding:2px 6px;width:130px' });
+      const acBtn = h('button', { type: 'button', class: 'st-btn', style: 'font-size:0.7rem;padding:2px 8px' }, '追加指令');
+      acBtn.addEventListener('click', () => {
+        const arg = acArg.value.trim();
+        const body = { op: 'append_page_cmd', id: ev.id, cmdOp: acSel.value };
+        if (acSel.value === 'set_switch') body.cmdKey = arg || 'flag_on';
+        else if (acSel.value === 'pulse_stock') { body.cmdKey = arg || 'arousal'; body.cmdDelta = 10; }
+        else if (acSel.value === 'add_trace') body.cmdText = arg || `${ev.label}留痕`;
+        else if (acSel.value === 'launch_gamelet') body.gameletType = arg || 'beat_tension';
+        refresh(body);
+      });
+      addCr.append(acSel, acArg, acBtn);
+      box.append(addCr);
       left.append(box);
     });
 
@@ -368,6 +403,10 @@ function initStudioApp() {
     [['actor', '角色存量'], ['scene', '场景存量']].forEach(([v, l]) => cScope.append(h('option', { value: v }, l)));
     const cKey = h('input', { class: 'st-input', placeholder: '存量键(arousal/rumor)', value: 'arousal' });
     const cVal = h('input', { class: 'st-input', type: 'number', value: '50', placeholder: '阈值', title: '触发阈值' });
+    const cMode = h('select', { class: 'st-select' });
+    [['all', '全部满足(all)'], ['any', '任一满足(any)'], ['not', '取反(not)']].forEach(([v, l]) => cMode.append(h('option', { value: v }, l)));
+    const cKey2 = h('input', { class: 'st-input', placeholder: '可选第2条件键(如 rumor)' });
+    const cVal2 = h('input', { class: 'st-input', type: 'number', value: '', placeholder: '阈值2' });
     const cmdOp = h('select', { class: 'st-select' });
     [['launch_gamelet', '弹出博弈台'], ['pulse_stock', '增减存量'], ['set_switch', '置位开关'], ['add_trace', '写入痕迹']].forEach(([v, l]) => {
       cmdOp.append(h('option', { value: v }, l));
@@ -377,11 +416,20 @@ function initStudioApp() {
     const savePg = h('button', { type: 'button', class: 'st-btn primary' }, '保存事件页并立即校验');
     savePg.addEventListener('click', () => {
       if (!pgLabel.value.trim()) return;
+      const condItems = [];
+      if (cKey.value.trim() && cVal.value !== '') {
+        condItems.push({ scope: cScope.value, key: cKey.value.trim(), op: '>=', value: Number(cVal.value) || 0 });
+      }
+      if (cKey2.value.trim() && cVal2.value !== '') {
+        condItems.push({ scope: cScope.value === 'scene' ? 'actor' : 'scene', key: cKey2.value.trim(), op: '>=', value: Number(cVal2.value) || 0 });
+      }
       const body = {
         op: 'upsert_page',
         label: pgLabel.value.trim(),
         priority: Number(pgPri.value) || 30,
         trigger: pgTrig.value,
+        condMode: cMode.value,
+        condItems,
         condScope: cScope.value,
         condKey: cKey.value.trim(),
         condOp: '>=',
@@ -401,10 +449,12 @@ function initStudioApp() {
     const r1 = h('div', { class: 'st-edit-row' });
     r1.append(lblWrap('事件页名称', pgLabel), lblWrap('优先级', pgPri), lblWrap('触发模式', pgTrig));
     const r2 = h('div', { class: 'st-edit-row' });
-    r2.append(lblWrap('条件作用域', cScope), lblWrap('存量键', cKey), lblWrap('阈值(>=)', cVal));
+    r2.append(lblWrap('条件作用域', cScope), lblWrap('存量键1', cKey), lblWrap('阈值1(>=)', cVal));
+    const r2b = h('div', { class: 'st-edit-row' });
+    r2b.append(lblWrap('条件组合', cMode), lblWrap('可选键2(反域)', cKey2), lblWrap('阈值2(>=)', cVal2));
     const r3 = h('div', { class: 'st-edit-row' });
     r3.append(lblWrap('指令动作', cmdOp), lblWrap('参数(类型/开关/痕迹)', cmdArg), lblWrap('增减值', cmdDelta));
-    right.append(r1, r2, r3, h('div', { class: 'st-row' }, ''));
+    right.append(r1, r2, r2b, r3, h('div', { class: 'st-row' }, ''));
     right.lastChild.append(savePg);
     right.append(h('pre', { class: 'st-pre' }, JSON.stringify(extraOut?.vmTrace || snap?.lastResult || {}, null, 2)));
     wrap.append(left, right);
@@ -456,7 +506,10 @@ function initStudioApp() {
     c2.append(h('div', { class: 'st-beat' }, `在途延迟信号：${snap?.inFlight?.length || 0} 条`));
     (snap?.inFlight || []).slice(0, 5).forEach((sig) => {
       const box = h('div', { class: 'st-beat' });
-      box.append(h('div', {}, `${sig.from} → ${sig.to} (${sig.channel}) · Δ${sig.amount} · ETA=${sig.etaTicks}拍`));
+      const amtFmt = Math.round(Number(sig.amount || 0) * 10) / 10;
+      const fromShort = String(sig.from || '').split('.')[1] || sig.from;
+      const toShort = String(sig.to || '').split('.')[1] || sig.to;
+      box.append(h('div', {}, `${fromShort} → ${toShort} (${sig.channel}) · Δ${amtFmt >= 0 ? '+' : ''}${amtFmt} · ETA=${sig.etaTicks}拍`));
       const row = h('div', { class: 'st-row', style: 'margin-top:4px;margin-bottom:0' });
       [['drop', '拦截'], ['accelerate', '加速'], ['dampen', '削弱']].forEach(([act, lbl]) => {
         const b = h('button', { type: 'button', class: 'st-btn' }, lbl);

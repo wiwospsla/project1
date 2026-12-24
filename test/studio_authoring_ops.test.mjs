@@ -111,3 +111,51 @@ test('STUDIO-AUTH-4 saves, switches, and deletes AU branches without cross-branc
   assert.equal(del.ok, true);
   assert.equal(del.state.auBranches.length, 0);
 });
+
+test('STUDIO-AUTH-5 supports multi-command pages and all/any/not condition trees', () => {
+  let st = createEmptyStudioState();
+  const up = applyStudioAction(st, {
+    op: 'upsert_page',
+    id: 'pg_combo',
+    label: '复合条件页',
+    priority: 80,
+    trigger: 'autorun',
+    condMode: 'all',
+    condItems: [
+      { scope: 'actor', key: 'arousal', op: '>=', value: 15 },
+      { scope: 'scene', key: 'rumor', op: '>=', value: 10 },
+    ],
+    cmdOp: 'set_switch',
+    cmdKey: 'combo_step1',
+    cmdValue: true,
+  });
+  assert.equal(up.ok, true);
+  st = up.state;
+
+  const app = applyStudioAction(st, {
+    op: 'append_page_cmd', id: 'pg_combo', cmdOp: 'add_trace', cmdText: '事件页留下的新痕',
+  });
+  assert.equal(app.ok, true);
+  st = app.state;
+  const pg = st.pages.find((p) => p.id === 'pg_combo');
+  assert.equal(pg.condition.all.length, 2);
+  assert.equal(pg.commands.length, 2);
+
+  const run = applyStudioAction(st, { op: 'run_vm' });
+  assert.equal(run.ok, true);
+  assert.equal(run.state.switches.combo_step1, true);
+  assert.ok(run.state.scenes.sc_1.traces.some((t) => t.text === '事件页留下的新痕'));
+
+  const rm = applyStudioAction(run.state, { op: 'remove_page_cmd', id: 'pg_combo', index: 0 });
+  assert.equal(rm.ok, true);
+  assert.equal(rm.state.pages.find((p) => p.id === 'pg_combo').commands.length, 1);
+
+  // Verify `not` condition wrapper works cleanly
+  const neg = applyStudioAction(rm.state, {
+    op: 'upsert_page', id: 'pg_not', label: '非高张力页', priority: 90,
+    condMode: 'not', condScope: 'actor', condKey: 'arousal', condVal: 90,
+  });
+  assert.equal(neg.ok, true);
+  assert.ok(neg.state.pages.find((p) => p.id === 'pg_not').condition.not);
+  assert.equal(buildStudioSnapshot(neg.state).vmMatch.winner.id, 'pg_not');
+});

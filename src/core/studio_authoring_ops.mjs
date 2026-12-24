@@ -57,20 +57,58 @@ export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
     const condScope = body.condScope === 'scene' ? 'scene' : 'actor';
     const condVal = Number(body.condVal);
     const condOp = ['>=', '>', '<=', '<', '=='].includes(body.condOp) ? body.condOp : '>=';
-    const condition = condKey && Number.isFinite(condVal)
-      ? {
-        stockCmp: {
-          scope: condScope,
-          targetId: condScope === 'scene' ? sceneId : actorId,
-          key: condKey,
-          op: condOp,
-          value: condVal,
-        },
+    const normalizeCondition = (raw) => {
+      if (!raw || typeof raw !== 'object') return {};
+      if (Array.isArray(raw.all)) return { all: raw.all.map(normalizeCondition).filter((x) => Object.keys(x).length > 0) };
+      if (Array.isArray(raw.any)) return { any: raw.any.map(normalizeCondition).filter((x) => Object.keys(x).length > 0) };
+      if (raw.not && typeof raw.not === 'object') return { not: normalizeCondition(raw.not) };
+      return raw;
+    };
+    const buildSingleCond = (c) => {
+      if (!c || typeof c !== 'object') return null;
+      const ck = String(c.key || '').trim();
+      const cv = Number(c.value);
+      if (!ck || !Number.isFinite(cv)) return null;
+      const cs = c.scope === 'scene' ? 'scene' : 'actor';
+      const co = ['>=', '>', '<=', '<', '=='].includes(c.op) ? c.op : '>=';
+      return { stockCmp: { scope: cs, targetId: cs === 'scene' ? sceneId : actorId, key: ck, op: co, value: cv } };
+    };
+    let condition = {};
+    if (body.condition && typeof body.condition === 'object' && Object.keys(body.condition).length > 0) {
+      condition = normalizeCondition(body.condition);
+    } else if (Array.isArray(body.condItems) && body.condItems.length > 0) {
+      const built = body.condItems.map(buildSingleCond).filter(Boolean);
+      const comb = ['all', 'any', 'not'].includes(body.condMode) ? body.condMode : 'all';
+      if (built.length === 1 && comb !== 'not') condition = built[0];
+      else if (built.length > 0 && comb === 'not') condition = { not: built[0] };
+      else if (built.length > 0) condition = { [comb]: built };
+    } else if (condKey && Number.isFinite(condVal)) {
+      const targetId = condScope === 'scene' ? sceneId : actorId;
+      const single = { stockCmp: { scope: condScope, targetId, key: condKey, op: condOp, value: condVal } };
+      condition = body.condMode === 'not' ? { not: single } : single;
+    }
+    const buildCmd = (c) => {
+      if (!c || typeof c !== 'object') return null;
+      const opName = String(c.op || '').trim();
+      if (opName === 'launch_gamelet') {
+        return { op: 'launch_gamelet', gameletType: c.gameletType || 'beat_tension', title: c.title || label };
       }
-      : (body.condition && typeof body.condition === 'object' ? body.condition : {});
+      if (opName === 'pulse_stock') {
+        const sc = c.scope === 'scene' ? 'scene' : condScope;
+        return {
+          op: 'pulse_stock', scope: sc, targetId: c.targetId || (sc === 'scene' ? sceneId : actorId),
+          key: c.key || 'arousal', delta: Number(c.delta) || 10, reason: c.reason || label,
+        };
+      }
+      if (opName === 'set_switch' && c.key) return { op: 'set_switch', key: String(c.key), value: c.value !== false };
+      if (opName === 'add_trace' && c.text) {
+        return { op: 'add_trace', sceneId: c.sceneId || sceneId, text: String(c.text), kind: c.kind || 'event_mark' };
+      }
+      return opName ? c : null;
+    };
     const cmdType = String(body.cmdOp || 'none').trim();
     const commands = Array.isArray(body.commands)
-      ? body.commands
+      ? body.commands.map(buildCmd).filter(Boolean)
       : (cmdType === 'launch_gamelet'
         ? [{ op: 'launch_gamelet', gameletType: body.gameletType || 'beat_tension', title: label }]
         : (cmdType === 'pulse_stock'
@@ -90,7 +128,54 @@ export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
       state: {
         ...cur,
         pages: [...rest, nextPage],
-        lastResult: { kind: 'page_saved', pageId: id },
+        lastResult: { kind: 'page_saved', pageId: id, cmdCount: commands.length },
+      },
+    };
+  }
+  if (op === 'append_page_cmd') {
+    const id = String(body.id || '').trim();
+    const pages = cur.pages || [];
+    const target = pages.find((p) => p.id === id);
+    if (!target) return { ok: false, code: 'UNKNOWN_PAGE' };
+    const cmdType = String(body.cmdOp || '').trim();
+    const cmd = cmdType === 'launch_gamelet'
+      ? { op: 'launch_gamelet', gameletType: body.gameletType || 'beat_tension', title: target.label }
+      : (cmdType === 'pulse_stock'
+        ? {
+          op: 'pulse_stock', scope: body.cmdScope === 'scene' ? 'scene' : 'actor',
+          targetId: body.cmdScope === 'scene' ? sceneId : actorId,
+          key: body.cmdKey || 'arousal', delta: Number(body.cmdDelta) || 10, reason: target.label,
+        }
+        : (cmdType === 'set_switch' && body.cmdKey
+          ? { op: 'set_switch', key: String(body.cmdKey), value: body.cmdValue !== false }
+          : (cmdType === 'add_trace' && body.cmdText
+            ? { op: 'add_trace', sceneId, text: String(body.cmdText), kind: 'event_mark' }
+            : null)));
+    if (!cmd) return { ok: false, code: 'INVALID_CMD' };
+    const updated = { ...target, commands: [...(target.commands || []), cmd] };
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        pages: pages.map((p) => (p.id === id ? updated : p)),
+        lastResult: { kind: 'page_cmd_appended', pageId: id, cmdCount: updated.commands.length },
+      },
+    };
+  }
+  if (op === 'remove_page_cmd') {
+    const id = String(body.id || '').trim();
+    const idx = Math.trunc(Number(body.index));
+    const pages = cur.pages || [];
+    const target = pages.find((p) => p.id === id);
+    if (!target) return { ok: false, code: 'UNKNOWN_PAGE' };
+    const nextCmds = (target.commands || []).filter((_, i) => i !== idx);
+    const updated = { ...target, commands: nextCmds };
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        pages: pages.map((p) => (p.id === id ? updated : p)),
+        lastResult: { kind: 'page_cmd_removed', pageId: id, cmdCount: nextCmds.length },
       },
     };
   }
