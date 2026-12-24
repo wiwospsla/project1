@@ -13,6 +13,8 @@ import { createDefaultWorldSim } from '../src/core/world_sim_plus.mjs';
 import { createDefaultWindblumeEmergence } from '../src/core/emergence_engine.mjs';
 import { createDirectorState } from '../src/core/event_director.mjs';
 import { createStoryProcessState } from '../src/core/story_process.mjs';
+import { createFestivalState } from '../src/core/festival_kernel.mjs';
+import { createDuelState } from '../src/core/duel_layer_b.mjs';
 
 test('GEAR-BUS-1 resolves highest-priority RPG Maker event page and isolates self-switches', () => {
   const pages = defaultEventPages();
@@ -38,22 +40,33 @@ test('GEAR-BUS-1 resolves highest-priority RPG Maker event page and isolates sel
   );
 });
 
-test('GEAR-BUS-2 drives all 5 P1 engines in one deterministic low-compute turn incl. DSMP steering', () => {
-  const rp = { ...createRpWorldState(), preset: 'dsmp_s2', scene: 'snow_cabin', tension: 72, companion: 'Technoblade' };
+test('GEAR-BUS-2 drives all 7 P1 engines in one deterministic low-compute turn incl. DSMP steering', () => {
+  const rp = {
+    ...createRpWorldState(),
+    preset: 'dsmp_s2',
+    scene: 'snow_cabin',
+    variables: { trust: 65, tension: 72, coins: 40 },
+    companion: 'Technoblade',
+  };
   const out = runGearBusTurn({
     rpState: rp,
     simState: createDefaultWorldSim(),
     emergenceState: createDefaultWindblumeEmergence(),
     directorState: createDirectorState(),
-    storyProcessState: createStoryProcessState(),
+    storyProcessState: createStoryProcessState('dsmp_s2'),
+    festivalState: createFestivalState({ seed: 42 }),
+    duelState: createDuelState({ seed: 42 }),
     gearState: createGearState(),
     playerAction: '质问北境雪屋的密信真相',
   });
   assert.equal(out.ok, true);
-  assert.equal(out.gearTrace.gearsTurned, 5);
+  assert.equal(out.gearTrace.gearsTurned, 7);
+  assert.equal(out.gearState.variables.tension, 72);
   assert.equal(out.activePage.id, 'page_tension_crisis');
   assert.equal(out.gearState.switches.crisis_alert, true);
   assert.equal(out.gearState.selfSwitches[makeSelfSwitchKey('snow_cabin', 'scene_director', 'B')], true);
   assert.ok(out.compactSteeringBlock.includes('高张力自动抢占危机页'));
+  assert.ok(out.compactSteeringBlock.includes('承诺账本(festival)='));
+  assert.ok(out.compactSteeringBlock.includes('博弈账本(duel)='));
   assert.ok(out.storySteering.length > 0, 'DSMP preset must also receive story_process steering');
 });

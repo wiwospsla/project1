@@ -1924,5 +1924,75 @@ function initVisualDatabase() {
     if (ev.key === 'F9') { ev.preventDefault(); overlay.hidden ? openDb() : closeDb(); }
     if (ev.key === 'Escape' && !overlay.hidden) { ev.preventDefault(); closeDb(); }
   });
+  initStudioWorkbench({ overlay, setTab: (tabId) => {
+    activeTab = tabId;
+    selIdx = 0;
+    overlay.querySelectorAll('[data-db-tab]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.dbTab === tabId ? 'true' : 'false'));
+    overlay.hidden = false;
+    loadDb();
+  } });
+}
+
+function initStudioWorkbench({ setTab } = {}) {
+  const shell = $('rm-studio-shell');
+  if (!shell) return;
+  const setText = (id, text) => { if ($(id)) $(id).textContent = String(text ?? ''); };
+  const refreshInspector = async () => {
+    try {
+      const [gear, sp] = await Promise.all([
+        req('/api/gear/flow', { cache: 'no-store' }),
+        req('/api/story-process/state', { cache: 'no-store' }),
+      ]);
+      const pg = gear?.activePage;
+      const v = gear?.variables || {};
+      const swOn = Object.keys(gear?.switches || {}).filter((k) => gear.switches[k] === true);
+      const selfOn = Object.keys(gear?.selfSwitches || {}).filter((k) => gear.selfSwitches[k] === true);
+      const steps = (gear?.lastTrace?.steps || []).map((s) => s.gear);
+      setText('studio-active-page', pg ? `${pg.label} [${pg.trigger}] (P=${pg.priority})` : '无命中事件页');
+      setText('studio-vars', `变量: turn=${v.turn ?? 0} · trust=${v.trust ?? 0} · tension=${v.tension ?? 0} · world=${v.world_turns ?? 0}`);
+      setText('studio-switches', `开关: ${swOn.length ? swOn.join(', ') : '无'}`);
+      setText('studio-self-switches', `独立开关: ${selfOn.length ? selfOn.join(', ') : '无'}`);
+      setText('studio-gear-chain', steps.length ? steps.join(' → ') : '尚未运行回合（发送一句行动即驱动全部 7 引擎）');
+      const listEl = $('studio-page-list');
+      if (listEl) {
+        listEl.replaceChildren(...(gear?.pages || []).map((p) => {
+          const row = el('div', `P${p.priority} · ${p.label} (${p.trigger})`, {
+            class: `rm-page-row${pg && pg.id === p.id ? ' is-hit' : ''}`,
+          });
+          return row;
+        }));
+      }
+      const spObj = sp?.storyProcess || {};
+      const modeLbl = spObj.structureMode === 'kishotenketsu' ? '起承转合' : '冲突升级';
+      const sgOk = sp?.audit?.storyGridOk ? '五诫✓' : '五诫缺';
+      setText('studio-story-meta', `预设=${spObj.preset || 'windblume'} · ${modeLbl} · ${sgOk} · 伏笔${sp?.audit?.openGunCount ?? 0}`);
+      setText('studio-sb-scene', `场景: ${gear?.sceneId || '—'}`);
+      setText('studio-sb-page', `事件页: ${pg ? pg.label : '—'}`);
+      setText('studio-sb-gears', `齿轮: ${steps.length || 7} 引擎`);
+      setText('studio-sb-mode', `模式: ${modeLbl} / ${spObj.syuzhetMode || '—'}`);
+    } catch {
+      setText('studio-active-page', '读取齿轮流失败');
+    }
+  };
+  document.querySelectorAll('[data-studio-go]').forEach((btn) => {
+    onClick(btn, () => {
+      const target = String(btn.dataset.studioGo || '');
+      if (target.startsWith('db:') && typeof setTab === 'function') setTab(target.slice(3));
+    });
+  });
+  document.querySelectorAll('[data-studio-view]').forEach((btn) => {
+    onClick(btn, () => {
+      const view = String(btn.dataset.studioView || 'orange');
+      const tab = document.querySelector(`[data-p1-view="${view}"]`);
+      if (tab) tab.click();
+      document.querySelectorAll('[data-studio-view]').forEach((b) => b.classList.toggle('is-active', b === btn));
+    });
+  });
+  if ($('studio-btn-proj')) onClick($('studio-btn-proj'), () => $('btn-open-projects')?.click());
+  if ($('studio-btn-refresh')) onClick($('studio-btn-refresh'), refreshInspector);
+  if ($('btn-orange-send')) onClick($('btn-orange-send'), () => setTimeout(refreshInspector, 1200));
+  if ($('btn-preset-wind')) onClick($('btn-preset-wind'), () => setTimeout(refreshInspector, 600));
+  if ($('btn-preset-dsmp')) onClick($('btn-preset-dsmp'), () => setTimeout(refreshInspector, 600));
+  refreshInspector();
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true }); else init();

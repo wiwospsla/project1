@@ -13,6 +13,8 @@ import { injectTextIntoSim, stepWorldSim } from './world_sim_plus.mjs';
 import { createEventWorld } from './rpgmaker_events.mjs';
 import { runSemanticScene } from './rpgmaker_plus.mjs';
 import { compileStorySteeringBlock } from './story_process.mjs';
+import { computeFestivalHash, projectFestivalView } from './festival_kernel.mjs';
+import { computeDuelHash } from './duel_layer_b.mjs';
 
 const VALID_SELF_KEYS = new Set(['A', 'B', 'C', 'D']);
 
@@ -142,11 +144,18 @@ export function syncRpIntoGear(gearState, rpState) {
   const rels = Object.values(rpState?.relationships || {});
   const compName = rpState?.companion || '';
   const activeNpc = rels.find((n) => n?.name === compName) || rels[0] || null;
+  const rpVars = rpState?.variables || {};
+  const trustVal = Number.isFinite(Number(activeNpc?.trust))
+    ? Number(activeNpc.trust)
+    : (Number.isFinite(Number(rpVars.trust)) ? Number(rpVars.trust) : (Number(gearState.variables?.trust) || 0));
+  const tensionVal = Number.isFinite(Number(rpVars.tension))
+    ? Number(rpVars.tension)
+    : (Number.isFinite(Number(rpState?.tension)) ? Number(rpState.tension) : (Number(gearState.variables?.tension) || 0));
   const vars = {
     ...(gearState.variables || {}),
     turn: Number(rpState?.turn) || 0,
-    tension: Number(rpState?.tension) || 0,
-    trust: Number(activeNpc?.trust) || Number(gearState.variables?.trust) || 0,
+    tension: tensionVal,
+    trust: trustVal,
   };
   return {
     ...gearState,
@@ -161,6 +170,8 @@ export function runGearBusTurn({
   emergenceState,
   directorState,
   storyProcessState,
+  festivalState = null,
+  duelState = null,
   gearState,
   playerAction = '',
   actorId = '',
@@ -256,7 +267,41 @@ export function runGearBusTurn({
     });
   }
 
-  // 5) Story Process: compile steering block UNIFORMLY for ALL presets (no DSMP exclusion!).
+  // 5) Festival Ledger & Duel Layer B read-only deterministic projections (low-compute grounding).
+  let festivalDigest = null;
+  if (festivalState && typeof festivalState === 'object') {
+    const fView = projectFestivalView(festivalState, { viewerId: actorId || 'player' });
+    const factCount = Array.isArray(festivalState.facts) ? festivalState.facts.length : 0;
+    const duskCommitted = Boolean(festivalState.commitments?.dusk);
+    festivalDigest = {
+      act: festivalState.act || 1,
+      factCount,
+      duskCommitted,
+      visibleInviteCount: Array.isArray(fView?.invites) ? fView.invites.length : 0,
+      worldHash: computeFestivalHash(festivalState).slice(0, 12),
+    };
+    trace.push({ gear: 'festival_kernel', ok: true, act: festivalDigest.act, facts: factCount, duskCommitted });
+  }
+  let duelDigest = null;
+  if (duelState && typeof duelState === 'object' && duelState.player && duelState.enemy) {
+    duelDigest = {
+      turn: duelState.turn ?? 0,
+      playerHp: duelState.player.hp ?? 0,
+      enemyHp: duelState.enemy.hp ?? 0,
+      focus: duelState.player.focus ?? 0,
+      ended: Boolean(duelState.ended),
+      stateHash: computeDuelHash(duelState).slice(0, 12),
+    };
+    trace.push({
+      gear: 'duel_layer_b',
+      ok: true,
+      playerHp: duelDigest.playerHp,
+      enemyHp: duelDigest.enemyHp,
+      ended: duelDigest.ended,
+    });
+  }
+
+  // 6) Story Process: compile steering block UNIFORMLY for ALL presets (no DSMP exclusion!).
   const storySteering = storyProcessState
     ? compileStorySteeringBlock(storyProcessState, { activeActorId: actorId || '' })
     : '';
@@ -272,6 +317,12 @@ export function runGearBusTurn({
     activePage ? `命中事件页=${activePage.label || activePage.id}（${activePage.trigger}）` : '命中事件页=无',
     activeFlags.length > 0 ? `激活开关=${activeFlags.slice(0, 8).join(',')}` : '激活开关=无',
     offeredStorylet ? `导演候选钩子=${offeredStorylet.title || offeredStorylet.id}` : '导演候选钩子=无',
+    festivalDigest
+      ? `承诺账本(festival)=幕${festivalDigest.act}/事实${festivalDigest.factCount}/黄昏已约=${festivalDigest.duskCommitted}`
+      : '',
+    duelDigest
+      ? `博弈账本(duel)=HP${duelDigest.playerHp}:${duelDigest.enemyHp}/专注${duelDigest.focus}/终局=${duelDigest.ended}`
+      : '',
     storySteering || '',
   ].filter(Boolean).join('\n');
 
@@ -283,6 +334,8 @@ export function runGearBusTurn({
     emittedCount,
     activePageId: activePage?.id || null,
     offeredStoryletId: offeredStorylet?.id || null,
+    festivalDigest,
+    duelDigest,
     steps: trace,
   };
   nextGear = createGearState({ ...nextGear, lastTrace });
@@ -293,6 +346,8 @@ export function runGearBusTurn({
     simState: nextSim,
     emergenceState: nextEmergence,
     directorState: nextDirector,
+    festivalDigest,
+    duelDigest,
     activePage,
     offeredStorylet,
     storySteering,

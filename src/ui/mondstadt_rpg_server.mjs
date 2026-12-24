@@ -1284,6 +1284,8 @@ export function createMondstadtRpgServer({
           emergenceState,
           directorState,
           storyProcessState: spCur,
+          festivalState,
+          duelState,
           gearState,
           playerAction,
           actorId: body?.actorId || '',

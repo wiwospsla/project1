@@ -77,6 +77,35 @@
 <div id="vn-backlog-body" class="vn-backlog-body">暂无历史记录</div>
 </div>
 </section>
+<section id="rm-studio-shell" class="rm-studio-shell" aria-label="RPG Maker 风格工作台骨架（左：数据与齿轮流｜中：主舞台｜右：检查器）">
+<aside id="rm-left-dock" class="rm-left-dock" aria-label="左侧工程与齿轮导航">
+<div class="rm-dock-head">工程 / 齿轮流</div>
+<div class="rm-dock-section">
+<div class="rm-dock-label">① 底层数据</div>
+<button type="button" class="rm-nav-btn" data-studio-go="db:actors">角色数据库</button>
+<button type="button" class="rm-nav-btn" data-studio-go="db:maps">地图与场景</button>
+<button type="button" class="rm-nav-btn" data-studio-go="db:items">物品与线索</button>
+<button type="button" class="rm-nav-btn" data-studio-go="db:switches">全局开关</button>
+<button type="button" class="rm-nav-btn" data-studio-go="db:variables">全局变量</button>
+<button type="button" class="rm-nav-btn" data-studio-go="db:lorebook">世界书词条</button>
+</div>
+<div class="rm-dock-section">
+<div class="rm-dock-label">② 引擎与视图</div>
+<button type="button" class="rm-nav-btn is-active" data-studio-view="orange">主演出舞台</button>
+<button type="button" class="rm-nav-btn" data-studio-view="all">全景融合台</button>
+<button type="button" class="rm-nav-btn" data-studio-view="stage">星图与因果</button>
+<button type="button" class="rm-nav-btn" data-studio-view="sim">上帝沙盘</button>
+<button type="button" class="rm-nav-btn" data-studio-view="rp">开放 RP</button>
+<button type="button" class="rm-nav-btn" data-studio-view="dir">导演 / DSL</button>
+<button type="button" class="rm-nav-btn" data-studio-view="story">故事理论台</button>
+</div>
+<div class="rm-dock-section">
+<div class="rm-dock-label">③ 快捷工具</div>
+<button type="button" class="rm-nav-btn" id="studio-btn-proj">＋ 新建/导入</button>
+<button type="button" class="rm-nav-btn" id="studio-btn-refresh">↻ 刷新齿轮流</button>
+</div>
+</aside>
+<div class="rm-center-col">
 <section id="live-orange-stage" class="vn-stage-wrap skin-gilded" aria-label="66RPG / RPGMaker 典藏可视化剧场">
 <div class="vn-viewport">
 <img id="orange-bg" class="vn-bg" alt="当前场景背景" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
@@ -171,6 +200,51 @@
 </div>
 </div>
 </section>
+</div>
+<aside id="rm-right-inspector" class="rm-right-inspector" aria-label="右侧实时检查器（状态映射 → 事件页 → 齿轮流 → 演出预览）">
+<div class="rm-dock-head">实时检查器 · Inspector</div>
+<div class="rm-insp-card">
+<div class="rm-insp-title">映射管线（底层 → 操作 → 演出）</div>
+<div id="studio-pipeline" class="rm-pipeline">
+<span class="rm-pipe-step is-on">数据</span>
+<span class="rm-pipe-arrow">→</span>
+<span class="rm-pipe-step is-on">齿轮</span>
+<span class="rm-pipe-arrow">→</span>
+<span class="rm-pipe-step is-on">事件页</span>
+<span class="rm-pipe-arrow">→</span>
+<span class="rm-pipe-step is-on">演出</span>
+</div>
+</div>
+<div class="rm-insp-card">
+<div class="rm-insp-title">当前命中事件页</div>
+<div id="studio-active-page" class="rm-insp-kv">待刷新…</div>
+</div>
+<div class="rm-insp-card">
+<div class="rm-insp-title">共享变量 / 开关 / 独立开关</div>
+<div id="studio-vars" class="rm-insp-kv">—</div>
+<div id="studio-switches" class="rm-insp-kv" style="margin-top:4px">—</div>
+<div id="studio-self-switches" class="rm-insp-kv" style="margin-top:4px">—</div>
+</div>
+<div class="rm-insp-card">
+<div class="rm-insp-title">最近回合齿轮轨迹（7 引擎）</div>
+<div id="studio-gear-chain" class="rm-insp-kv">尚未运行回合</div>
+</div>
+<div class="rm-insp-card">
+<div class="rm-insp-title">事件页优先级表</div>
+<div id="studio-page-list" class="rm-insp-list"></div>
+</div>
+<div class="rm-insp-card">
+<div class="rm-insp-title">故事力学状态</div>
+<div id="studio-story-meta" class="rm-insp-kv">—</div>
+</div>
+</aside>
+</section>
+<footer id="rm-status-bar" class="rm-status-bar" aria-label="工作台状态栏">
+<span id="studio-sb-scene">场景: —</span>
+<span id="studio-sb-page">事件页: —</span>
+<span id="studio-sb-gears">齿轮: 7 引擎就绪</span>
+<span id="studio-sb-mode">模式: —</span>
+</footer>
 <section id="story-process-panel" class="quick-play-strip" aria-label="讲故事过程外置工作台">
 <div class="quick-card" style="grid-column: 1 / -1; border: 1px solid rgba(240,207,110,0.55); background: #10151f">
 <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">

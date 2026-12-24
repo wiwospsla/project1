@@ -673,6 +673,89 @@ audio { width: 100%; max-width: 360px; margin-top: 0.25rem; }
 .rm-db-save-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-top: auto; }
 #btn-db-save { background: #d9b872; color: #0b0f17; border-color: #d9b872; font-weight: 600; }
 
+/* RPG Maker Studio Shell (Left Dock | Center Stage | Right Inspector | Status Bar) */
+.rm-studio-shell {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr) 238px;
+  gap: 10px;
+  align-items: start;
+  margin-bottom: 10px;
+}
+.rm-center-col { min-width: 0; }
+.rm-left-dock, .rm-right-inspector {
+  background: rgba(13, 18, 28, 0.92);
+  border: 1px solid rgba(217, 184, 114, 0.28);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+}
+.rm-dock-head {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #f0cf6e;
+  border-bottom: 1px solid rgba(217, 184, 114, 0.24);
+  padding-bottom: 6px;
+}
+.rm-dock-section { display: flex; flex-direction: column; gap: 4px; }
+.rm-dock-label { font-size: 0.72rem; color: rgba(243, 245, 248, 0.56); padding-top: 2px; }
+.rm-nav-btn {
+  text-align: left;
+  font-size: 0.78rem;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.03);
+  color: #e9edf3;
+  cursor: pointer;
+}
+.rm-nav-btn:hover { border-color: rgba(217, 184, 114, 0.55); background: rgba(217, 184, 114, 0.12); }
+.rm-nav-btn.is-active {
+  border-color: #d9b872;
+  background: rgba(217, 184, 114, 0.22);
+  color: #f7e4ad;
+  font-weight: 600;
+}
+.rm-insp-card {
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.025);
+  border-radius: 8px;
+  padding: 7px 8px;
+}
+.rm-insp-title { font-size: 0.72rem; color: #d9b872; font-weight: 600; margin-bottom: 4px; }
+.rm-insp-kv { font-size: 0.73rem; line-height: 1.45; color: #d7deea; word-break: break-word; }
+.rm-pipeline { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; font-size: 0.7rem; }
+.rm-pipe-step {
+  padding: 2px 6px; border-radius: 999px;
+  background: rgba(87, 197, 182, 0.14); border: 1px solid rgba(87, 197, 182, 0.45); color: #8fe3d7;
+}
+.rm-pipe-arrow { color: rgba(217, 184, 114, 0.65); }
+.rm-insp-list { display: flex; flex-direction: column; gap: 4px; }
+.rm-page-row {
+  font-size: 0.7rem; padding: 4px 6px; border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08); background: rgba(0, 0, 0, 0.18); color: #c7d1e0;
+}
+.rm-page-row.is-hit {
+  border-color: rgba(217, 184, 114, 0.72); background: rgba(217, 184, 114, 0.16); color: #f8e6b4;
+}
+.rm-status-bar {
+  display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
+  padding: 6px 12px; margin-bottom: 10px;
+  font-size: 0.75rem; color: #c9d2df;
+  background: rgba(11, 16, 26, 0.94);
+  border: 1px solid rgba(217, 184, 114, 0.25);
+  border-radius: 8px;
+}
+
+@media (max-width: 1120px) {
+  .rm-studio-shell { grid-template-columns: 1fr; }
+  .rm-left-dock { flex-direction: row; flex-wrap: wrap; }
+  .rm-dock-section { flex-direction: row; flex-wrap: wrap; align-items: center; }
+}
+
 @media (max-width: 860px) {
   .vn-viewport { min-height: 520px; padding: 0.9rem; gap: 0.65rem; }
   .vn-top-row { flex-direction: row; align-items: center; }
