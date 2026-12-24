@@ -306,7 +306,7 @@ export function applyOcGraphEdit(graph, patch = {}) {
     const existing = next.edges.find((e) => e.id === patch.edgeId || (e.from === from && e.to === to));
     const kind = EDGE_KINDS.has(patch.kind) ? patch.kind : (existing?.kind || 'suspicion');
     const edgeObj = normalizeOcEdge({
-      id: existing?.id || `e_${Date.now().toString(36).slice(-4)}_${next.edges.length + 1}`,
+      id: existing?.id || `e_${next.tick}_${from}_${to}_${next.edges.length + 1}`,
       from, to, kind,
       channel: String(patch.channel || existing?.channel || '传闻').trim().slice(0, 16),
       delay: patch.delay ?? existing?.delay ?? 1,

@@ -138,8 +138,8 @@ export function createActorCard({
     voice: { tone: String(voice.tone || ''), tabooLine: String(voice.tabooLine || '') },
     skills: skills.map((s) => ({ ...s })),
     flaws: [...flaws],
-    memories: memories.map((m) => ({
-      id: String(m.id || `mem_${Math.random}`),
+    memories: memories.map((m, idx) => ({
+      id: String(m.id || `mem_${idx + 1}`),
       tick: Number(m.tick) || 0,
       keywords: Array.isArray(m.keywords) ? [...m.keywords] : [],
       event: String(m.event || ''),
