@@ -296,6 +296,29 @@
   border: 1px solid rgba(52, 211, 153, 0.4);
   color: #a7f3d0;
 }
+.st-scene-ov-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  background: rgba(15, 23, 42, 0.5);
+  margin-bottom: 4px;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.st-scene-ov-row:hover {
+  border-color: rgba(96, 165, 250, 0.4);
+}
+.st-scene-ov-row.is-cur {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(14, 116, 144, 0.18);
+  cursor: default;
+}
+.st-scene-ov-name { color: #e2e8f0; font-weight: 500; }
+.st-scene-ov-meta { color: #94a3b8; font-variant-numeric: tabular-nums; }
 @media (max-width: 900px) {
   .st-grid-2, .st-grid-3 { grid-template-columns: 1fr; }
 }

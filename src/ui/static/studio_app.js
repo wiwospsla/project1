@@ -399,7 +399,7 @@ function initStudioApp() {
         const toSel = h('select', { class: 'st-select' });
         others.forEach((o) => toSel.append(h('option', { value: o.id }, o.name)));
         const costIn = h('input', { class: 'st-input', type: 'number', value: '1', min: '1', max: '20', title: '耗时拍数' });
-        const lockIn = h('input', { class: 'st-input', placeholder: '可选封锁开关' });
+        const lockIn = h('input', { class: 'st-input', placeholder: '如 A 或 gate_key' });
         const addEx = h('button', { type: 'button', class: 'st-btn' }, '连接路径');
         addEx.addEventListener('click', () => {
           refresh({
@@ -407,8 +407,9 @@ function initStudioApp() {
             costTicks: Number(costIn.value) || 1, lockSwitch: lockIn.value.trim(), bidirectional: true,
           });
         });
+        const exLbl = (txt, ctrl) => { const w = h('label', { class: 'st-form-lbl' }, txt); w.append(ctrl); return w; };
         const exRow = h('div', { class: 'st-edit-row' });
-        exRow.append(toSel, costIn, lockIn);
+        exRow.append(exLbl('目标场景', toSel), exLbl('耗时拍数', costIn), exLbl('封锁开关(可选)', lockIn));
         exBox.append(exRow, addEx);
       } else {
         exBox.append(h('div', { style: 'font-size:0.72rem;color:#94a3b8;margin-bottom:4px' }, '再新建一个场景即可连接双向路径。'));
@@ -431,6 +432,34 @@ function initStudioApp() {
         });
       }
       left.append(exBox);
+
+      // Multi-scene background clock overview (all scenes evolve together)
+      const allScenes = snap?.scenes || [];
+      if (allScenes.length > 0) {
+        const ovBox = h('div', { style: 'margin-top:10px;border-top:1px solid rgba(148,163,184,0.14);padding-top:8px' });
+        ovBox.append(h('div', { style: 'font-size:0.74rem;color:#93c5fd;margin-bottom:4px' }, `全图后台时钟总览（t=${snap?.tick || 0}）`));
+        allScenes.forEach((sc) => {
+          const isCur = sc.id === cur.id;
+          const r = Math.round(sc.stocks?.rumor?.value ?? 0);
+          const a = Math.round(sc.stocks?.alertLevel?.value ?? 0);
+          const hVal = Math.round(sc.stocks?.heat?.value ?? 0);
+          const trCnt = (sc.traces || []).length;
+          const occCnt = (sc.occupants || []).length;
+          const rowLine = h('div', {
+            class: 'st-scene-ov-row' + (isCur ? ' is-cur' : ''),
+          });
+          rowLine.append(
+            h('span', { class: 'st-scene-ov-name' }, `${isCur ? '● ' : '○ '}${sc.name}`),
+            h('span', { class: 'st-scene-ov-meta' }, `温${hVal} 谣${r} 警${a} · 痕${trCnt} · 人${occCnt}`),
+          );
+          if (!isCur) {
+            rowLine.addEventListener('click', () => refresh({ op: 'select_focus', sceneId: sc.id }));
+            rowLine.title = `切换到场景：${sc.name}`;
+          }
+          ovBox.append(rowLine);
+        });
+        left.append(ovBox);
+      }
     }
 
     const right = h('div', { class: 'st-card' });
