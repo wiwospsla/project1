@@ -1,0 +1,298 @@
+// src/core/unified_studio_store.mjs - Unified blank-capable Studio state bridging M1-M4 cores.
+// Zero default story text required! Holds actors (ActorCard), scenes (SceneCard), event pages (VM),
+// active non-binary gamelet overlay, and vibe history in ONE serializable project object.
+// Pure zero-dependency ESM (no clock, no randomness, no IO, <= 140 cols, no raw newline split).
+
+import {
+  createActorCard,
+  createSceneCard,
+  tickSceneBackground,
+  interactWithActor,
+  SOLO_INTERACTION_CATALOG,
+} from './entity_cards.mjs';
+import {
+  createClocksGamelet,
+  stepClocksGamelet,
+  createWitsDuelGamelet,
+  stepWitsDuel,
+  createBeatTensionGamelet,
+  stepBeatTension,
+  applyGameletVectorToActor,
+} from './gamelet_engine.mjs';
+import {
+  siftDramaticBeats,
+  projectDualLens,
+  compareCounterfactualBranches,
+  listInFlightSignals,
+  scrubToTick,
+  explainStockWhy,
+} from './deduction_layer.mjs';
+import {
+  matchHighestEventPage,
+  executeVmCommands,
+  lintEventPages,
+} from './world_vm.mjs';
+import {
+  compileVibeToPatch,
+  describeVibeFromState,
+} from './vibe_compiler.mjs';
+
+export function createEmptyStudioState() {
+  const actor = createActorCard({
+    id: 'oc_1',
+    name: '未命名角色',
+    archetype: '可随时重写',
+    defense: '沉默核对事实后再表态',
+    beliefs: { knows: [], suspects: [], misreads: [], blindSpot: '' },
+  });
+  const scene = createSceneCard({
+    id: 'sc_1',
+    name: '未命名场景',
+    occupants: ['oc_1'],
+  });
+  return {
+    schema: 'p1.studio_state.v1',
+    tick: 0,
+    actors: { oc_1: actor },
+    scenes: { sc_1: scene },
+    switches: {},
+    pages: [
+      {
+        id: 'pg_ambient',
+        label: '常规并行检测',
+        priority: 0,
+        trigger: 'parallel',
+        condition: {},
+        commands: [],
+      },
+      {
+        id: 'pg_high_tension',
+        label: '高张力防御介入',
+        priority: 40,
+        trigger: 'autorun',
+        condition: { stockCmp: { scope: 'actor', targetId: 'oc_1', key: 'arousal', op: '>=', value: 65 } },
+        commands: [{ op: 'launch_gamelet', gameletType: 'wits_duel', title: '防线对峙' }],
+      },
+    ],
+    activeActorId: 'oc_1',
+    activeSceneId: 'sc_1',
+    activeGamelet: null,
+    lastResult: null,
+    vibeHistory: [],
+  };
+}
+
+export function buildStudioSnapshot(state) {
+  const st = state && state.schema === 'p1.studio_state.v1' ? state : createEmptyStudioState();
+  const actorsArr = Object.values(st.actors || {});
+  const scenesArr = Object.values(st.scenes || {});
+  const activeActor = st.actors?.[st.activeActorId] || actorsArr[0] || null;
+  const activeScene = st.scenes?.[st.activeSceneId] || scenesArr[0] || null;
+  const vmMatch = matchHighestEventPage(st.pages || [], {
+    actors: st.actors, scenes: st.scenes, switches: st.switches,
+  });
+  const lint = lintEventPages(st.pages || [], { actors: st.actors, scenes: st.scenes });
+  const beats = siftDramaticBeats({ actors: actorsArr, scenes: scenesArr, dynState: activeActor?.dynamics });
+  const dualLens = activeActor ? projectDualLens(activeActor, activeScene) : null;
+  const vibe = describeVibeFromState({ actor: activeActor, scene: activeScene });
+  const inFlight = activeScene ? listInFlightSignals(activeScene.dynamics) : [];
+  const actorInFlight = activeActor ? listInFlightSignals(activeActor.dynamics) : [];
+  return {
+    ok: true,
+    schema: st.schema,
+    tick: st.tick || 0,
+    activeActorId: activeActor?.id || '',
+    activeSceneId: activeScene?.id || '',
+    actors: actorsArr.map((a) => ({
+      id: a.id, name: a.name, archetype: a.archetype, defense: a.defense,
+      memoryCount: a.memories.length, relations: a.relations,
+      stocks: Object.fromEntries(Object.entries(a.dynamics.stocks).map(([k, s]) => [k.split('.')[1] || k, s])),
+      switches: a.dynamics.switches,
+      historyRange: {
+        min: a.dynamics.history[0]?.tick ?? 0,
+        max: a.dynamics.history[a.dynamics.history.length - 1]?.tick ?? 0,
+      },
+      memories: a.memories,
+      beliefs: a.beliefs,
+    })),
+    scenes: scenesArr.map((sc) => ({
+      id: sc.id, name: sc.name, visibility: sc.visibility, occupants: sc.occupants,
+      selfSwitches: sc.selfSwitches, traces: sc.traces,
+      stocks: Object.fromEntries(Object.entries(sc.dynamics.stocks).map(([k, s]) => [k.split('.')[1] || k, s])),
+      switches: sc.dynamics.switches,
+    })),
+    pages: st.pages || [],
+    vmMatch,
+    lint,
+    beats,
+    dualLens,
+    vibe,
+    inFlight: [...inFlight, ...actorInFlight],
+    soloCatalog: Object.values(SOLO_INTERACTION_CATALOG),
+    activeGamelet: st.activeGamelet,
+    lastResult: st.lastResult,
+    vibeHistory: (st.vibeHistory || []).slice(-6).reverse(),
+  };
+}
+
+export function applyStudioAction(state, body = {}) {
+  const cur = state && state.schema === 'p1.studio_state.v1' ? state : createEmptyStudioState();
+  const op = String(body.op || '').trim();
+  const actorId = String(body.actorId || cur.activeActorId || Object.keys(cur.actors)[0] || 'oc_1');
+  const sceneId = String(body.sceneId || cur.activeSceneId || Object.keys(cur.scenes)[0] || 'sc_1');
+
+  if (op === 'reset_empty') {
+    return { ok: true, state: createEmptyStudioState() };
+  }
+  if (op === 'create_actor') {
+    const id = String(body.id || `oc_${Object.keys(cur.actors).length + 1}`).replace(/[^a-z0-9_]/gi, '_');
+    const card = createActorCard({
+      id,
+      name: String(body.name || id).slice(0, 32),
+      archetype: String(body.archetype || '').slice(0, 48),
+      defense: String(body.defense || '沉默核对事实后再表态').slice(0, 100),
+    });
+    return { ok: true, state: { ...cur, actors: { ...cur.actors, [id]: card }, activeActorId: id } };
+  }
+  if (op === 'create_scene') {
+    const id = String(body.id || `sc_${Object.keys(cur.scenes).length + 1}`).replace(/[^a-z0-9_]/gi, '_');
+    const sc = createSceneCard({
+      id,
+      name: String(body.name || id).slice(0, 32),
+      visibility: String(body.visibility || 'semi_private'),
+    });
+    return { ok: true, state: { ...cur, scenes: { ...cur.scenes, [id]: sc }, activeSceneId: id } };
+  }
+  if (op === 'select_focus') {
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        activeActorId: cur.actors[actorId] ? actorId : cur.activeActorId,
+        activeSceneId: cur.scenes[sceneId] ? sceneId : cur.activeSceneId,
+      },
+    };
+  }
+  if (op === 'solo_interact') {
+    const actor = cur.actors[actorId];
+    const scene = cur.scenes[sceneId] || null;
+    if (!actor) return { ok: false, code: 'UNKNOWN_ACTOR' };
+    const r = interactWithActor(actor, String(body.interactionId || 'tend_quiet'), {
+      scene, note: String(body.note || ''), addMemory: body.addMemory || null,
+    });
+    if (!r.ok) return r;
+    const nextScenes = r.scene ? { ...cur.scenes, [r.scene.id]: r.scene } : cur.scenes;
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        tick: (cur.tick || 0) + 1,
+        actors: { ...cur.actors, [actor.id]: r.actor },
+        scenes: nextScenes,
+        lastResult: { kind: 'solo_interact', vector: r.appliedVector, triggered: r.triggeredMemories },
+      },
+    };
+  }
+  if (op === 'tick_world') {
+    const n = Math.max(1, Math.min(20, Math.trunc(Number(body.ticks) || 1)));
+    const nextScenes = {};
+    for (const [k, sc] of Object.entries(cur.scenes)) nextScenes[k] = tickSceneBackground(sc, n);
+    return {
+      ok: true,
+      state: { ...cur, tick: (cur.tick || 0) + n, scenes: nextScenes, lastResult: { kind: 'tick_world', ticks: n } },
+    };
+  }
+  if (op === 'apply_vibe') {
+    const patch = compileVibeToPatch(String(body.text || ''), { actorId, sceneId });
+    if (!patch.ok) return patch;
+    const prevA = cur.actors[actorId];
+    const prevS = cur.scenes[sceneId];
+    const nextA = prevA ? createActorCard({
+      id: prevA.id, name: prevA.name, archetype: patch.matchedProfiles[0]?.label || prevA.archetype,
+      defense: patch.defenseHint || prevA.defense, memories: prevA.memories, beliefs: prevA.beliefs,
+      relations: { ...prevA.relations, player: patch.relationSeed },
+      customStocks: patch.customAxes, overrides: patch.actorOverrides,
+    }) : null;
+    const nextS = prevS ? createSceneCard({
+      id: prevS.id, name: prevS.name, visibility: prevS.visibility,
+      traces: prevS.traces, occupants: prevS.occupants, overrides: patch.sceneOverrides,
+    }) : null;
+    return {
+      ok: true,
+      patch,
+      state: {
+        ...cur,
+        actors: nextA ? { ...cur.actors, [actorId]: nextA } : cur.actors,
+        scenes: nextS ? { ...cur.scenes, [sceneId]: nextS } : cur.scenes,
+        vibeHistory: [...(cur.vibeHistory || []), { text: patch.input, profiles: patch.matchedProfiles }].slice(-12),
+        lastResult: { kind: 'vibe_applied', note: patch.note, recommendedGamelet: patch.recommendedGamelet },
+      },
+    };
+  }
+  if (op === 'launch_gamelet') {
+    const type = String(body.type || 'progress_clocks');
+    const g = type === 'wits_duel' ? createWitsDuelGamelet()
+      : (type === 'beat_tension' ? createBeatTensionGamelet() : createClocksGamelet());
+    return { ok: true, state: { ...cur, activeGamelet: g } };
+  }
+  if (op === 'step_gamelet') {
+    const g = cur.activeGamelet;
+    if (!g) return { ok: false, code: 'NO_ACTIVE_GAMELET' };
+    const r = g.type === 'wits_duel' ? stepWitsDuel(g, body)
+      : (g.type === 'beat_tension' ? stepBeatTension(g, body) : stepClocksGamelet(g, body));
+    if (!r.ok) return r;
+    const actor = cur.actors[actorId];
+    const applied = actor ? applyGameletVectorToActor(actor, r.costVector, { reason: g.type }) : null;
+    return {
+      ok: true,
+      step: r,
+      state: {
+        ...cur,
+        activeGamelet: r.gamelet,
+        actors: applied ? { ...cur.actors, [actorId]: applied.actor } : cur.actors,
+        lastResult: { kind: 'gamelet_step', summary: r.summary, costVector: r.costVector },
+      },
+    };
+  }
+  if (op === 'run_vm') {
+    const vmMatch = matchHighestEventPage(cur.pages || [], {
+      actors: cur.actors, scenes: cur.scenes, switches: cur.switches,
+    });
+    const cmds = Array.isArray(body.commands) ? body.commands : (vmMatch.winner?.commands || []);
+    const res = executeVmCommands({
+      actors: cur.actors, scenes: cur.scenes, switches: cur.switches, commands: cmds,
+    });
+    return {
+      ok: true,
+      vmTrace: res.trace,
+      state: {
+        ...cur,
+        actors: res.actors,
+        scenes: res.scenes,
+        switches: res.switches,
+        lastResult: { kind: 'vm_run', steps: res.steps, launched: res.launchedGamelets },
+      },
+    };
+  }
+  if (op === 'fork_compare') {
+    const actor = cur.actors[actorId];
+    if (!actor) return { ok: false, code: 'UNKNOWN_ACTOR' };
+    const cmp = compareCounterfactualBranches(actor.dynamics, [
+      { id: 'soothe', label: '降温坦白', pulses: [{ stockId: `${actor.id}.arousal`, delta: -20, reason: 'calm' }] },
+      { id: 'press', label: '高压逼问', pulses: [{ stockId: `${actor.id}.arousal`, delta: 28, reason: 'press' }] },
+    ], 3);
+    return { ok: true, compare: cmp, state: cur };
+  }
+  if (op === 'why') {
+    const actor = cur.actors[actorId];
+    if (!actor) return { ok: false, code: 'UNKNOWN_ACTOR' };
+    const key = String(body.stockKey || 'arousal');
+    return { ok: true, why: explainStockWhy(actor.dynamics, `${actor.id}.${key}`), state: cur };
+  }
+  if (op === 'scrub') {
+    const actor = cur.actors[actorId];
+    if (!actor) return { ok: false, code: 'UNKNOWN_ACTOR' };
+    return { ok: true, scrub: scrubToTick(actor.dynamics, body.tick ?? 0), state: cur };
+  }
+  return { ok: false, code: 'UNKNOWN_STUDIO_OP' };
+}

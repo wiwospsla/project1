@@ -103,6 +103,21 @@ import {
   runGearBusTurn,
 } from '../core/gear_bus.mjs';
 import { createEventWorld as createRpgEventWorld } from '../core/rpgmaker_events.mjs';
+import {
+  createDefaultOcGraph,
+  propagatePulse,
+  previewThreeFutures,
+  applyOcGraphEdit,
+  summarizeOcGraphForSteering,
+  OC_PARAM_CATEGORIES,
+  OC_EDGE_PARAM_SCHEMA,
+  OC_TEXT_CATEGORIES,
+} from '../core/oc_mind_engine.mjs';
+import {
+  createEmptyStudioState,
+  buildStudioSnapshot,
+  applyStudioAction,
+} from '../core/unified_studio_store.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -121,7 +136,11 @@ const assets = new Map([
   ['/', ['mondstadt_rpg.html', 'text/html']],
   ['/index.html', ['mondstadt_rpg.html', 'text/html']],
   ['/mondstadt_rpg.css', ['mondstadt_rpg.css', 'text/css']],
-  ['/mondstadt_rpg.js', ['mondstadt_rpg.js', 'application/javascript']]
+  ['/mondstadt_rpg.js', ['mondstadt_rpg.js', 'application/javascript']],
+  ['/oc_lab.css', ['oc_lab.css', 'text/css']],
+  ['/oc_lab.js', ['oc_lab.js', 'application/javascript']],
+  ['/studio_app.css', ['studio_app.css', 'text/css']],
+  ['/studio_app.js', ['studio_app.js', 'application/javascript']]
 ]);
 
 const assetExtensions = new Map([
@@ -320,6 +339,14 @@ export function createMondstadtRpgServer({
   function saveGear(next) {
     setKv('gear_bus_state', next);
     gearState = next;
+  }
+  function getOcGraph(presetHint = '') {
+    const saved = getKv('oc_mind_graph_state');
+    if (saved && Array.isArray(saved.nodes) && saved.nodes.length > 0) return saved;
+    const preset = presetHint || (getKv('rp_mainline_state')?.preset === 'windblume' ? 'windblume' : 'dsmp_s2');
+    const fresh = createDefaultOcGraph(preset);
+    setKv('oc_mind_graph_state', fresh);
+    return fresh;
   }
   function saveDaily(next) {
     setKv('daily_rhythm_state', next);
@@ -1189,9 +1216,11 @@ export function createMondstadtRpgServer({
           nextSim = createDefaultWorldSim();
         }
         const nextSp = createStoryProcessState(presetId === 'dsmp_s2' ? 'dsmp_s2' : 'windblume');
+        const nextOcGraph = createDefaultOcGraph(presetId === 'dsmp_s2' ? 'dsmp_s2' : 'windblume');
         setKv('rp_mainline_state', fresh);
         setKv('world_sim_plus_state', nextSim);
         setKv('story_process_state', nextSp);
+        setKv('oc_mind_graph_state', nextOcGraph);
         const lastNarr = [...(fresh.history || [])].reverse().find((h) => h.role === 'narrator');
         const turnObj = lastNarr ? {
           speaker: lastNarr.speaker, narration: lastNarr.content,
@@ -1300,8 +1329,10 @@ export function createMondstadtRpgServer({
           };
         }
         // Apply unified gear steering block (incl. Story Grid / BDI / active switches / event page) to ALL presets.
+        const ocDigest = summarizeOcGraphForSteering(getOcGraph(), body?.actorId || cur.companion || '');
         if (prompt[0]?.role === 'system' && bus.compactSteeringBlock) {
-          prompt[0] = { role: 'system', content: `${prompt[0].content}\n${bus.compactSteeringBlock}` };
+          const extra = ocDigest ? `${bus.compactSteeringBlock}\n${ocDigest}` : bus.compactSteeringBlock;
+          prompt[0] = { role: 'system', content: `${prompt[0].content}\n${extra}` };
         }
         const activeLore = retrieveActiveLore(cur.lorebook, [playerAction, ...cur.history.slice(-2).map((h) => h.content)]);
         const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
@@ -1392,6 +1423,89 @@ export function createMondstadtRpgServer({
         const nextGear = createGearState({ ...gearState, selfSwitches: nextSelf });
         saveGear(nextGear);
         return sendJson(response, 200, { ok: true, key, value: Boolean(body?.value), selfSwitches: nextGear.selfSwitches });
+      }
+
+      if (method === 'GET' && pathname === '/api/oc-sim/state') {
+        const presetParam = String(parsedUrl.searchParams.get('preset') || '');
+        const graph = getOcGraph(presetParam);
+        const focusId = String(parsedUrl.searchParams.get('focusId') || graph.nodes[0]?.id || '');
+        return sendJson(response, 200, {
+          ok: true,
+          graph,
+          paramSchema: {
+            nodeCategories: OC_PARAM_CATEGORIES,
+            edgeFields: OC_EDGE_PARAM_SCHEMA,
+            textCategories: OC_TEXT_CATEGORIES,
+          },
+          futures: previewThreeFutures(graph, focusId),
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/oc-sim/reset') {
+        const body = await readBody(request, true);
+        const rpPreset = getKv('rp_mainline_state')?.preset === 'windblume' ? 'windblume' : 'dsmp_s2';
+        const preset = body?.preset === 'windblume' ? 'windblume' : (body?.preset === 'dsmp_s2' ? 'dsmp_s2' : rpPreset);
+        const fresh = createDefaultOcGraph(preset);
+        setKv('oc_mind_graph_state', fresh);
+        return sendJson(response, 200, {
+          ok: true,
+          graph: fresh,
+          futures: previewThreeFutures(fresh, fresh.nodes[0]?.id || ''),
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/oc-sim/edit') {
+        const body = await readBody(request);
+        const graph = getOcGraph();
+        const res = applyOcGraphEdit(graph, body || {});
+        if (!res.ok) return sendJson(response, 400, res);
+        setKv('oc_mind_graph_state', res.graph);
+        return sendJson(response, 200, res);
+      }
+
+      if (method === 'POST' && pathname === '/api/oc-sim/propagate') {
+        const body = await readBody(request);
+        const graph = getOcGraph();
+        const srcId = String(body?.sourceId || graph.nodes[0]?.id || '');
+        const impulse = Number.isFinite(Number(body?.impulse)) ? Number(body.impulse) : 22;
+        const apply = body?.apply !== false;
+        const res = propagatePulse(graph, {
+          sourceId: srcId,
+          impulse,
+          maxHops: Number(body?.maxHops) || 3,
+          reason: String(body?.reason || '手动脉冲推演'),
+          apply,
+        });
+        if (!res.ok) return sendJson(response, 400, res);
+        if (apply) setKv('oc_mind_graph_state', res.graph);
+        return sendJson(response, 200, {
+          ...res,
+          futures: previewThreeFutures(res.graph, srcId),
+        });
+      }
+
+      if (method === 'GET' && pathname === '/api/studio/state') {
+        const saved = getKv('unified_studio_state', null) || createEmptyStudioState();
+        return sendJson(response, 200, buildStudioSnapshot(saved));
+      }
+
+      if (method === 'POST' && pathname === '/api/studio/action') {
+        const body = await readBody(request);
+        const cur = getKv('unified_studio_state', null) || createEmptyStudioState();
+        const res = applyStudioAction(cur, body || {});
+        if (!res.ok) return sendJson(response, 400, res);
+        setKv('unified_studio_state', res.state);
+        return sendJson(response, 200, {
+          ...buildStudioSnapshot(res.state),
+          actionResult: {
+            patch: res.patch || null,
+            step: res.step || null,
+            vmTrace: res.vmTrace || null,
+            compare: res.compare || null,
+            why: res.why || null,
+            scrub: res.scrub || null,
+          },
+        });
       }
 
       if (method === 'POST' && pathname === '/api/rpgmaker/run') {

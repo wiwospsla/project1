@@ -1,0 +1,169 @@
+/* studio_app.css - Clean 6-section software shell for P1 V3 (single nav row, 1 screen at a time) */
+.st-top-bar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: rgba(11, 15, 23, 0.96);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  backdrop-filter: blur(8px);
+}
+.st-brand {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: #f8fafc;
+  letter-spacing: 0.03em;
+}
+.st-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.st-tab {
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.st-tab:hover { color: #e2e8f0; background: rgba(148, 163, 184, 0.1); }
+.st-tab.is-active {
+  color: #ffffff;
+  background: #2563eb;
+  border-color: #3b82f6;
+  font-weight: 600;
+}
+.st-panel-host {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 14px;
+}
+.st-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.st-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.st-card {
+  background: #0f1520;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 10px;
+  padding: 12px;
+  color: #e2e8f0;
+}
+.st-card h3 {
+  margin: 0 0 8px;
+  font-size: 0.84rem;
+  color: #93c5fd;
+  font-weight: 600;
+}
+.st-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.st-btn {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: #182235;
+  color: #e2e8f0;
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+.st-btn:hover { background: #23314d; border-color: rgba(148, 163, 184, 0.5); }
+.st-btn.primary { background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }
+.st-btn.warn { background: rgba(217, 119, 6, 0.2); border-color: rgba(245, 158, 11, 0.5); color: #fcd34d; }
+.st-input, .st-select, .st-textarea {
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: #0a0f18;
+  color: #f1f5f9;
+  font-size: 0.78rem;
+}
+.st-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+.st-kv-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 6px;
+}
+.st-kv-box {
+  background: #0b101a;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 7px;
+  padding: 6px 8px;
+  font-size: 0.72rem;
+}
+.st-kv-box small { color: #94a3b8; display: block; font-size: 0.65rem; }
+.st-kv-box strong { color: #f8fafc; font-size: 0.86rem; }
+.st-beat {
+  border-left: 3px solid #38bdf8;
+  background: rgba(15, 23, 42, 0.7);
+  padding: 7px 9px;
+  border-radius: 0 7px 7px 0;
+  margin-bottom: 6px;
+  font-size: 0.76rem;
+}
+.st-beat.high { border-left-color: #f87171; }
+.st-clock-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+  margin-top: 4px;
+}
+.st-clock-fill {
+  height: 100%;
+  background: #38bdf8;
+}
+.st-clock-fill.pressure { background: #f59e0b; }
+.st-clock-fill.cost { background: #f87171; }
+.st-pre {
+  font-size: 0.72rem;
+  color: #cbd5e1;
+  background: #090d14;
+  border: 1px solid rgba(148, 163, 184, 0.15);
+  border-radius: 7px;
+  padding: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow: auto;
+}
+.st-gamelet-modal {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  width: min(440px, calc(100vw - 36px));
+  z-index: 90;
+  background: #0f1623;
+  border: 1px solid rgba(96, 165, 250, 0.55);
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
+}
+@media (max-width: 900px) {
+  .st-grid-2, .st-grid-3 { grid-template-columns: 1fr; }
+}

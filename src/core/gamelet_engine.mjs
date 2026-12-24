@@ -1,0 +1,305 @@
+// src/core/gamelet_engine.mjs - Non-binary Encounter Gamelet Protocol for ANY dramatic beat.
+// Pure zero-dependency Node ESM (no clock, no randomness, no IO, <= 140 cols, no raw newline split).
+// Strictly forbids binary win/lose or single affection+/- collapse! Every action emits:
+//   - position (controlled | risky | desperate) x effect (limited | standard | great)
+//   - multi-dimensional cost/gain vector (clocks, trust/resentment, exposure, fatigue, dignity, residual)
+// Implements 3 core non-binary tabletop archetypes directly attachable to ActorCard & SceneCard:
+//   1. progress_clocks : Parallel competing clocks + Devil's Bargain (gain w/ guaranteed side-effect) + Flashback
+//   2. wits_duel       : Simultaneous hidden-choice matrix (press/guard/feint/reframe) -> compromise/concession
+//   3. beat_tension    : Expression mode (direct/oblique/silence/humor/approach) x tact -> 4 orthogonal curves
+
+import { injectPulse } from './timescale_engine.mjs';
+
+const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, Math.round(Number(v) * 100) / 100));
+
+export const GAMELET_TYPES = Object.freeze(['progress_clocks', 'wits_duel', 'beat_tension']);
+
+// Recommend the best non-binary gamelet from live scene/actor context (zero binary gate).
+export function recommendGamelet({ actors = [], scene = null, intentText = '' } = {}) {
+  const txt = String(intentText || '');
+  if (/潜入|倒计时|追查|排查|赶在|来不及|漏洞|扩散/.test(txt)) {
+    return { type: 'progress_clocks', reason: '检测到竞速/多重压力窗口，推荐「多钟竞速」' };
+  }
+  if (/质问|辩论|谈判|摊牌|对峙|反驳|筹码|交易|公堂/.test(txt)) {
+    return { type: 'wits_duel', reason: '检测到立场对抗与暗招博弈，推荐「心理暗出矩阵」' };
+  }
+  const hasAmbiv = actors.some((a) => Object.values(a.relations || {}).some((r) => (r.trust || 0) >= 45 && (r.resentment || 0) >= 10));
+  if (hasAmbiv || /试探|安慰|道歉|重逢|旧事|沉默|拉扯/.test(txt)) {
+    return { type: 'beat_tension', reason: '存在并存拉扯或情绪试探，推荐「互动张力四曲线」' };
+  }
+  const alert = scene?.dynamics?.stocks?.[`${scene?.id}.alertLevel`]?.value ?? 0;
+  if (alert >= 50) return { type: 'progress_clocks', reason: '场景警戒偏高，推荐「多钟竞速」' };
+  return { type: 'beat_tension', reason: '默认启用非二分「互动张力四曲线」' };
+}
+
+// 1. Blades-in-the-Dark style Progress Clocks (multiple competing clocks + Devil's Bargain + Flashback).
+export function createClocksGamelet({
+  id = 'g_clocks',
+  title = '多重局势时钟',
+  position = 'risky',
+  effect = 'standard',
+  clocks = [
+    { id: 'goal', label: '查明真相/推进目标', filled: 0, size: 6, role: 'advance' },
+    { id: 'suspicion', label: '对方起疑', filled: 0, size: 4, role: 'pressure' },
+    { id: 'exposure', label: '底牌暴露', filled: 0, size: 4, role: 'cost' },
+  ],
+} = {}) {
+  return {
+    id,
+    type: 'progress_clocks',
+    title,
+    position,
+    effect,
+    clocks: clocks.map((c) => ({ ...c, filled: Math.max(0, Math.min(c.size, Number(c.filled) || 0)) })),
+    bargainsTaken: [],
+    flashbacksUsed: [],
+    settled: false,
+    log: [],
+  };
+}
+
+export function stepClocksGamelet(g, {
+  move = 'push',
+  targetClockId = 'goal',
+  pressureClockId = 'suspicion',
+  bargainNote = '',
+  flashbackNote = '',
+} = {}) {
+  if (!g || g.type !== 'progress_clocks') return { ok: false, code: 'INVALID_GAMELET' };
+  const clocks = g.clocks.map((c) => ({ ...c }));
+  const target = clocks.find((c) => c.id === targetClockId) || clocks[0];
+  const pressure = clocks.find((c) => c.id === pressureClockId && c.id !== target?.id) || null;
+  const exposure = clocks.find((c) => c.role === 'cost' && c.id !== target?.id) || null;
+  const bargains = [...g.bargainsTaken];
+  const flashbacks = [...g.flashbacksUsed];
+  const costVector = { arousal: 0, exposure: 0, fatigue: 0, debt: 0, resentment: 0, safety: 0 };
+  let note = '';
+
+  if (move === 'push') {
+    const gain = g.effect === 'great' ? 3 : (g.effect === 'limited' ? 1 : 2);
+    const threat = g.position === 'desperate' ? 2 : (g.position === 'controlled' ? 0 : 1);
+    if (target) target.filled = Math.min(target.size, target.filled + gain);
+    if (pressure && threat > 0) pressure.filled = Math.min(pressure.size, pressure.filled + threat);
+    costVector.arousal = 8 + threat * 6;
+    costVector.fatigue = 6;
+    note = `推进「${target?.label}」+${gain}${pressure && threat ? `，伴随「${pressure.label}」+${threat}` : ''}`;
+  } else if (move === 'devils_bargain') {
+    // Guaranteed extra progress paired with guaranteed real side-effect (never free!).
+    if (target) target.filled = Math.min(target.size, target.filled + 2);
+    if (exposure) exposure.filled = Math.min(exposure.size, exposure.filled + 2);
+    costVector.exposure = 14;
+    costVector.debt = 8;
+    costVector.arousal = 10;
+    const text = String(bargainNote || '主动交出一份局部筹码以换取进度').slice(0, 100);
+    bargains.push(text);
+    note = `恶魔交易：进度+2，代价「${text}」（暴露+14 / 债+8）`;
+  } else if (move === 'flashback') {
+    // Retroactive preparation reduces pressure clock at fatigue/debt cost.
+    if (pressure) pressure.filled = Math.max(0, pressure.filled - 1);
+    if (target) target.filled = Math.min(target.size, target.filled + 1);
+    costVector.fatigue = 12;
+    costVector.debt = 6;
+    const text = String(flashbackNote || '追溯此前留下的后手').slice(0, 100);
+    flashbacks.push(text);
+    note = `闪回补手：「${text}」（疲惫+12 / 债+6，压回对手时钟 1 格）`;
+  } else if (move === 'hold_position') {
+    // Improve position from desperate->risky->controlled while losing time to pressure clock.
+    const nextPos = g.position === 'desperate' ? 'risky' : 'controlled';
+    if (pressure) pressure.filled = Math.min(pressure.size, pressure.filled + 1);
+    costVector.arousal = -6;
+    costVector.safety = 6;
+    note = `稳住处境（${g.position} -> ${nextPos}），对方时钟顺走 +1`;
+    return {
+      ok: true,
+      costVector,
+      gamelet: {
+        ...g,
+        position: nextPos,
+        clocks,
+        bargainsTaken: bargains,
+        flashbacksUsed: flashbacks,
+        log: [...g.log, note].slice(-16),
+      },
+      summary: note,
+    };
+  } else {
+    return { ok: false, code: 'UNKNOWN_CLOCK_MOVE' };
+  }
+
+  const filledClocks = clocks.filter((c) => c.filled >= c.size).map((c) => c.id);
+  return {
+    ok: true,
+    costVector,
+    filledClocks,
+    gamelet: {
+      ...g,
+      clocks,
+      bargainsTaken: bargains,
+      flashbacksUsed: flashbacks,
+      settled: filledClocks.length > 0,
+      log: [...g.log, note].slice(-16),
+    },
+    summary: note,
+  };
+}
+
+// 2. Burning Wheel Duel-of-Wits inspired simultaneous matrix (no binary win/lose — disposition + compromise!).
+const WITS_MOVES = new Set(['press', 'guard', 'feint', 'reframe']);
+const WITS_MATRIX = Object.freeze({
+  press: { press: [-2, -2], guard: [-1, 0], feint: [-3, -1], reframe: [-1, -2] },
+  guard: { press: [0, -1], guard: [0, 0], feint: [-2, -1], reframe: [0, -1] },
+  feint: { press: [-1, -3], guard: [-1, -2], feint: [-2, -2], reframe: [-2, -1] },
+  reframe: { press: [-2, -1], guard: [-1, 0], feint: [-1, -2], reframe: [-1, -1] },
+});
+
+export function createWitsDuelGamelet({
+  id = 'g_wits',
+  title = '心理暗出对决',
+  playerDisp = 6,
+  rivalDisp = 6,
+  playerGoal = '迫使对方交出实情',
+  rivalGoal = '守住防线并反套底牌',
+} = {}) {
+  return {
+    id,
+    type: 'wits_duel',
+    title,
+    round: 0,
+    playerDisp,
+    rivalDisp,
+    playerMax: playerDisp,
+    rivalMax: rivalDisp,
+    playerGoal,
+    rivalGoal,
+    compromiseTier: 'ongoing',
+    settled: false,
+    log: [],
+  };
+}
+
+export function stepWitsDuel(g, { playerMove, rivalMove } = {}) {
+  if (!g || g.type !== 'wits_duel') return { ok: false, code: 'INVALID_GAMELET' };
+  if (!WITS_MOVES.has(playerMove) || !WITS_MOVES.has(rivalMove)) {
+    return { ok: false, code: 'INVALID_WITS_MOVE' };
+  }
+  const [pDmg, rDmg] = WITS_MATRIX[playerMove][rivalMove];
+  const nextP = Math.max(0, g.playerDisp + pDmg);
+  const nextR = Math.max(0, g.rivalDisp + rDmg);
+  const settled = nextP === 0 || nextR === 0;
+  // Non-binary settlement: even the side reaching higher disposition pays real compromise cost!
+  let compromiseTier = 'ongoing';
+  if (settled) {
+    const pLost = g.playerMax - nextP;
+    const rLost = g.rivalMax - nextR;
+    if (nextP === 0 && nextR === 0) compromiseTier = 'mutual_exhaustion';
+    else if (Math.abs(pLost - rLost) <= 1) compromiseTier = 'heavy_compromise';
+    else compromiseTier = pLost < rLost ? 'concession_secured_with_cost' : 'partial_retreat_kept_edge';
+  }
+  const note = `第${g.round + 1}拍 [${playerMove} ⊥ ${rivalMove}]：己方立场 ${g.playerDisp}->${nextP}，对方 ${g.rivalDisp}->${nextR}`;
+  const costVector = {
+    arousal: Math.abs(pDmg) * 5 + Math.abs(rDmg) * 3,
+    dignity: pDmg < 0 ? pDmg * 3 : 0,
+    exposure: playerMove === 'press' || playerMove === 'feint' ? 6 : -2,
+    resentment: rivalMove === 'press' || playerMove === 'feint' ? 6 : 0,
+    fatigue: 5,
+  };
+  return {
+    ok: true,
+    costVector,
+    compromiseTier,
+    gamelet: {
+      ...g,
+      round: g.round + 1,
+      playerDisp: nextP,
+      rivalDisp: nextR,
+      compromiseTier,
+      settled,
+      log: [...g.log, note].slice(-16),
+    },
+    summary: settled ? `${note}（收束态=${compromiseTier}）` : note,
+  };
+}
+
+// 3. Beat Tension 4-curve social exchange (no good/bad options — distinct emotional & epistemic trade-offs).
+const BEAT_MODES = Object.freeze({
+  direct: { arousal: 12, safety: -6, dignity: 4, alertness: 8, exposure: 10, note: '直说摊牌：降模糊、升摩擦' },
+  oblique: { arousal: 4, safety: 2, dignity: 2, alertness: 6, exposure: -4, note: '绕弯留白：保回旋、留信息差' },
+  silence: { arousal: 8, safety: -4, dignity: 0, alertness: 12, exposure: -8, note: '沉默不语：自保降温、对方易多想' },
+  humor: { arousal: -8, safety: 6, dignity: 2, alertness: -4, exposure: -2, note: '幽默缓冲：缓解紧绷、易被误读逃避' },
+  approach: { arousal: 10, safety: -2, dignity: -2, alertness: 10, exposure: 6, note: '逼近边界：加速真相、可能触防御' },
+});
+
+export function createBeatTensionGamelet({
+  id = 'g_beat',
+  title = '互动张力四曲线',
+  safety = 60,
+  alertness = 35,
+  dignity = 70,
+  suppression = 25,
+} = {}) {
+  return {
+    id,
+    type: 'beat_tension',
+    title,
+    curves: { safety, alertness, dignity, suppression },
+    round: 0,
+    log: [],
+  };
+}
+
+export function stepBeatTension(g, { mode = 'oblique', tact = 1 } = {}) {
+  if (!g || g.type !== 'beat_tension') return { ok: false, code: 'INVALID_GAMELET' };
+  const spec = BEAT_MODES[mode];
+  if (!spec) return { ok: false, code: 'UNKNOWN_BEAT_MODE' };
+  const mult = Math.max(0.5, Math.min(2.0, Number(tact) || 1));
+  const c = {
+    safety: clamp(g.curves.safety + spec.safety * mult),
+    alertness: clamp(g.curves.alertness + spec.alertness * mult),
+    dignity: clamp(g.curves.dignity + spec.dignity * mult),
+    suppression: clamp(g.curves.suppression + (mode === 'silence' || mode === 'oblique' ? 9 : -5) * mult),
+  };
+  const costVector = {
+    arousal: Math.round(spec.arousal * mult),
+    safety: Math.round(spec.safety * mult),
+    dignity: Math.round(spec.dignity * mult),
+    alertness: Math.round(spec.alertness * mult),
+    exposure: Math.round(spec.exposure * mult),
+  };
+  return {
+    ok: true,
+    costVector,
+    gamelet: {
+      ...g,
+      round: g.round + 1,
+      curves: c,
+      log: [...g.log, `${spec.note}（分寸×${mult}）`].slice(-16),
+    },
+    summary: spec.note,
+  };
+}
+
+// Write a gamelet's non-binary costVector straight back onto a real ActorCard (never overwrites with win/lose!).
+export function applyGameletVectorToActor(actor, costVector = {}, { partnerId = 'player', reason = 'gamelet' } = {}) {
+  let dyn = actor.dynamics;
+  const applied = {};
+  for (const [k, delta] of Object.entries(costVector)) {
+    const val = Number(delta);
+    if (!val || !Number.isFinite(val)) continue;
+    const sid = `${actor.id}.${k}`;
+    if (!dyn.stocks[sid]) continue;
+    const r = injectPulse(dyn, { stockId: sid, delta: val, reason });
+    dyn = r.state;
+    applied[k] = r.applied;
+  }
+  const prevRel = actor.relations[partnerId] || { trust: 50, resentment: 0, debt: 0, familiarity: 10 };
+  const nextRel = {
+    ...prevRel,
+    debt: prevRel.debt + (Number(costVector.debt) || 0),
+    resentment: clamp(prevRel.resentment + (Number(costVector.resentment) || 0)),
+  };
+  return {
+    actor: { ...actor, dynamics: dyn, relations: { ...actor.relations, [partnerId]: nextRel } },
+    applied,
+    relationAfter: nextRel,
+  };
+}
