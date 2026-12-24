@@ -82,6 +82,7 @@ export function createEmptyStudioState() {
     activeGamelet: null,
     lastResult: null,
     vibeHistory: [],
+    auBranches: [],
   };
 }
 
@@ -135,6 +136,13 @@ export function buildStudioSnapshot(state) {
     activeGamelet: st.activeGamelet,
     lastResult: st.lastResult,
     vibeHistory: (st.vibeHistory || []).slice(-6).reverse(),
+    auBranches: (st.auBranches || []).map((b) => ({
+      id: b.id,
+      label: b.label,
+      tick: b.tick || 0,
+      actorCount: Object.keys(b.actors || {}).length,
+      sceneCount: Object.keys(b.scenes || {}).length,
+    })),
   };
 }
 

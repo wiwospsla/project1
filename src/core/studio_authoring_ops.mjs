@@ -223,5 +223,68 @@ export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
       },
     };
   }
+  if (op === 'save_au_branch') {
+    const label = String(body.label || '').trim().slice(0, 48) || `分叉_${(cur.auBranches || []).length + 1}`;
+    const id = String(body.id || `au_${(cur.auBranches || []).length + 1}_${cur.tick || 0}`)
+      .replace(/[^a-z0-9_]/gi, '_');
+    const branchSnapshot = {
+      id,
+      label,
+      tick: cur.tick || 0,
+      savedAtTick: cur.tick || 0,
+      activeActorId: cur.activeActorId,
+      activeSceneId: cur.activeSceneId,
+      actors: JSON.parse(JSON.stringify(cur.actors || {})),
+      scenes: JSON.parse(JSON.stringify(cur.scenes || {})),
+      switches: { ...(cur.switches || {}) },
+      pages: JSON.parse(JSON.stringify(cur.pages || [])),
+      activeGamelet: cur.activeGamelet ? JSON.parse(JSON.stringify(cur.activeGamelet)) : null,
+      vibeHistory: (cur.vibeHistory || []).slice(-12),
+    };
+    const rest = (cur.auBranches || []).filter((b) => b.id !== id);
+    const nextBranches = [...rest, branchSnapshot].slice(-8);
+    return {
+      ok: true,
+      branchId: id,
+      state: {
+        ...cur,
+        auBranches: nextBranches,
+        lastResult: { kind: 'au_branch_saved', branchId: id, label },
+      },
+    };
+  }
+  if (op === 'load_au_branch') {
+    const id = String(body.id || '').trim();
+    const target = (cur.auBranches || []).find((b) => b.id === id);
+    if (!target) return { ok: false, code: 'UNKNOWN_AU_BRANCH' };
+    return {
+      ok: true,
+      branchId: id,
+      state: {
+        ...cur,
+        tick: target.tick || 0,
+        activeActorId: target.activeActorId,
+        activeSceneId: target.activeSceneId,
+        actors: JSON.parse(JSON.stringify(target.actors || {})),
+        scenes: JSON.parse(JSON.stringify(target.scenes || {})),
+        switches: { ...(target.switches || {}) },
+        pages: JSON.parse(JSON.stringify(target.pages || [])),
+        activeGamelet: target.activeGamelet ? JSON.parse(JSON.stringify(target.activeGamelet)) : null,
+        vibeHistory: [...(target.vibeHistory || [])],
+        lastResult: { kind: 'au_branch_loaded', branchId: id, label: target.label },
+      },
+    };
+  }
+  if (op === 'delete_au_branch') {
+    const id = String(body.id || '').trim();
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        auBranches: (cur.auBranches || []).filter((b) => b.id !== id),
+        lastResult: { kind: 'au_branch_deleted', branchId: id },
+      },
+    };
+  }
   return null;
 }

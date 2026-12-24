@@ -417,7 +417,29 @@ function initStudioApp() {
     c1.append(h('h3', {}, 'Story Sifting · 自动捞戏'));
     if (snap?.beats?.length) {
       snap.beats.slice(0, 5).forEach((b) => {
-        c1.append(h('div', { class: `st-beat${b.severity >= 80 ? ' high' : ''}` }, `${b.title} — ${b.detail}`));
+        const card = h('div', { class: `st-beat${b.severity >= 80 ? ' high' : ''}` });
+        card.append(h('div', {}, `${b.title} — ${b.detail}`));
+        const row = h('div', { class: 'st-row', style: 'margin-top:5px;margin-bottom:0' });
+        const stageBtn = h('button', { type: 'button', class: 'st-btn primary' }, '演这一幕');
+        stageBtn.addEventListener('click', () => {
+          const seedAction = `切入张力瞬间：${b.title}（${b.detail}）`;
+          const recommended = b.kind === 'ambivalent_bond' ? 'wits_duel'
+            : (b.kind === 'scene_pressure' ? 'progress_clocks' : 'beat_tension');
+          stPost({ op: 'launch_gamelet', type: recommended }).then((d) => {
+            snap = d;
+            switchSection('play');
+            const inp = document.getElementById('rp-free-input') || document.querySelector('#rp-mainline-panel textarea');
+            if (inp) {
+              inp.value = seedAction;
+              inp.dispatchEvent(new Event('input', { bubbles: true }));
+              inp.focus();
+            }
+            renderGameletModal();
+          }).catch(() => switchSection('play'));
+        });
+        row.append(stageBtn);
+        card.append(row);
+        c1.append(card);
       });
     } else {
       c1.append(h('div', { class: 'st-beat' }, '当前风平浪静；推进压力或触发互动后会自动浮现高张力桥段。'));
@@ -492,8 +514,32 @@ function initStudioApp() {
       left.append(h('pre', { class: 'st-pre' }, JSON.stringify(extraOut.patch, null, 2)));
     }
     const right = h('div', { class: 'st-card' });
-    right.append(h('h3', {}, '当前氛围诊断 & 历史记录'));
+    right.append(h('h3', {}, '当前氛围诊断 & AU 平行世界管理'));
     right.append(h('div', { class: 'st-beat' }, snap?.vibe?.summary || '待加载'));
+    const auName = h('input', { class: 'st-input', placeholder: 'AU 分叉名（如：原著线 / 改命线）', style: 'flex:1 1 180px' });
+    const auSave = h('button', { type: 'button', class: 'st-btn primary' }, '保存为 AU 分叉');
+    auSave.addEventListener('click', () => {
+      refresh({ op: 'save_au_branch', label: auName.value.trim() || `AU_${(snap?.auBranches?.length || 0) + 1}` });
+    });
+    const auRow = h('div', { class: 'st-row', style: 'margin-top:8px' });
+    auRow.append(auName, auSave);
+    right.append(auRow);
+    if (snap?.auBranches?.length) {
+      snap.auBranches.forEach((br) => {
+        const box = h('div', { class: 'st-beat' });
+        const line = h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:6px' });
+        line.append(h('span', {}, `${br.label} · t=${br.tick} · 角色${br.actorCount} / 场景${br.sceneCount}`));
+        const ctrls = h('div', { class: 'st-row', style: 'margin-bottom:0' });
+        const bLoad = h('button', { type: 'button', class: 'st-btn' }, '切入');
+        bLoad.addEventListener('click', () => refresh({ op: 'load_au_branch', id: br.id }));
+        const bDel = h('button', { type: 'button', class: 'st-mini-btn' }, '删除');
+        bDel.addEventListener('click', () => refresh({ op: 'delete_au_branch', id: br.id }));
+        ctrls.append(bLoad, bDel);
+        line.append(ctrls);
+        box.append(line);
+        right.append(box);
+      });
+    }
     (snap?.vibeHistory || []).forEach((v) => {
       right.append(h('div', { class: 'st-beat' }, `「${v.text}」 → ${(v.profiles || []).map((p) => p.label).join(' / ')}`));
     });

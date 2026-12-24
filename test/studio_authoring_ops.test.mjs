@@ -88,3 +88,26 @@ test('STUDIO-AUTH-3 exports & imports cross-AU Core Capsule cleanly without leak
   assert.equal(imp.state.actors.oc_au_cafe.memories.length, 1);
   assert.equal(imp.state.activeActorId, 'oc_au_cafe');
 });
+
+test('STUDIO-AUTH-4 saves, switches, and deletes AU branches without cross-branch leak', () => {
+  let st = createEmptyStudioState();
+  st = applyStudioAction(st, { op: 'create_actor', name: '原著线角色' }).state;
+  const saved = applyStudioAction(st, { op: 'save_au_branch', id: 'au_canon', label: '原著线' });
+  assert.equal(saved.ok, true);
+  st = saved.state;
+
+  // Diverge live state by creating an extra scene and advancing time
+  st = applyStudioAction(st, { op: 'create_scene', name: '改命咖啡馆' }).state;
+  st = applyStudioAction(st, { op: 'tick_world', ticks: 3 }).state;
+  assert.equal(Object.keys(st.scenes).length, 2);
+
+  // Switch back to saved AU branch -> extra scene disappears cleanly
+  const loaded = applyStudioAction(st, { op: 'load_au_branch', id: 'au_canon' });
+  assert.equal(loaded.ok, true);
+  assert.equal(Object.keys(loaded.state.scenes).length, 1);
+  assert.equal(loaded.state.tick, 0);
+
+  const del = applyStudioAction(loaded.state, { op: 'delete_au_branch', id: 'au_canon' });
+  assert.equal(del.ok, true);
+  assert.equal(del.state.auBranches.length, 0);
+});
