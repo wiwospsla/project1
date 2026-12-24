@@ -758,8 +758,21 @@ function initStoryProcess() {
       const warnTxt = (aud.warnings || []).length ? ` · ⚠ ${(aud.warnings || []).length} 条写作告警` : ' · ✓ 无结构告警';
       $('sp-audit-bar').textContent = `编排：${aud.syuzhetMode} · 未收伏笔：${aud.openGunCount} · 已收：${aud.paidGunCount} · 纠偏红线：${aud.overrideCount}${warnTxt}`;
     }
-    const actorId = ($('sp-actor')?.value || 'jean');
-    const c = sp.characters?.[actorId] || Object.values(sp.characters || {})[0];
+    const sel = $('sp-actor');
+    const charEntries = Object.entries(sp.characters || {});
+    if (sel && charEntries.length) {
+      const sig = charEntries.map(([id]) => id).join(',');
+      if (sel.dataset.charSig !== sig) {
+        const prev = sel.value;
+        sel.replaceChildren(
+          ...charEntries.map(([id, ch]) => el('option', `${ch.name}（${ch.lever}）`, { value: id })),
+        );
+        sel.dataset.charSig = sig;
+        if (sp.characters[prev]) sel.value = prev;
+      }
+    }
+    const actorId = (sel?.value || charEntries[0]?.[0] || 'jean');
+    const c = sp.characters?.[actorId] || charEntries[0]?.[1];
     if ($('sp-bdi-box') && c) {
       $('sp-bdi-box').replaceChildren(
         el('strong', `${c.name}（${c.lever}）`, { style: 'color:#f0cf6e;display:block;margin-bottom:3px' }),
