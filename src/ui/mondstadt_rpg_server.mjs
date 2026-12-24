@@ -118,6 +118,10 @@ import {
   buildStudioSnapshot,
   applyStudioAction,
 } from '../core/unified_studio_store.mjs';
+import {
+  compileStudioSteeringForRp,
+  syncRpTurnIntoStudio,
+} from '../core/studio_rp_bridge.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -1328,11 +1332,13 @@ export function createMondstadtRpgServer({
               + `\n【剧本核心原则】当前阶段=${ph.label}；目标=${ph.goal}；Technoblade 保持冷峻克制、黑色幽默、重契约护短、绝不无脑降智。`,
           };
         }
-        // Apply unified gear steering block (incl. Story Grid / BDI / active switches / event page) to ALL presets.
+        // Apply unified gear steering block (incl. Story Grid / BDI / active switches / event page / Studio V3) to ALL presets.
+        const studioCur = getKv('unified_studio_state', null) || createEmptyStudioState();
+        const studioSteer = compileStudioSteeringForRp(studioCur);
         const ocDigest = summarizeOcGraphForSteering(getOcGraph(), body?.actorId || cur.companion || '');
         if (prompt[0]?.role === 'system' && bus.compactSteeringBlock) {
-          const extra = ocDigest ? `${bus.compactSteeringBlock}\n${ocDigest}` : bus.compactSteeringBlock;
-          prompt[0] = { role: 'system', content: `${prompt[0].content}\n${extra}` };
+          const extraParts = [bus.compactSteeringBlock, ocDigest, studioSteer].filter(Boolean);
+          prompt[0] = { role: 'system', content: `${prompt[0].content}\n${extraParts.join('\n')}` };
         }
         const activeLore = retrieveActiveLore(cur.lorebook, [playerAction, ...cur.history.slice(-2).map((h) => h.content)]);
         const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
@@ -1378,6 +1384,12 @@ export function createMondstadtRpgServer({
         if (bus.emergenceState) saveEmergence(bus.emergenceState);
         if (bus.directorState) saveDirector(bus.directorState, trustBelief);
         saveGear(bus.gearState);
+        const studioSync = syncRpTurnIntoStudio(studioCur, {
+          playerAction,
+          delta,
+          note: playerAction || turnResult?.narration?.slice(0, 48) || '',
+        });
+        if (studioSync.ok && studioSync.state) setKv('unified_studio_state', studioSync.state);
         const lastHist = nextState.history[nextState.history.length - 1];
         const liveUi = buildLiveStageUi({
           rpState: nextState, simState: bus.simState || simCur, storyProcess: spCur, turn: turnResult,
@@ -1389,6 +1401,11 @@ export function createMondstadtRpgServer({
           activeLore, locations: locs, npcs,
           liveUi,
           gearTrace: bus.gearTrace,
+          studioSync: {
+            interactionId: studioSync.interactionId,
+            triggeredCount: studioSync.triggered?.length || 0,
+            tick: studioSync.state?.tick || 0,
+          },
           gearSummary: {
             activePage: bus.activePage ? { id: bus.activePage.id, label: bus.activePage.label, trigger: bus.activePage.trigger } : null,
             switches: bus.gearState.switches,
