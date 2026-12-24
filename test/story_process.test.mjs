@@ -10,6 +10,9 @@ import {
   auditStoryProcess,
   compileStorySteeringBlock,
   evaluateStoryGridScene,
+  setStructureMode,
+  evaluateSceneMechanics,
+  createDsmpStoryProcessState,
 } from '../src/core/story_process.mjs';
 
 test('STORYPROC-1 enforces grounded Fabula/Syuzhet, Chekhov gun evidence, and BDI+ToM blind spots', () => {
@@ -72,4 +75,32 @@ test('STORYPROC-1 enforces grounded Fabula/Syuzhet, Chekhov gun evidence, and BD
   });
   assert.equal(realScene.ok, true);
   assert.equal(realScene.verdict, 'SCENE_WORKS');
+});
+
+test('STORYPROC-2 integrates McKee Gap, Truby arcs/opposition, Kishotenketsu mode, and DSMP blueprint', () => {
+  const wb = createStoryProcessState('windblume');
+  assert.equal(wb.structureMode, 'conflict');
+  assert.ok(wb.premise && wb.sceneGap.expected !== wb.sceneGap.actual);
+  assert.ok(wb.webOfOpposition.length >= 3);
+  const mechWb = evaluateSceneMechanics(wb);
+  assert.equal(mechWb.ok, true);
+  assert.equal(mechWb.hasGap, true);
+  assert.equal(mechWb.hasCharacterArcs, true);
+
+  const kisho = setStructureMode(wb, 'kishotenketsu');
+  assert.equal(kisho.ok, true);
+  assert.equal(setStructureMode(wb, 'unknown').ok, false);
+  const kishoBlock = compileStorySteeringBlock(kisho.state, { activeActorId: 'venti' });
+  assert.ok(kishoBlock.includes('起承转合(Kishōtenketsu)'));
+  assert.ok(kishoBlock.includes('弱点/道德需求(Truby)'));
+  assert.ok(kishoBlock.includes('对抗关系网(Truby)'));
+
+  const dsmp = createStoryProcessState('dsmp_s2');
+  assert.equal(dsmp.preset, 'dsmp_s2');
+  assert.equal(dsmp.characters.techno.name, 'Technoblade');
+  assert.equal(evaluateSceneMechanics(dsmp).ok, true);
+  const dsmpBlock = compileStorySteeringBlock(dsmp, { activeActorId: 'techno' });
+  assert.ok(dsmpBlock.includes('McKee Gap'));
+  assert.ok(dsmpBlock.includes('Technoblade'));
+  assert.equal(createDsmpStoryProcessState().preset, 'dsmp_s2');
 });

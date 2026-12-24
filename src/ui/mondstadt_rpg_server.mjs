@@ -96,6 +96,13 @@ import {
   buildDatabaseFromRp,
   applyDatabasePatch,
 } from '../core/rm_database.mjs';
+import {
+  createGearState,
+  findActiveEventPage,
+  makeSelfSwitchKey,
+  runGearBusTurn,
+} from '../core/gear_bus.mjs';
+import { createEventWorld as createRpgEventWorld } from '../core/rpgmaker_events.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -309,6 +316,11 @@ export function createMondstadtRpgServer({
   let directorState = getKv('director_state', createDirectorState());
   let trustBelief = getKv('director_trust', 0.5);
   let dailyState = getKv('daily_rhythm_state', createDailyRhythmState({ t0: 0 }));
+  let gearState = createGearState(getKv('gear_bus_state', {}));
+  function saveGear(next) {
+    setKv('gear_bus_state', next);
+    gearState = next;
+  }
   function saveDaily(next) {
     setKv('daily_rhythm_state', next);
     dailyState = next;
@@ -991,7 +1003,7 @@ export function createMondstadtRpgServer({
         const npcs = nextMeta.npcs && Object.keys(nextMeta.npcs).length
           ? nextMeta.npcs : (nextRp.preset === 'dsmp_s2' ? DSMP_NPCS : DEFAULT_NPCS);
         const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        const spCur = getKv('story_process_state') || createStoryProcessState();
+        const spCur = getKv('story_process_state') || createStoryProcessState(nextRp.preset === 'dsmp_s2' ? 'dsmp_s2' : 'windblume');
         const lastNarr = [...(nextRp.history || [])].reverse().find((h) => h.role === 'narrator');
         const turnObj = lastNarr ? { speaker: lastNarr.speaker, narration: lastNarr.content,
           choices: lastNarr.choices || [], mode: lastNarr.mode } : null;
@@ -1088,7 +1100,8 @@ export function createMondstadtRpgServer({
       if (method === 'GET' && pathname === '/api/projects/export') {
         const rpState = getKv('rp_mainline_state') || createRpWorldState();
         const simState = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        const storyProcess = getKv('story_process_state') || createStoryProcessState();
+        const spPreset = rpState.preset === 'dsmp_s2' ? 'dsmp_s2' : 'windblume';
+        const storyProcess = getKv('story_process_state') || createStoryProcessState(spPreset);
         const idx = getKv('rp_projects_index') || { activeId: 'default' };
         return sendJson(response, 200, {
           ok: true, schema: 'p1.game_project.v1',
@@ -1115,7 +1128,7 @@ export function createMondstadtRpgServer({
         if (!saved?.rpState) return sendJson(response, 404, { ok: false, code: 'EMPTY_SAVE_SLOT' });
         setKv('rp_mainline_state', saved.rpState);
         if (saved.simState) setKv('world_sim_plus_state', saved.simState);
-        const spCur = getKv('story_process_state') || createStoryProcessState();
+        const spCur = getKv('story_process_state') || createStoryProcessState(saved.rpState.preset === 'dsmp_s2' ? 'dsmp_s2' : 'windblume');
         const rpState = saved.rpState;
         const simCur = saved.simState || createDefaultWorldSim();
         const lastNarr = [...(rpState.history || [])].reverse().find((h) => h.role === 'narrator');
@@ -1142,7 +1155,7 @@ export function createMondstadtRpgServer({
         const nextRp = { ...rpState, history: hist, turn: Math.max(0, hist.filter((h) => h.role === 'narrator').length) };
         setKv('rp_mainline_state', nextRp);
         const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        const spCur = getKv('story_process_state') || createStoryProcessState();
+        const spCur = getKv('story_process_state') || createStoryProcessState(nextRp.preset === 'dsmp_s2' ? 'dsmp_s2' : 'windblume');
         const lastNarr = [...hist].reverse().find((h) => h.role === 'narrator');
         const turnObj = lastNarr ? { speaker: lastNarr.speaker, narration: lastNarr.content,
           choices: lastNarr.choices || [], mode: lastNarr.mode } : null;
@@ -1160,7 +1173,6 @@ export function createMondstadtRpgServer({
         const body = await readBody(request);
         const presetId = String(body?.preset || 'windblume');
         const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        const spCur = getKv('story_process_state') || createStoryProcessState();
         let fresh;
         let nextSim = simCur;
         let locs = DEFAULT_LOCATIONS;
@@ -1176,14 +1188,16 @@ export function createMondstadtRpgServer({
           fresh = createRpWorldState();
           nextSim = createDefaultWorldSim();
         }
+        const nextSp = createStoryProcessState(presetId === 'dsmp_s2' ? 'dsmp_s2' : 'windblume');
         setKv('rp_mainline_state', fresh);
         setKv('world_sim_plus_state', nextSim);
+        setKv('story_process_state', nextSp);
         const lastNarr = [...(fresh.history || [])].reverse().find((h) => h.role === 'narrator');
         const turnObj = lastNarr ? {
           speaker: lastNarr.speaker, narration: lastNarr.content,
           choices: lastNarr.choices || [], mode: lastNarr.mode,
         } : null;
-        const liveUi = buildLiveStageUi({ rpState: fresh, simState: nextSim, storyProcess: spCur, turn: turnObj });
+        const liveUi = buildLiveStageUi({ rpState: fresh, simState: nextSim, storyProcess: nextSp, turn: turnObj });
         return sendJson(response, 200, {
           ok: true, preset: presetId, mode: lastNarr?.mode || null, state: fresh,
           locations: locs, npcs, phases: presetId === 'dsmp_s2' ? DSMP_PHASES : [],
@@ -1200,7 +1214,7 @@ export function createMondstadtRpgServer({
         const locs = isDsmp ? DSMP_LOCATIONS : DEFAULT_LOCATIONS;
         const npcs = isDsmp ? DSMP_NPCS : DEFAULT_NPCS;
         const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        const spCur = getKv('story_process_state') || createStoryProcessState();
+        const spCur = getKv('story_process_state') || createStoryProcessState(isDsmp ? 'dsmp_s2' : 'windblume');
         const lastNarrator = [...(rpState.history || [])].reverse().find((h) => h.role === 'narrator');
         const mode = lastNarrator?.mode || null;
         const turnObj = lastNarrator ? {
@@ -1238,7 +1252,7 @@ export function createMondstadtRpgServer({
       if (method === 'POST' && pathname === '/api/rp/reset') {
         const body = await readBody(request, true);
         const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        const spCur = getKv('story_process_state') || createStoryProcessState();
+        const spCur = getKv('story_process_state') || createStoryProcessState('windblume');
         const fresh = createRpWorldState({
           playerName: typeof body?.playerName === 'string' && body.playerName.trim() ? body.playerName.trim() : '旅者',
           companion: typeof body?.companion === 'string' && body.companion.trim() ? body.companion.trim() : '温迪',
@@ -1260,10 +1274,21 @@ export function createMondstadtRpgServer({
         const locs = isDsmp ? DSMP_LOCATIONS : DEFAULT_LOCATIONS;
         const npcs = isDsmp ? DSMP_NPCS : DEFAULT_NPCS;
         const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        const spCur = getKv('story_process_state') || createStoryProcessState();
+        const spCur = getKv('story_process_state') || createStoryProcessState(isDsmp ? 'dsmp_s2' : 'windblume');
         const playerAction = typeof body?.action === 'string' ? body.action.trim() : '';
         const delta = body?.delta && typeof body.delta === 'object' ? body.delta : {};
-        const prompt = buildRpPrompt(cur, playerAction, simCur);
+        // Low-compute deterministic Gear Bus runs BEFORE the LLM so all existing engines co-drive the turn.
+        const bus = runGearBusTurn({
+          rpState: cur,
+          simState: simCur,
+          emergenceState,
+          directorState,
+          storyProcessState: spCur,
+          gearState,
+          playerAction,
+          actorId: body?.actorId || '',
+        });
+        const prompt = buildRpPrompt(cur, playerAction, bus.simState || simCur);
         if (isDsmp && prompt[0]?.role === 'system') {
           const ph = DSMP_PHASES[cur.phaseIndex ?? 0] || DSMP_PHASES[0];
           prompt[0] = {
@@ -1272,9 +1297,9 @@ export function createMondstadtRpgServer({
               + `\n【剧本核心原则】当前阶段=${ph.label}；目标=${ph.goal}；Technoblade 保持冷峻克制、黑色幽默、重契约护短、绝不无脑降智。`,
           };
         }
-        const steering = compileStorySteeringBlock(spCur, { activeActorId: body?.actorId || '' });
-        if (!isDsmp && prompt[0]?.role === 'system' && steering) {
-          prompt[0] = { role: 'system', content: `${prompt[0].content}\n${steering}` };
+        // Apply unified gear steering block (incl. Story Grid / BDI / active switches / event page) to ALL presets.
+        if (prompt[0]?.role === 'system' && bus.compactSteeringBlock) {
+          prompt[0] = { role: 'system', content: `${prompt[0].content}\n${bus.compactSteeringBlock}` };
         }
         const activeLore = retrieveActiveLore(cur.lorebook, [playerAction, ...cur.history.slice(-2).map((h) => h.content)]);
         const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
@@ -1316,24 +1341,74 @@ export function createMondstadtRpgServer({
           ...rawNext, preset: 'dsmp_s2', phaseIndex: nextPhaseIdx, phaseLabel: DSMP_PHASES[nextPhaseIdx].label,
         } : rawNext;
         setKv('rp_mainline_state', nextState);
+        if (bus.simState) setKv('world_sim_plus_state', bus.simState);
+        if (bus.emergenceState) saveEmergence(bus.emergenceState);
+        if (bus.directorState) saveDirector(bus.directorState, trustBelief);
+        saveGear(bus.gearState);
         const lastHist = nextState.history[nextState.history.length - 1];
-        const liveUi = buildLiveStageUi({ rpState: nextState, simState: simCur, storyProcess: spCur, turn: turnResult });
+        const liveUi = buildLiveStageUi({
+          rpState: nextState, simState: bus.simState || simCur, storyProcess: spCur, turn: turnResult,
+        });
         return sendJson(response, 200, {
           ok: true, mode, preset: isDsmp ? 'dsmp_s2' : 'windblume',
           llmError, turn: turnResult, state: nextState, phases: isDsmp ? DSMP_PHASES : [],
           inventoryDelta: lastHist?.inventoryDelta || [],
           activeLore, locations: locs, npcs,
           liveUi,
+          gearTrace: bus.gearTrace,
+          gearSummary: {
+            activePage: bus.activePage ? { id: bus.activePage.id, label: bus.activePage.label, trigger: bus.activePage.trigger } : null,
+            switches: bus.gearState.switches,
+            variables: bus.gearState.variables,
+            selfSwitches: bus.gearState.selfSwitches,
+          },
           visuals: resolveStageVisuals(nextState, liveUi, turnResult?.speaker || liveUi.companion),
           compiledPromptTurns: prompt.length,
         });
       }
 
+      if (method === 'GET' && pathname === '/api/gear/flow') {
+        const savedRp = getKv('rp_mainline_state');
+        const sceneId = String(savedRp?.scene || 'windblume_plaza');
+        const activePage = findActiveEventPage(gearState.pages, gearState, { mapId: sceneId, eventId: 'scene_director' });
+        return sendJson(response, 200, {
+          ok: true,
+          sceneId,
+          activePage,
+          switches: gearState.switches,
+          variables: gearState.variables,
+          selfSwitches: gearState.selfSwitches,
+          pages: gearState.pages,
+          lastTrace: gearState.lastTrace,
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/gear/self-switch') {
+        const body = await readBody(request);
+        const key = makeSelfSwitchKey(body?.mapId || 'global', body?.eventId || 'scene_director', body?.letter || 'A');
+        const nextSelf = { ...gearState.selfSwitches, [key]: Boolean(body?.value) };
+        const nextGear = createGearState({ ...gearState, selfSwitches: nextSelf });
+        saveGear(nextGear);
+        return sendJson(response, 200, { ok: true, key, value: Boolean(body?.value), selfSwitches: nextGear.selfSwitches });
+      }
+
       if (method === 'POST' && pathname === '/api/rpgmaker/run') {
         const body = await readBody(request);
         const script = typeof body?.script === 'string' ? body.script : '';
-        const out = runSemanticScene(script, { autoBreathBeat: body?.autoBreathBeat !== false });
-        return sendJson(response, out.ok ? 200 : 400, out);
+        // Bind to persistent RPG Maker global switches/variables (no throwaway empty world!).
+        const world = createRpgEventWorld({ switches: gearState.switches, variables: gearState.variables });
+        const out = runSemanticScene(script, { world, autoBreathBeat: body?.autoBreathBeat !== false });
+        if (out.ok && out.world) {
+          saveGear(createGearState({
+            ...gearState,
+            switches: out.world.switches,
+            variables: out.world.variables,
+          }));
+        }
+        return sendJson(response, out.ok ? 200 : 400, {
+          ...out,
+          persisted: Boolean(out.ok),
+        });
       }
 
       if (method === 'POST' && pathname === '/api/rpgmaker/compile') {

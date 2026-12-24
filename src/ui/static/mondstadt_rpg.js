@@ -1797,8 +1797,9 @@ function initVisualDatabase() {
   if ($('sg-mini-hud') && $('sg-popover')) {
     onClick($('sg-mini-hud'), async () => {
       const pop = $('sg-popover');
-      if (!pop.hidden) { pop.hidden = true; return; }
+      if (!pop.hidden && pop.dataset.mode === 'sg') { pop.hidden = true; return; }
       pop.hidden = false;
+      pop.dataset.mode = 'sg';
       pop.textContent = '读取 Story Grid 状态中…';
       try {
         const r = await req('/api/story-process/state', { cache: 'no-store' });
@@ -1807,6 +1808,26 @@ function initVisualDatabase() {
         pop.textContent = `价值反转：${sg.valueAxis?.start || '—'} → ${sg.valueAxis?.end || '—'} ｜ 激励：${fs.incitingIncident || '—'} ｜ 危机：${fs.crisis || '—'} ｜ 高潮：${fs.climax || '—'}`;
       } catch {
         pop.textContent = '暂时无法读取 Story Grid 状态。';
+      }
+    });
+  }
+  if ($('gear-mini-hud') && $('sg-popover')) {
+    onClick($('gear-mini-hud'), async () => {
+      const pop = $('sg-popover');
+      if (!pop.hidden && pop.dataset.mode === 'gear') { pop.hidden = true; return; }
+      pop.hidden = false;
+      pop.dataset.mode = 'gear';
+      pop.textContent = '读取齿轮流向与 RPG Maker 状态中…';
+      try {
+        const r = await req('/api/gear/flow', { cache: 'no-store' });
+        const pg = r?.activePage;
+        const steps = (r?.lastTrace?.steps || []).map((s) => s.gear).join(' → ') || '尚未运行回合';
+        const swOn = Object.keys(r?.switches || {}).filter((k) => r.switches[k] === true).join('、') || '无';
+        const selfOn = Object.keys(r?.selfSwitches || {}).filter((k) => r.selfSwitches[k] === true).join('、') || '无';
+        const v = r?.variables || {};
+        pop.textContent = `当前事件页：${pg ? `${pg.label} (${pg.trigger})` : '无'} ｜ 齿轮链：${steps} ｜ 变量：turn=${v.turn ?? 0} trust=${v.trust ?? 0} tension=${v.tension ?? 0} world_turns=${v.world_turns ?? 0} ｜ 开关：${swOn} ｜ 独立开关：${selfOn}`;
+      } catch {
+        pop.textContent = '暂时无法读取齿轮流向。';
       }
     });
   }

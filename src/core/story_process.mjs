@@ -9,7 +9,11 @@
 //      Hirschman (Exit / Voice / Loyalty), Ostrom (commons governance), Olson (collective action friction).
 // Pure zero-dependency ESM (no clock / randomness / IO, line width <= 140).
 
+import { createDsmpStoryProcessState } from './story_process_presets.mjs';
+export { createDsmpStoryProcessState };
+
 const CLEAN_VIEWS = new Set(['chronological', 'mystery', 'dramatic_irony', 'rashomon']);
+const VALID_STRUCTURE_MODES = new Set(['conflict', 'kishotenketsu']);
 const VALID_LEVERS = new Set(['exit', 'voice', 'loyalty']);
 const MAX_ITEMS = 32;
 
@@ -17,9 +21,35 @@ const freeze = (v) => Object.freeze(v);
 const normText = (s, max = 140) => String(s ?? '').trim().slice(0, max);
 
 // Default grounded storytelling blueprint matching Mondstadt Windblume's actual world.
-export function createStoryProcessState() {
+export function createStoryProcessState(preset = 'windblume') {
+  if (preset === 'dsmp_s2') return createDsmpStoryProcessState();
   return freeze({
+    preset: 'windblume',
     syuzhetMode: 'dramatic_irony',
+    structureMode: 'conflict',
+    premise: '唯有承认制度盲区与旧约代价（+），才能重建持久互信；靠强制掩盖（-）只会招致沉默退出。',
+    sceneGap: freeze({
+      expected: '琴以为发布临时戒严就能稳住秩序、把旧约压进档案。',
+      actual: '行会反弹与民谣暗涌同步升温，官方告示反而暴露了信任裂缝。',
+      escalation: '被迫在「强硬维稳」与「透明摊牌」之间升级动作并承担不可逆代价。',
+    }),
+    webOfOpposition: freeze([
+      freeze({
+        from: 'jean', to: 'diluc',
+        tension: '正式律令秩序 vs 民间自由与实效',
+        pressurePoint: '迪卢克质疑官僚遮掩，直击琴最怕失职与丧失公信的软肋。',
+      }),
+      freeze({
+        from: 'venti', to: 'jean',
+        tension: '复调真相与发声 vs 统一叙事可控',
+        pressurePoint: '温迪不肯交出底牌，逼琴放弃“替所有人做决定”的习惯。',
+      }),
+      freeze({
+        from: 'flora', to: 'diluc',
+        tension: '街坊信用互助 vs 强势对抗施压',
+        pressurePoint: '芙萝拉提醒硬碰硬会让普通花贩夹在中间承担真实损失。',
+      }),
+    ]),
     fabula: freeze([
       freeze({ id: 'f1', tick: 0, fact: '去年风花节某位骑士因夜巡冲突未赴旧约，留下无名诗签与铜徽记号。', public: false }),
       freeze({ id: 'f2', tick: 1, fact: '今夜风花节摊位税收争议升级，商贸行会不满临时夜巡戒严动议。', public: true }),
@@ -53,6 +83,8 @@ export function createStoryProcessState() {
       jean: freeze({
         id: 'jean', name: '琴',
         philosophy: '康德式义务伦理（秩序与承诺本身是目的）× 韦伯科层责任',
+        weakness: '过度依赖正式程序，不敢在规则之外承担个人情绪与失约愧疚',
+        moralNeed: '从“替全城守住完美表象”转向“敢于公开脆弱与真实代价”',
         belief: freeze(['夜巡戒严能防骚乱', '行会抗议只是短期利益摩擦', '误以为无名诗签只是普通情书']),
         desire: '零伤亡守住风花节秩序并维系骑士团公信',
         intention: '压住冲突同时暗中核查旧约记录',
@@ -62,6 +94,8 @@ export function createStoryProcessState() {
       diluc: freeze({
         id: 'diluc', name: '迪卢克',
         philosophy: '尼采式价值重估（不信空洞体制）× 赫希曼退出威胁',
+        weakness: '过度不信任体制与合作，习惯用冷硬施压独自扛责',
+        moralNeed: '学会辨别何时需要与愿意认错的体制派结盟，而非只做外部质疑者',
         belief: freeze(['官方戒严往往掩盖无能', '酒馆二楼情报比公文更真实', '怀疑琴被旧约绑架']),
         desire: '逼骑士团正视真正风险，同时护住民间交易自由',
         intention: '用行会施压换取暗线调查空间',
@@ -71,6 +105,8 @@ export function createStoryProcessState() {
       venti: freeze({
         id: 'venti', name: '温迪',
         philosophy: '萨特式自由责任 × 巴赫金狂欢复调（消解单一权威叙事）',
+        weakness: '习惯以玩笑和留白逃避直接摊牌，容易把风险转嫁给凡人自己消化',
+        moralNeed: '在必须承担后果的节点站出来，不再只做轻盈的旁观吟游者',
         belief: freeze(['真相不能靠训令灌输，得让当事人自己选', '旧约背后有两份都有道理的苦衷']),
         desire: '让失约者与被失约者在风停前亲口面对彼此',
         intention: '用民谣留白引爆「发声（Voice）」而非强行裁决',
@@ -80,6 +116,8 @@ export function createStoryProcessState() {
       flora: freeze({
         id: 'flora', name: '芙萝拉',
         philosophy: '奥斯特罗姆自治共治 × 朴素契约信用',
+        weakness: '过于相信善意默契，低估了政治清算会波及无辜摊贩',
+        moralNeed: '从被动维系花市安稳转向主动发声，替街坊争取制度话语权',
         belief: freeze(['只要街坊互信，不靠戒严也能守夜', '花语比告示更能记住谁守了约']),
         desire: '把最后一束风之花送到真正值得的人手里',
         intention: '暗中替旧约留出补救窗口',
@@ -128,6 +166,13 @@ export function setSyuzhetMode(state, mode = 'dramatic_irony') {
   const m = String(mode ?? '').trim();
   if (!CLEAN_VIEWS.has(m)) return { ok: false, code: 'INVALID_SYUZHET_MODE', state };
   return { ok: true, state: freeze({ ...state, syuzhetMode: m }) };
+}
+
+// Switch narrative engine mode between 'conflict' (McKee/Story Grid) and 'kishotenketsu' (起承转合).
+export function setStructureMode(state, mode = 'conflict') {
+  const m = String(mode ?? '').trim();
+  if (!VALID_STRUCTURE_MODES.has(m)) return { ok: false, code: 'INVALID_STRUCTURE_MODE', state };
+  return { ok: true, state: freeze({ ...state, structureMode: m }) };
 }
 
 // Plant or pay off a foreshadowing thread (Chekhov's Gun ledger).
@@ -209,6 +254,35 @@ export function evaluateStoryGridScene(scene = {}) {
   });
 }
 
+// Compile unified scene mechanics check: Story Grid 5 Commandments + value shift + McKee Gap + structureMode.
+export function evaluateSceneMechanics(stateOrScene = {}, opts = {}) {
+  const mode = VALID_STRUCTURE_MODES.has(opts.structureMode || stateOrScene.structureMode)
+    ? (opts.structureMode || stateOrScene.structureMode)
+    : 'conflict';
+  const sg = stateOrScene.storyGrid || {};
+  const sceneInput = sg.foolscap
+    ? { ...sg.foolscap, startValue: sg.valueAxis?.start, endValue: sg.valueAxis?.end }
+    : stateOrScene;
+  const sgCheck = evaluateStoryGridScene(sceneInput);
+  const gap = opts.sceneGap || stateOrScene.sceneGap || {};
+  const hasGap = Boolean(normText(gap.expected, 160) && normText(gap.actual, 160) && gap.expected !== gap.actual);
+  const chars = Object.values(stateOrScene.characters || {});
+  const hasArcs = chars.length === 0 || chars.every((c) => Boolean(c.weakness && c.moralNeed));
+  const oppCount = Array.isArray(stateOrScene.webOfOpposition) ? stateOrScene.webOfOpposition.length : 0;
+  const kishoOk = mode !== 'kishotenketsu' || Boolean(sgCheck.hasValueShift || hasGap);
+  const ok = mode === 'kishotenketsu' ? kishoOk : (sgCheck.ok && hasGap && hasArcs);
+  return freeze({
+    ok,
+    schema: 'p1.scene_mechanics.v1',
+    structureMode: mode,
+    storyGrid: sgCheck,
+    hasGap,
+    hasCharacterArcs: hasArcs,
+    oppositionCount: oppCount,
+    verdict: ok ? 'MECHANICS_READY' : 'MECHANICS_GAP',
+  });
+}
+
 // Audit the current storytelling table honestly (catches dangling guns, omniscience leaks, and missing costs).
 export function auditStoryProcess(state) {
   const warnings = [];
@@ -217,13 +291,8 @@ export function auditStoryProcess(state) {
   const secretCount = state.fabula.filter((e) => !e.public).length;
   const actorList = Object.values(state.characters || {});
   const missingBlindSpots = actorList.filter((c) => !c.blindSpot || c.blindSpot.length < 4).map((c) => c.name);
-  const sgCheck = state.storyGrid?.foolscap
-    ? evaluateStoryGridScene({
-      ...state.storyGrid.foolscap,
-      startValue: state.storyGrid.valueAxis?.start,
-      endValue: state.storyGrid.valueAxis?.end,
-    })
-    : { ok: false, missingCommandments: ['Story Grid 五诫未配置'] };
+  const mech = evaluateSceneMechanics(state);
+  const sgCheck = mech.storyGrid;
   if (openGuns.length >= 3) {
     warnings.push({ code: 'DANGLING_FORESHADOWS', msg: `当前有 ${openGuns.length} 条伏笔尚未回收，谨防“挖坑不填”。` });
   }
@@ -236,9 +305,13 @@ export function auditStoryProcess(state) {
   if (!sgCheck.ok) {
     warnings.push({ code: 'STORY_GRID_INCOMPLETE', msg: `五诫缺项：${sgCheck.missingCommandments.join('、')}` });
   }
+  if (mech.structureMode === 'conflict' && !mech.hasGap) {
+    warnings.push({ code: 'MISSING_MCKEE_GAP', msg: '缺乏麦基期望⊥现实裂隙（Gap），场景易流于无阻力对话。' });
+  }
   return freeze({
     ok: true,
     syuzhetMode: state.syuzhetMode,
+    structureMode: mech.structureMode,
     openGunCount: openGuns.length,
     paidGunCount: paidGuns.length,
     hiddenFactCount: secretCount,
@@ -246,21 +319,42 @@ export function auditStoryProcess(state) {
     overrideCount: state.authorOverrides.length,
     storyGridOk: sgCheck.ok,
     storyGridShift: sgCheck.valuePolarity || null,
+    hasGap: mech.hasGap,
+    hasCharacterArcs: mech.hasCharacterArcs,
+    oppositionCount: mech.oppositionCount,
     warnings: freeze(warnings),
   });
 }
 
 // Compile the externalized storytelling table into a crisp steering block for ANY LLM prompt.
 export function compileStorySteeringBlock(state, { activeActorId = '' } = {}) {
+  const modeLabel = state.structureMode === 'kishotenketsu' ? '起承转合(Kishōtenketsu)' : '冲突升级(McKee/StoryGrid)';
   const lines = [
-    `【讲故事过程外置约束 · 叙事编排=${state.syuzhetMode}】`,
+    `【讲故事过程外置约束 · 叙事编排=${state.syuzhetMode} · 结构=${modeLabel}】`,
     `- 隐藏底牌(Fabula 非公开真相): ${state.fabula.filter((e) => !e.public).map((e) => e.fact).join(' / ') || '无'}`,
     `- 待回收伏笔: ${state.foreshadows.filter((f) => f.status === 'planted').map((f) => `${f.plant}→${f.target}`).join('；') || '无'}`,
   ];
+  if (state.premise) {
+    lines.push(`- 前提论断(Egri): ${state.premise}`);
+  }
+  if (state.sceneGap?.expected && state.sceneGap?.actual) {
+    lines.push(`- 期望⊥现实裂隙(McKee Gap): 以为「${state.sceneGap.expected}」→ 撞墙「${state.sceneGap.actual}」`);
+  }
   const actor = activeActorId ? state.characters?.[activeActorId] : null;
   if (actor) {
     lines.push(`- 角色逻辑(BDI/${actor.name}): 立场=${actor.philosophy} | 信念=${actor.belief.join('；')} | 欲望=${actor.desire}`);
     lines.push(`  意图=${actor.intention} | 认知盲区=${actor.blindSpot}（严禁让角色无故全知）`);
+    if (actor.weakness || actor.moralNeed) {
+      lines.push(`  弱点/道德需求(Truby): 弱点=${actor.weakness || '待补'} | 道德需求=${actor.moralNeed || '待补'}`);
+    }
+  }
+  if (Array.isArray(state.webOfOpposition) && state.webOfOpposition.length) {
+    const opp = activeActorId
+      ? state.webOfOpposition.filter((w) => w.from === activeActorId || w.to === activeActorId)
+      : state.webOfOpposition.slice(0, 2);
+    if (opp.length) {
+      lines.push(`- 对抗关系网(Truby): ${opp.map((w) => `${w.from}⊥${w.to}[${w.tension}]`).join('；')}`);
+    }
   }
   if (state.institutions.length) {
     lines.push(`- 现实制度摩擦: ${state.institutions.map((i) => i.name).join('；')}`);
