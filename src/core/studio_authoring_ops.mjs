@@ -3,7 +3,7 @@
 // Kept separate from unified_studio_store.mjs so each module stays compact and focused.
 
 import { registerStock, interceptInFlight } from './timescale_engine.mjs';
-import { exportCoreCapsule, importCoreCapsuleToAu } from './entity_cards.mjs';
+import { exportCoreCapsule, importCoreCapsuleToAu, tickSceneBackground, triggerActorMemories } from './entity_cards.mjs';
 
 export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
   if (op === 'add_trace') {
@@ -431,6 +431,53 @@ export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
         ...cur,
         scenes: { ...cur.scenes, [sceneId]: nextSc },
         lastResult: { kind: 'self_switch_toggled', sceneId, letter, value: nextVal },
+      },
+    };
+  }
+  if (op === 'travel_exit') {
+    const fromId = String(body.fromSceneId || sceneId || '').trim();
+    const toId = String(body.toSceneId || '').trim();
+    const fromSc = cur.scenes[fromId];
+    const toSc = cur.scenes[toId];
+    if (!fromSc || !toSc) return { ok: false, code: 'UNKNOWN_SCENE' };
+    const exit = (fromSc.exits || []).find((e) => e.toSceneId === toId);
+    if (!exit) return { ok: false, code: 'EXIT_NOT_CONNECTED' };
+    const lockKey = String(exit.lockSwitch || '').trim();
+    const isLocked = Boolean(lockKey && (cur.switches?.[lockKey] || fromSc.selfSwitches?.[lockKey]));
+    if (isLocked) {
+      return { ok: false, code: 'EXIT_LOCKED', lockSwitch: lockKey };
+    }
+    const ticks = Math.max(1, Math.min(20, Math.trunc(Number(exit.costTicks) || 1)));
+    const nextScenes = {};
+    for (const [k, sc] of Object.entries(cur.scenes || {})) {
+      const ticked = tickSceneBackground(sc, ticks);
+      let occ = (ticked.occupants || []).filter((id) => id !== actorId);
+      if (k === toId && actorId) occ = [...occ, actorId];
+      nextScenes[k] = { ...ticked, occupants: occ };
+    }
+    let nextActors = { ...cur.actors };
+    const activeActor = cur.actors[actorId];
+    let triggered = [];
+    if (activeActor) {
+      const trig = triggerActorMemories(activeActor, '', nextScenes[toId]);
+      nextActors[actorId] = trig.actor;
+      triggered = trig.hits || [];
+    }
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        tick: (cur.tick || 0) + ticks,
+        activeSceneId: toId,
+        scenes: nextScenes,
+        actors: nextActors,
+        lastResult: {
+          kind: 'scene_traveled',
+          fromId,
+          toId,
+          costTicks: ticks,
+          triggeredCount: triggered.length,
+        },
       },
     };
   }

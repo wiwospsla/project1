@@ -384,9 +384,15 @@ function initStudioApp() {
           const line = h('div', { class: 'st-beat', style: 'margin-top:6px;display:flex;justify-content:space-between;align-items:center;gap:6px' });
           const lockTxt = ex.lockSwitch ? ` · 封锁=${ex.lockSwitch}` : '';
           line.append(h('span', {}, `↔ ${ex.label || ex.toSceneId} · 耗时 ${ex.costTicks || 1} 拍${lockTxt}`));
+          const btnGrp = h('div', { class: 'st-row', style: 'margin-bottom:0' });
+          const goEx = h('button', { type: 'button', class: 'st-btn primary', style: 'padding:2px 8px;font-size:0.7rem' }, '前往');
+          goEx.addEventListener('click', () => {
+            refresh({ op: 'travel_exit', fromSceneId: cur.id, toSceneId: ex.toSceneId });
+          });
           const rmEx = h('button', { type: 'button', class: 'st-mini-btn' }, '断开');
           rmEx.addEventListener('click', () => refresh({ op: 'remove_scene_exit', fromSceneId: cur.id, toSceneId: ex.toSceneId }));
-          line.append(rmEx);
+          btnGrp.append(goEx, rmEx);
+          line.append(btnGrp);
           exBox.append(line);
         });
       }

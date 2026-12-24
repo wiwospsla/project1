@@ -189,3 +189,29 @@ test('STUDIO-AUTH-6 connects/disconnects bidirectional scene exits and toggles s
   assert.equal(un.state.scenes.sc_1.exits.length, 0);
   assert.equal(un.state.scenes.sc_2.exits.length, 0);
 });
+
+test('STUDIO-AUTH-7 travels along exit respecting lockSwitch, ticking world, moving actor & waking traces', () => {
+  let st = createEmptyStudioState();
+  st = applyStudioAction(st, { op: 'create_scene', id: 'sc_2', name: '钟楼' }).state;
+  st = applyStudioAction(st, {
+    op: 'add_trace', sceneId: 'sc_2', text: '钟楼旧痕', kind: 'clue', decayPerTick: 10,
+  }).state;
+  st = applyStudioAction(st, {
+    op: 'upsert_scene_exit', fromSceneId: 'sc_1', toSceneId: 'sc_2',
+    costTicks: 2, lockSwitch: 'gate_locked', bidirectional: true,
+  }).state;
+
+  // Locked switch blocks travel
+  const locked = { ...st, switches: { ...st.switches, gate_locked: true } };
+  const blocked = applyStudioAction(locked, { op: 'travel_exit', fromSceneId: 'sc_1', toSceneId: 'sc_2' });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, 'EXIT_LOCKED');
+
+  // Unlocked travel moves actor, advances world clock by costTicks=2, and decays traces
+  const moved = applyStudioAction(st, { op: 'travel_exit', fromSceneId: 'sc_1', toSceneId: 'sc_2' });
+  assert.equal(moved.ok, true);
+  assert.equal(moved.state.activeSceneId, 'sc_2');
+  assert.equal(moved.state.tick, 2);
+  assert.equal(moved.state.scenes.sc_2.traces[0].freshness, 80);
+  assert.ok(moved.state.scenes.sc_2.occupants.includes('oc_1'));
+});
