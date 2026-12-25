@@ -14,6 +14,7 @@ import {
   injectPulse,
   stepTimescale,
 } from './timescale_engine.mjs';
+import { GEAR_CONSTANTS } from './gear_constants.mjs';
 
 const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, Math.round(Number(v) * 100) / 100));
 
@@ -251,17 +252,19 @@ export function triggerActorMemories(actor, text = '', scene = null) {
     const kwHit = m.keywords.some((k) => k && hay.includes(k));
     const sceneHit = Boolean(scene && m.linkedSceneId === scene.id);
     if (!kwHit && !sceneHit) continue;
-    const scale = Math.max(0.25, m.intensity / 100);
+    const scale = Math.max(GEAR_CONSTANTS.memory.minIntensityScale, m.intensity / 100);
     const delta = Math.round(m.arousalShift * scale);
+    const alertDelta = Math.round(delta * GEAR_CONSTANTS.memory.alertnessRatioFromArousal);
     dyn = injectPulse(dyn, { stockId: `${actor.id}.arousal`, delta, reason: `memory:${m.id}` }).state;
-    dyn = injectPulse(dyn, { stockId: `${actor.id}.alertness`, delta: Math.round(delta * 0.6), reason: `memory:${m.id}` }).state;
+    dyn = injectPulse(dyn, { stockId: `${actor.id}.alertness`, delta: alertDelta, reason: `memory:${m.id}` }).state;
     hits.push({ memoryId: m.id, event: m.event, scar: m.scar, arousalDelta: delta, via: kwHit ? 'keyword' : 'scene' });
   }
   if (scene) {
     for (const tr of scene.traces) {
       if (tr.freshness < tr.discoverThreshold) continue;
       if (tr.linkedActorId === actor.id || tr.keywords.some((k) => k && hay.includes(k))) {
-        dyn = injectPulse(dyn, { stockId: `${actor.id}.alertness`, delta: 8, reason: `trace:${tr.id}` }).state;
+        const trAlert = Math.round(GEAR_CONSTANTS.memory.traceAlertBase * Math.max(0.4, tr.freshness / 100));
+        dyn = injectPulse(dyn, { stockId: `${actor.id}.alertness`, delta: trAlert, reason: `trace:${tr.id}` }).state;
         hits.push({ traceId: tr.id, text: tr.text, freshness: tr.freshness, via: 'scene_trace' });
       }
     }
@@ -290,14 +293,15 @@ export function interactWithActor(actor, interactionId, {
   dyn = stepTimescale(dyn, 1).state;
 
   // Dual orthogonal relationship ledger: trust & resentment NEVER cancel into one number.
+  const RC = GEAR_CONSTANTS.relation;
   const prevRel = actor.relations[partnerId] || { trust: 50, resentment: 0, debt: 0, familiarity: 10 };
-  const trustDelta = Math.round(((appliedVector.safety || 0) + (appliedVector.belonging || 0)) * 0.4);
-  const resentDelta = (appliedVector.safety || 0) < 0 ? Math.abs(appliedVector.safety) * 0.5 : 0;
+  const trustDelta = Math.round(((appliedVector.safety || 0) + (appliedVector.belonging || 0)) * RC.trustGainPerSafetyBelonging);
+  const resentDelta = (appliedVector.safety || 0) < 0 ? Math.abs(appliedVector.safety) * RC.resentmentPerSafetyLoss : 0;
   const nextRel = {
     trust: clamp(prevRel.trust + trustDelta),
     resentment: clamp(prevRel.resentment + resentDelta),
-    debt: prevRel.debt + (interactionId === 'share_gift' ? 5 : 0),
-    familiarity: clamp(prevRel.familiarity + 4),
+    debt: prevRel.debt + (interactionId === 'share_gift' ? RC.giftDebtIncrement : 0),
+    familiarity: clamp(prevRel.familiarity + RC.familiarityPerInteraction),
   };
 
   const memories = [...actor.memories];

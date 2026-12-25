@@ -378,6 +378,36 @@
   margin-bottom: 4px;
   font-size: 0.74rem;
 }
+.ss-left, .ss-center, .ss-right, .ss-modal {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.5) transparent;
+}
+.ss-left::-webkit-scrollbar,
+.ss-center::-webkit-scrollbar,
+.ss-right::-webkit-scrollbar,
+.ss-modal::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.ss-left::-webkit-scrollbar-track,
+.ss-center::-webkit-scrollbar-track,
+.ss-right::-webkit-scrollbar-track,
+.ss-modal::-webkit-scrollbar-track {
+  background: transparent;
+}
+.ss-left::-webkit-scrollbar-thumb,
+.ss-center::-webkit-scrollbar-thumb,
+.ss-right::-webkit-scrollbar-thumb,
+.ss-modal::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.45);
+  border-radius: 999px;
+}
+.ss-left::-webkit-scrollbar-thumb:hover,
+.ss-center::-webkit-scrollbar-thumb:hover,
+.ss-right::-webkit-scrollbar-thumb:hover,
+.ss-modal::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.72);
+}
 @media (max-width: 1020px) {
   .ss-body { grid-template-columns: 1fr; }
   .ss-dispatch-cols { grid-template-columns: 1fr; }

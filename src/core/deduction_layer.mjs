@@ -16,6 +16,7 @@ import {
   diffTimescaleStates,
 } from './timescale_engine.mjs';
 import { projectActorPov } from './entity_cards.mjs';
+import { GEAR_CONSTANTS, computeAmbivalentSalience, computeBrinkSalience } from './gear_constants.mjs';
 
 // 1. Read-only timeline scrub returning the snapshot at or nearest before targetTick.
 export function scrubToTick(dynState, targetTick) {
@@ -85,8 +86,9 @@ export function explainStockWhy(dynState, stockId, limit = 6) {
   };
 }
 
-// 4. Story Sifting: automatically mine narratively compelling moments from raw actor/scene states.
+// 4. Story Sifting: automatically mine narratively compelling moments using GEAR_CONSTANTS & continuous salience.
 export function siftDramaticBeats({ actors = [], scenes = [], dynState = null } = {}) {
+  const S = GEAR_CONSTANTS.salience;
   const beats = [];
   for (const a of actors) {
     const ar = a.dynamics?.stocks?.[`${a.id}.arousal`]?.value ?? 0;
@@ -96,37 +98,37 @@ export function siftDramaticBeats({ actors = [], scenes = [], dynState = null } 
       beats.push({
         id: `sift_def_${a.id}`,
         kind: 'defense_triggered',
-        severity: 80,
+        severity: Math.round(S.weights.defenseActive * 100),
         actorIds: [a.id],
         title: `${a.name} 激活防御机制`,
         detail: `当场张力=${ar}，转入「${a.defense}」`,
       });
-    } else if (ar >= 52 && ar < 65) {
+    } else if (ar >= S.brinkStart && ar < S.defenseGateThreshold) {
       beats.push({
         id: `sift_brink_${a.id}`,
         kind: 'brink_tension',
-        severity: 66,
+        severity: computeBrinkSalience(ar, S.defenseGateThreshold),
         actorIds: [a.id],
         title: `${a.name} 逼近防御临界线`,
-        detail: `当前张力=${ar}（距 65 阈值仅差 ${Math.round((65 - ar) * 10) / 10}），最适合插播拉扯或摊牌`,
+        detail: `当前张力=${ar}（距 ${S.defenseGateThreshold} 阈值仅差 ${Math.round((S.defenseGateThreshold - ar) * 10) / 10}），最适合插播拉扯或摊牌`,
       });
     }
-    if (ex >= 55 && sf <= 45) {
+    if (ex >= S.exposedThreshold && sf <= S.unsafeCeiling) {
       beats.push({
         id: `sift_corner_${a.id}`,
         kind: 'exposed_and_unsafe',
-        severity: 76,
+        severity: Math.round(S.weights.exposedUnsafe * 100),
         actorIds: [a.id],
         title: `${a.name} 陷入暴露且失安全感`,
         detail: `暴露=${ex} / 安全感=${sf}，极易产生防御性误判或反击`,
       });
     }
     for (const [partnerId, rel] of Object.entries(a.relations || {})) {
-      if ((rel?.trust || 0) >= 55 && (rel?.resentment || 0) >= 15) {
+      if ((rel?.trust || 0) >= S.ambivalentTrustMin && (rel?.resentment || 0) >= S.ambivalentResentmentMin) {
         beats.push({
           id: `sift_ambiv_${a.id}_${partnerId}`,
           kind: 'ambivalent_bond',
-          severity: 84,
+          severity: computeAmbivalentSalience(rel.trust, rel.resentment),
           actorIds: [a.id, partnerId],
           title: `${a.name} 与 ${partnerId} 形成高张力并存关系`,
           detail: `信任=${rel.trust} ⊥ 怨恨=${rel.resentment}（非二分拉扯，最适合挂载心理博弈台）`,
@@ -137,7 +139,7 @@ export function siftDramaticBeats({ actors = [], scenes = [], dynState = null } 
   for (const sc of scenes) {
     const rumor = sc.dynamics?.stocks?.[`${sc.id}.rumor`]?.value ?? 0;
     const alert = sc.dynamics?.stocks?.[`${sc.id}.alertLevel`]?.value ?? 0;
-    if (rumor >= 50 || alert >= 55) {
+    if (rumor >= S.sceneRumorThreshold || alert >= S.sceneAlertThreshold) {
       beats.push({
         id: `sift_scene_${sc.id}`,
         kind: 'scene_pressure',
@@ -154,7 +156,7 @@ export function siftDramaticBeats({ actors = [], scenes = [], dynState = null } 
         beats.push({
           id: `sift_revolt_${ev.gateId}_${ev.tick}`,
           kind: 'revolt_phase_shift',
-          severity: 95,
+          severity: Math.round(S.weights.revoltPhaseShift * 100),
           title: `慢层相变：${ev.label}`,
           detail: `tick=${ev.tick} 触发阈值 ${ev.triggerVal}，已永久改写底层基线`,
         });
