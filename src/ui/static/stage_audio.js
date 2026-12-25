@@ -1,7 +1,12 @@
-// stage_audio.js - Zero-dependency procedural Web Audio foley & ambience synthesizer.
-// Provides real browser audio feedback driven by Scene/Iceberg/Keyframe state:
-//   rain / snow wind ambience, iron door creak, alert low pulse, click/chime cues, global mute.
-// Strictly honors core_audio_foley plugin enabled/muted/volume params.
+// stage_audio.js - Production Web Audio foley, ambience & local audio file rail.
+// Guarantees:
+//   - Per-cue cooldown (180ms) prevents harsh rapid-fire clipping while scrubbing
+//   - Global polyphony cap (8 concurrent voices) evicts oldest voice gracefully
+//   - Single authoritative AudioContext.currentTime clock for A/V lock
+//   - Supports real user-uploaded local audio files (mp3/ogg/wav) via URL playback
+
+const MIN_CUE_COOLDOWN_MS = 180;
+const MAX_ACTIVE_VOICES = 8;
 
 export function createStageAudio() {
   let ctx = null;
@@ -9,8 +14,12 @@ export function createStageAudio() {
   let noiseBuf = null;
   let ambienceNode = null;
   let ambienceGain = null;
+  let bgmEl = null;
+  let bgmUrl = '';
   let muted = false;
   let volume = 0.35;
+  let activeVoices = []; // Array<{ stopAt, node }>
+  const lastCueTs = new Map();
 
   function ensureCtx() {
     if (typeof window === 'undefined') return null;
@@ -32,30 +41,54 @@ export function createStageAudio() {
     return ctx;
   }
 
+  function canPlayCue(key) {
+    if (muted) return false;
+    const now = typeof performance !== 'undefined' ? performance.now() : 0;
+    const prev = lastCueTs.get(key) ?? -1e9;
+    if (now - prev < MIN_CUE_COOLDOWN_MS) return false;
+    lastCueTs.set(key, now);
+    return true;
+  }
+
+  function registerVoice(node, durationSec) {
+    const t = ctx ? ctx.currentTime : 0;
+    activeVoices = activeVoices.filter((v) => v.stopAt > t);
+    while (activeVoices.length >= MAX_ACTIVE_VOICES) {
+      const oldest = activeVoices.shift();
+      try { oldest.node.stop(); } catch {}
+    }
+    activeVoices.push({ node, stopAt: t + durationSec });
+  }
+
+  function getClockSeconds() {
+    if (ctx && ctx.state === 'running') return ctx.currentTime;
+    return typeof performance !== 'undefined' ? performance.now() / 1000 : 0;
+  }
+
   function setConfig({ muted: m, volume: v } = {}) {
     if (m !== undefined) muted = Boolean(m);
     if (Number.isFinite(Number(v))) volume = Math.max(0, Math.min(1, Number(v)));
     if (master) master.gain.value = muted ? 0 : volume;
     if (muted && ambienceGain) ambienceGain.gain.value = 0;
+    if (bgmEl) bgmEl.volume = muted ? 0 : volume;
   }
 
   function updateAmbience(mode = 'dust', intensity = 0.3) {
-    if (muted) return;
-    const c = ensureCtx();
-    if (!c || !noiseBuf) return;
+    if (muted || !ctx || ctx.state !== 'running') return;
+    if (!noiseBuf) return;
     if (mode !== 'rain' && mode !== 'snow') {
-      if (ambienceGain) ambienceGain.gain.setTargetAtTime(0, c.currentTime, 0.25);
+      if (ambienceGain) ambienceGain.gain.setTargetAtTime(0, ctx.currentTime, 0.25);
       return;
     }
     if (!ambienceNode) {
-      const src = c.createBufferSource();
+      const src = ctx.createBufferSource();
       src.buffer = noiseBuf;
       src.loop = true;
-      const filter = c.createBiquadFilter();
+      const filter = ctx.createBiquadFilter();
       filter.type = mode === 'rain' ? 'bandpass' : 'lowpass';
       filter.frequency.value = mode === 'rain' ? 1400 : 480;
       filter.Q.value = mode === 'rain' ? 0.9 : 1.4;
-      ambienceGain = c.createGain();
+      ambienceGain = ctx.createGain();
       ambienceGain.gain.value = 0;
       src.connect(filter);
       filter.connect(ambienceGain);
@@ -64,14 +97,33 @@ export function createStageAudio() {
       ambienceNode = { src, filter };
     } else {
       ambienceNode.filter.type = mode === 'rain' ? 'bandpass' : 'lowpass';
-      ambienceNode.filter.frequency.setTargetAtTime(mode === 'rain' ? 1400 : 480, c.currentTime, 0.2);
+      ambienceNode.filter.frequency.setTargetAtTime(mode === 'rain' ? 1400 : 480, ctx.currentTime, 0.2);
     }
     const target = Math.max(0.02, Math.min(0.18, Number(intensity) * 0.16));
-    ambienceGain.gain.setTargetAtTime(target, c.currentTime, 0.2);
+    ambienceGain.gain.setTargetAtTime(target, ctx.currentTime, 0.2);
+  }
+
+  // Local uploaded audio file rail (BGM / custom SFX URLs)
+  function setBgmUrl(url = '', playing = false) {
+    if (typeof Audio === 'undefined') return;
+    const clean = String(url || '').trim();
+    if (!clean) {
+      if (bgmEl) { bgmEl.pause(); bgmEl = null; bgmUrl = ''; }
+      return;
+    }
+    if (clean !== bgmUrl) {
+      if (bgmEl) bgmEl.pause();
+      bgmEl = new Audio(clean);
+      bgmEl.loop = true;
+      bgmEl.volume = muted ? 0 : volume;
+      bgmUrl = clean;
+    }
+    if (playing && !muted) bgmEl.play().catch(() => {});
+    else bgmEl.pause();
   }
 
   function playDoorCreak() {
-    if (muted) return;
+    if (!canPlayCue('door')) return;
     const c = ensureCtx();
     if (!c) return;
     const osc = c.createOscillator();
@@ -89,12 +141,13 @@ export function createStageAudio() {
     osc.connect(flt);
     flt.connect(g);
     g.connect(master);
+    registerVoice(osc, 0.65);
     osc.start();
     osc.stop(c.currentTime + 0.65);
   }
 
   function playPulse() {
-    if (muted) return;
+    if (!canPlayCue('pulse')) return;
     const c = ensureCtx();
     if (!c) return;
     const osc = c.createOscillator();
@@ -107,12 +160,13 @@ export function createStageAudio() {
     g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + 0.45);
     osc.connect(g);
     g.connect(master);
+    registerVoice(osc, 0.48);
     osc.start();
     osc.stop(c.currentTime + 0.48);
   }
 
   function playTickClick() {
-    if (muted) return;
+    if (!canPlayCue('click')) return;
     const c = ensureCtx();
     if (!c) return;
     const osc = c.createOscillator();
@@ -124,20 +178,29 @@ export function createStageAudio() {
     g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + 0.055);
     osc.connect(g);
     g.connect(master);
+    registerVoice(osc, 0.06);
     osc.start();
     osc.stop(c.currentTime + 0.06);
   }
 
   function dispose() {
-    if (ambienceNode?.src) {
-      try { ambienceNode.src.stop(); } catch {}
-    }
+    if (bgmEl) { bgmEl.pause(); bgmEl = null; }
+    for (const v of activeVoices) { try { v.node.stop(); } catch {} }
+    activeVoices = [];
+    if (ambienceNode?.src) { try { ambienceNode.src.stop(); } catch {} }
     ambienceNode = null;
-    if (ctx) {
-      try { ctx.close(); } catch {}
-    }
+    if (ctx) { try { ctx.close(); } catch {} }
     ctx = null;
   }
 
-  return { setConfig, updateAmbience, playDoorCreak, playPulse, playTickClick, dispose };
+  function getStats() {
+    const t = ctx ? ctx.currentTime : 0;
+    const live = activeVoices.filter((v) => v.stopAt > t).length;
+    return { activeVoices: live, maxVoices: MAX_ACTIVE_VOICES, cooldownMs: MIN_CUE_COOLDOWN_MS, hasBgm: Boolean(bgmUrl) };
+  }
+
+  return {
+    setConfig, updateAmbience, setBgmUrl, getClockSeconds,
+    playDoorCreak, playPulse, playTickClick, getStats, dispose,
+  };
 }

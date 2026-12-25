@@ -123,6 +123,8 @@ import {
   syncRpTurnIntoStudio,
 } from '../core/studio_rp_bridge.mjs';
 import { buildDispatchDraft } from '../core/material_dispatcher.mjs';
+import { sniffImageDimensions, validateImageDimensions } from '../core/render_arbiter.mjs';
+import { computeContentKey, findDuplicateAsset, auditAssetLibrary } from '../core/asset_pipeline.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -152,10 +154,12 @@ const assets = new Map([
   ['/cube_shell.js', ['cube_shell.js', 'application/javascript']],
   ['/stage_compositor.js', ['stage_compositor.js', 'application/javascript']],
   ['/stage_audio.js', ['stage_audio.js', 'application/javascript']],
+  ['/asset_pool.js', ['asset_pool.js', 'application/javascript']],
   ['/studio_store.js', ['studio_store.js', 'application/javascript']],
   ['/studio_shell.css', ['studio_shell.css', 'text/css']],
   ['/studio_shell.js', ['studio_shell.js', 'application/javascript']],
-  ['/core/keyframe_engine.mjs', ['../../core/keyframe_engine.mjs', 'application/javascript']]
+  ['/core/keyframe_engine.mjs', ['../../core/keyframe_engine.mjs', 'application/javascript']],
+  ['/core/render_arbiter.mjs', ['../../core/render_arbiter.mjs', 'application/javascript']]
 ]);
 
 const assetExtensions = new Map([
@@ -528,16 +532,58 @@ export function createMondstadtRpgServer({
     if (bytes.length > MAX_ASSET_BYTES) {
       return sendJson(response, 400, { ok: false, code: 'ASSET_TOO_LARGE' });
     }
+    // Compression-bomb guard: reject oversized image headers (e.g. 16000x16000 PNG) before saving.
+    let imgMeta = null;
+    if (mime.startsWith('image/')) {
+      const dims = sniffImageDimensions(bytes);
+      if (dims) {
+        const check = validateImageDimensions(dims);
+        if (!check.ok) return sendJson(response, 400, { ok: false, ...check });
+        imgMeta = { width: check.width, height: check.height, decodedBytes: check.decodedBytes };
+      }
+    }
+
+    // Content-addressed deduplication (SHA-256 prefix + pure contentKey fallback).
+    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 24);
+    const contentKey = computeContentKey(bytes);
+    const metaMap = getKv('asset_meta_map', {});
+    const existingList = listAssets().map((a) => ({
+      ...a,
+      contentHash: metaMap[a.assetId]?.sha256 || metaMap[a.assetId]?.contentKey || '',
+    }));
+    const dup = findDuplicateAsset(existingList, sha256, mime);
+    const name = typeof filename === 'string' ? basename(filename.replace(/\\/g, '/')).replace(/\0/g, '') : '';
+    if (dup) {
+      const nextSlotsDup = {
+        ...assetSlots,
+        [slot]: { assetId: dup.assetId, filename: name || dup.filename, mime, url: dup.url },
+      };
+      setKv('asset_slots', nextSlotsDup);
+      assetSlots = nextSlotsDup;
+      return sendJson(response, 200, {
+        ok: true,
+        deduplicated: true,
+        assetId: dup.assetId,
+        slot,
+        url: dup.url,
+        mime,
+        imgMeta: metaMap[dup.assetId]?.imgMeta || imgMeta,
+        slots: assetSlots,
+      });
+    }
 
     const assetId = 'asset_' + crypto.randomBytes(6).toString('hex');
     const storedName = `${assetId}${ext}`;
     const filePath = resolve(assetRoot, storedName);
-    const name = typeof filename === 'string' ? basename(filename.replace(/\\/g, '/')).replace(/\0/g, '') : '';
     const safeName = !name || name === '.' || name === '..' ? storedName : name;
     const url = '/assets/' + storedName;
     const nextSlots = {
       ...assetSlots,
       [slot]: { assetId, filename: safeName, mime, url }
+    };
+    const nextMeta = {
+      ...metaMap,
+      [assetId]: { sha256, contentKey, sizeBytes: bytes.length, imgMeta, url, filename: safeName },
     };
 
     writeFileSync(filePath, bytes, { flag: 'wx' });
@@ -545,6 +591,7 @@ export function createMondstadtRpgServer({
       transaction(() => {
         insertAsset.run(assetId, slot, safeName, mime, storedName, Date.now());
         setKv('asset_slots', nextSlots);
+        setKv('asset_meta_map', nextMeta);
       });
     } catch (error) {
       try {
@@ -556,7 +603,9 @@ export function createMondstadtRpgServer({
     }
 
     assetSlots = nextSlots;
-    return sendJson(response, 200, { ok: true, assetId, slot, url, mime, slots: assetSlots });
+    return sendJson(response, 200, {
+      ok: true, deduplicated: false, assetId, slot, url, mime, imgMeta, sizeBytes: bytes.length, slots: assetSlots,
+    });
   }
 
   const server = http.createServer(async (request, response) => {
@@ -1522,9 +1571,24 @@ export function createMondstadtRpgServer({
         });
       }
 
+      if (method === 'GET' && pathname === '/api/assets/audit') {
+        const metaMap = getKv('asset_meta_map', {});
+        const stored = listAssets().map((a) => ({
+          ...a,
+          sizeBytes: metaMap[a.assetId]?.sizeBytes ?? 0,
+        }));
+        const studioSt = getKv('unified_studio_state', null) || createEmptyStudioState();
+        return sendJson(response, 200, auditAssetLibrary(stored, studioSt, assetSlots));
+      }
+
       if (method === 'GET' && pathname === '/api/studio/state') {
         const saved = getKv('unified_studio_state', null) || createEmptyStudioState();
-        return sendJson(response, 200, buildStudioSnapshot(saved));
+        const hist = getKv('unified_studio_history', null) || { undo: [], redo: [] };
+        return sendJson(response, 200, {
+          ...buildStudioSnapshot(saved),
+          undoCount: (hist.undo || []).length,
+          redoCount: (hist.redo || []).length,
+        });
       }
 
       if (method === 'POST' && pathname === '/api/studio/action') {
@@ -1615,6 +1679,8 @@ export function createMondstadtRpgServer({
             emergedExecutions: res.emergedExecutions || null,
             castAssignments: res.castAssignments || null,
             addedCount: res.addedCount ?? null,
+            diceResult: res.diceResult || null,
+            projectBundle: res.projectBundle || null,
           },
         });
       }

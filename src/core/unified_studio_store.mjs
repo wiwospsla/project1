@@ -49,8 +49,19 @@ import {
   setPluginParam,
   collectPluginHookTrace,
 } from './plugin_host.mjs';
+import {
+  createDefaultSlotHub,
+  executeActionSlot,
+  projectChatBubbles,
+  projectLetterDossier,
+  exportProjectBundle,
+  importProjectBundle,
+  TYPED_SLOTS,
+} from './plugin_slots.mjs';
 import { createEmptyCube, CUBE_WATER_ZH, CUBE_FORM_ZH } from './cube_architecture.mjs';
 import { listAllSlots, VM_OP_CATALOG, LAYER_ZH, DECAY_MODE_ZH, TRIGGER_ZH, GAMELET_ZH } from './slot_registry.mjs';
+
+const DEFAULT_SLOT_HUB = createDefaultSlotHub();
 
 export function createEmptyStudioState() {
   const actor = createActorCard({
@@ -163,6 +174,14 @@ export function buildStudioSnapshot(state) {
     slots: listAllSlots(st),
     cube: st.cube && st.cube.schema === 'p1.story_cube.v1' ? st.cube : createEmptyCube(),
     pluginRegistry: ensurePluginRegistry(st),
+    chatBubbles: projectChatBubbles(st),
+    letterDossier: projectLetterDossier(st),
+    pluginSlotsMeta: TYPED_SLOTS.map((s) => ({
+      slot: s,
+      contributions: (DEFAULT_SLOT_HUB.contributions[s] || []).map((c) => ({
+        pluginId: c.pluginId, id: c.id, label: c.label, zIndex: c.zIndex,
+      })),
+    })),
     zhDict: {
       layers: LAYER_ZH,
       decayModes: DECAY_MODE_ZH,
@@ -304,6 +323,34 @@ export function applyStudioAction(state, body = {}) {
         lastResult: { kind: 'plugin_registered', pluginId: r.id },
       },
     };
+  }
+  if (op === 'plugin_run_dice') {
+    const r = executeActionSlot(DEFAULT_SLOT_HUB, 'dice_check', cur, {
+      difficulty: Number(body.difficulty) || 8,
+      modifier: Number(body.modifier) || 0,
+      seed: Number(body.seed) || 0,
+    });
+    if (!r.ok) return r;
+    return {
+      ok: true,
+      diceResult: r.trace,
+      state: { ...cur, lastResult: { kind: 'dice_checked', ...r.trace } },
+    };
+  }
+  if (op === 'export_project_bundle') {
+    const reg = ensurePluginRegistry(cur);
+    const params = Object.fromEntries(
+      Object.entries(reg.plugins || {}).map(([k, p]) => [
+        k,
+        Object.fromEntries(Object.entries(p.params || {}).map(([pk, spec]) => [pk, spec.value])),
+      ]),
+    );
+    return { ok: true, projectBundle: exportProjectBundle(cur, params), state: cur };
+  }
+  if (op === 'import_project_bundle') {
+    const r = importProjectBundle(body.bundle);
+    if (!r.ok) return r;
+    return { ok: true, state: { ...r.state, lastResult: { kind: 'project_imported' } } };
   }
   if (op === 'apply_vibe') {
     const patch = compileVibeToPatch(String(body.text || ''), { actorId, sceneId });
