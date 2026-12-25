@@ -11,6 +11,8 @@ import { interactWithActor, projectActorPov, tickSceneBackground, triggerActorMe
 import { describeVibeFromState } from './vibe_compiler.mjs';
 import { siftDramaticBeats } from './deduction_layer.mjs';
 import { injectPulse } from './timescale_engine.mjs';
+import { runCubeRuntimeTick, compileCubeSteeringLines } from './cube_runtime.mjs';
+import { isPluginEnabled, ensurePluginRegistry, collectPluginHookTrace } from './plugin_host.mjs';
 
 function inferInteractionId(action = '', delta = {}) {
   const txt = String(action || '');
@@ -56,6 +58,10 @@ export function compileStudioSteeringForRp(studioState) {
   if (beats.length > 0) {
     lines.push(`当前最值得演出的张力：${beats[0].title}（${beats[0].detail}）`);
   }
+  const cubeLines = isPluginEnabled(studioState, 'core_guardrails')
+    ? compileCubeSteeringLines(studioState)
+    : '';
+  if (cubeLines) lines.push(cubeLines);
   return lines.join('\n');
 }
 
@@ -100,19 +106,35 @@ export function syncRpTurnIntoStudio(studioState, { playerAction = '', delta = {
     }
   }
 
+  const baseState = {
+    ...studioState,
+    tick: (studioState.tick || 0) + 1,
+    actors: { ...studioState.actors, [nextActor.id]: nextActor },
+    scenes: nextScene ? { ...studioState.scenes, [nextScene.id]: nextScene } : studioState.scenes,
+  };
+  const reg = ensurePluginRegistry(baseState);
+  let finalState = baseState;
+  let emergedExecs = 0;
+  if (reg.plugins?.core_iceberg_sim?.enabled !== false) {
+    const rt = runCubeRuntimeTick(baseState, 1);
+    finalState = rt.state;
+    emergedExecs = (rt.emergedExecutions || []).length;
+  }
+  const hookTrace = collectPluginHookTrace(reg, 'onTurnAfter', { summary: txt.slice(0, 40) });
+
   return {
     ok: true,
     interactionId,
     triggered,
+    hookTrace,
     state: {
-      ...studioState,
-      tick: (studioState.tick || 0) + 1,
-      actors: { ...studioState.actors, [nextActor.id]: nextActor },
-      scenes: nextScene ? { ...studioState.scenes, [nextScene.id]: nextScene } : studioState.scenes,
+      ...finalState,
+      pluginRegistry: reg,
       lastResult: {
         kind: 'rp_turn_sync',
         interactionId: interactionId || 'observe',
         triggeredCount: triggered.length,
+        emergedExecs,
         action: txt.slice(0, 60),
       },
     },

@@ -93,9 +93,11 @@ export function buildDispatchDraft({ text = '', assets = '' } = {}) {
     ratePerTick: /谣言|急|逼近|倒计时/.test(ln) ? 12 : 6,
     surfaceAt: 40,
     emergeAt: 75,
-    passiveFactors: /门|锁/.test(ln)
-      ? [{ target: 'exit.locked', delta: 1 }]
-      : [{ target: 'scene.rumor', delta: 2 }],
+    passiveFactors: [
+      ...(/门|锁/.test(ln) ? [{ target: 'exit.locked', delta: 1 }] : []),
+      ...(/谣言|密信|秘密|风声/.test(ln) ? [{ target: 'scene.rumor', delta: 3 }] : []),
+      ...(!/门|锁|谣言|密信|秘密|风声/.test(ln) ? [{ target: 'scene.rumor', delta: 2 }] : []),
+    ],
   }));
 
   // FacetBundles: compose 5 swappable facets (trigger, art, effect, icebergRef, form).

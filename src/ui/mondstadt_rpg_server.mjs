@@ -122,6 +122,7 @@ import {
   compileStudioSteeringForRp,
   syncRpTurnIntoStudio,
 } from '../core/studio_rp_bridge.mjs';
+import { buildDispatchDraft } from '../core/material_dispatcher.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -148,7 +149,9 @@ const assets = new Map([
   ['/blocks_shell.css', ['blocks_shell.css', 'text/css']],
   ['/blocks_shell.js', ['blocks_shell.js', 'application/javascript']],
   ['/cube_shell.css', ['cube_shell.css', 'text/css']],
-  ['/cube_shell.js', ['cube_shell.js', 'application/javascript']]
+  ['/cube_shell.js', ['cube_shell.js', 'application/javascript']],
+  ['/stage_compositor.js', ['stage_compositor.js', 'application/javascript']],
+  ['/stage_audio.js', ['stage_audio.js', 'application/javascript']]
 ]);
 
 const assetExtensions = new Map([
@@ -1534,6 +1537,77 @@ export function createMondstadtRpgServer({
             addedCount: res.addedCount ?? null,
           },
         });
+      }
+
+      if (method === 'POST' && pathname === '/api/studio/dispatch-llm') {
+        const body = await readBody(request);
+        const text = String(body?.text || '').trim();
+        const assets = body?.assets || '';
+        const baseDraft = buildDispatchDraft({ text, assets });
+        if (!baseDraft.ok) return sendJson(response, 400, baseDraft);
+        const llmBase = String(process.env.P1_LLM_BASE_URL || '').trim();
+        const llmKey = String(process.env.P1_LLM_API_KEY || '').trim();
+        const llmModel = String(process.env.P1_LLM_MODEL || '').trim();
+        if (!llmBase || !llmKey || !llmModel) {
+          return sendJson(response, 200, { ...baseDraft, dispatchMode: 'offline_rule' });
+        }
+        try {
+          const ep = `${llmBase.replace(/\/+$/, '')}/v1/chat/completions`;
+          const sys = '你是 OC 故事素材分拣助手。把输入的 TXT 与素材文件名拆成 JSON，只输出合法 JSON 对象。'
+            + '格式：{"actors":[{"name":"","defense":""}],"scenes":[{"name":""}],'
+            + '"icebergs":[{"label":"","domain":""}],"bundles":[{"label":"","form":"dialogue|cutscene|wits_duel|beat_tension"}]}';
+          const resp = await fetch(ep, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${llmKey}` },
+            body: JSON.stringify({
+              model: llmModel,
+              messages: [
+                { role: 'system', content: sys },
+                { role: 'user', content: `TXT:\n${text}\n\n素材:\n${Array.isArray(assets) ? assets.join(', ') : assets}` },
+              ],
+              temperature: 0.2,
+            }),
+            signal: AbortSignal.timeout(12000),
+          });
+          if (!resp.ok) throw new Error(`LLM_HTTP_${resp.status}`);
+          const data = await resp.json();
+          const raw = String(data?.choices?.[0]?.message?.content || '');
+          const match = raw.match(/\{[\s\S]*\}/);
+          if (!match) throw new Error('LLM_NO_JSON');
+          const parsed = JSON.parse(match[0]);
+          if (Array.isArray(parsed.actors) && parsed.actors.length > 0) {
+            baseDraft.columns.actors = parsed.actors.slice(0, 6).map((a, i) => ({
+              id: `oc_l_${i + 1}`,
+              name: String(a?.name || `角色${i + 1}`).slice(0, 24),
+              defense: String(a?.defense || '先观察再回应').slice(0, 80),
+              selected: true,
+            }));
+          }
+          if (Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
+            baseDraft.columns.scenes = parsed.scenes.slice(0, 4).map((s, i) => ({
+              id: `sc_l_${i + 1}`,
+              name: String(s?.name || `场景${i + 1}`).slice(0, 24),
+              selected: true,
+            }));
+          }
+          if (Array.isArray(parsed.icebergs) && parsed.icebergs.length > 0) {
+            baseDraft.columns.icebergs = parsed.icebergs.slice(0, 4).map((ic, i) => ({
+              id: `ice_l_${i + 1}`,
+              label: String(ic?.label || `暗线${i + 1}`).slice(0, 32),
+              domain: String(ic?.domain || '暗线').slice(0, 20),
+              emergence: 20, ratePerTick: 8, surfaceAt: 40, emergeAt: 75,
+              passiveFactors: [{ target: 'scene.rumor', delta: 2 }],
+              selected: true,
+            }));
+          }
+          return sendJson(response, 200, { ...baseDraft, dispatchMode: 'llm_enhanced' });
+        } catch (err) {
+          return sendJson(response, 200, {
+            ...baseDraft,
+            dispatchMode: 'offline_rule_fallback',
+            fallbackReason: String(err?.message || 'LLM_FAILED').slice(0, 64),
+          });
+        }
       }
 
       if (method === 'POST' && pathname === '/api/rpgmaker/run') {

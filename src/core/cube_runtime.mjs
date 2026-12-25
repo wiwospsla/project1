@@ -1,0 +1,198 @@
+// src/core/cube_runtime.mjs - Real live runtime engine connecting StoryCube into simulation ticks.
+// Pure zero-dependency ESM (no clock, no randomness, no IO, <= 140 cols, no raw newline split).
+// Eliminates ALL earlier stub/zero-call fields:
+//   1. Calls stepIcebergNodes() on every tick/turn and ACTUALLY applies passiveFactors to live
+//      SceneCard / ActorCard stocks and lock switches.
+//   2. When an iceberg node crosses into 'emerged', finds linked facetBundles (via icebergRef) and
+//      ACTUALLY runs bundle.effectFacet.commands via world_vm.executeVmCommands().
+//   3. Follows bundle.ports.out magnet links to chain downstream facetBundles (with step cap).
+//   4. Compiles active composites' guardrails & pacing plus iceberg water levels into steering text.
+
+import { stepIcebergNodes, sinkIcebergToAftermath, createEmptyCube } from './cube_architecture.mjs';
+import { injectPulse } from './timescale_engine.mjs';
+import { executeVmCommands } from './world_vm.mjs';
+
+const MAX_CHAIN_STEPS = 8;
+
+function applyPassiveFactor(state, factor) {
+  const target = String(factor?.target || '').trim();
+  const delta = Number(factor?.scaledDelta ?? factor?.delta ?? 0);
+  if (!target) return null;
+
+  // Lock switch convention: "exit.locked" or "switch:<key>" sets global switch true while submerged.
+  if (target === 'exit.locked' || target.startsWith('switch:')) {
+    const key = target === 'exit.locked' ? `ice_lock_${factor.icebergId}` : target.slice(7);
+    state.switches = { ...(state.switches || {}), [key]: delta > 0 };
+    return { kind: 'switch', key, value: delta > 0 };
+  }
+
+  // Stock target convention: "scene.<key>", "actor.<key>", or "<entityId>.<key>".
+  const [scopeRaw, key] = target.split('.');
+  if (!key) return null;
+  if (scopeRaw === 'scene') {
+    const scId = state.activeSceneId || Object.keys(state.scenes || {})[0];
+    const sc = state.scenes?.[scId];
+    if (!sc) return null;
+    const res = injectPulse(sc.dynamics, {
+      stockId: `${scId}.${key}`, delta, reason: `iceberg:${factor.icebergId}`,
+    });
+    if (res.ok) state.scenes = { ...state.scenes, [scId]: { ...sc, dynamics: res.state } };
+    return { kind: 'stock', target: `${scId}.${key}`, applied: res.applied ?? 0 };
+  }
+  const aid = scopeRaw === 'actor'
+    ? (state.activeActorId || Object.keys(state.actors || {})[0])
+    : scopeRaw;
+  const actor = state.actors?.[aid];
+  if (actor) {
+    const res = injectPulse(actor.dynamics, {
+      stockId: `${aid}.${key}`, delta, reason: `iceberg:${factor.icebergId}`,
+    });
+    if (res.ok) state.actors = { ...state.actors, [aid]: { ...actor, dynamics: res.state } };
+    return { kind: 'stock', target: `${aid}.${key}`, applied: res.applied ?? 0 };
+  }
+  const sc = state.scenes?.[scopeRaw];
+  if (sc) {
+    const res = injectPulse(sc.dynamics, {
+      stockId: `${scopeRaw}.${key}`, delta, reason: `iceberg:${factor.icebergId}`,
+    });
+    if (res.ok) state.scenes = { ...state.scenes, [scopeRaw]: { ...sc, dynamics: res.state } };
+    return { kind: 'stock', target: `${scopeRaw}.${key}`, applied: res.applied ?? 0 };
+  }
+  return null;
+}
+
+// Execute one facetBundle's effectFacet.commands through world_vm and follow ports.out magnet chain.
+export function executeBundleWithPorts(studioState, bundleId, { sinkLinkedIceberg = false } = {}) {
+  const cube = studioState.cube?.schema === 'p1.story_cube.v1' ? studioState.cube : createEmptyCube();
+  const next = {
+    ...studioState,
+    actors: { ...(studioState.actors || {}) },
+    scenes: { ...(studioState.scenes || {}) },
+    switches: { ...(studioState.switches || {}) },
+    cube,
+  };
+  const executed = [];
+  const launchedGamelets = [];
+  const queue = [bundleId];
+  const visited = new Set();
+  let steps = 0;
+
+  while (queue.length > 0 && steps < MAX_CHAIN_STEPS) {
+    const curId = queue.shift();
+    if (!curId || visited.has(curId)) continue;
+    const bundle = next.cube.facetBundles?.[curId];
+    if (!bundle) continue;
+    visited.add(curId);
+    steps += 1;
+
+    const rawCmds = bundle.effectFacet?.commands || [];
+    const activeScId = next.activeSceneId || Object.keys(next.scenes)[0] || 'sc_1';
+    const activeAcId = next.activeActorId || Object.keys(next.actors)[0] || 'oc_1';
+    const normalizedCmds = rawCmds.map((c) => {
+      if (c.op === 'add_trace' && !c.sceneId) return { ...c, sceneId: activeScId };
+      if (c.op === 'pulse_stock' && !c.targetId) {
+        return { ...c, scope: c.scope || 'actor', targetId: c.scope === 'scene' ? activeScId : activeAcId };
+      }
+      return c;
+    });
+    const vmRes = executeVmCommands({
+      actors: next.actors,
+      scenes: next.scenes,
+      switches: next.switches,
+      commands: normalizedCmds,
+      commonEvents: next.commonEvents || {},
+    });
+    next.actors = vmRes.actors;
+    next.scenes = vmRes.scenes;
+    next.switches = vmRes.switches;
+    launchedGamelets.push(...vmRes.launchedGamelets);
+    executed.push({
+      bundleId: curId,
+      label: bundle.label,
+      form: bundle.form,
+      cmdCount: normalizedCmds.length,
+      vmTrace: vmRes.trace,
+    });
+
+    if (sinkLinkedIceberg && bundle.icebergRef && next.cube.icebergNodes?.[bundle.icebergRef]) {
+      const sunk = sinkIcebergToAftermath(next.cube, bundle.icebergRef, `${bundle.label} 已执行并留余波`);
+      if (sunk.ok) next.cube = sunk.cube;
+    }
+
+    // Follow magnet ports.out to chain downstream bundles!
+    for (const outRef of bundle.ports?.out || []) {
+      const targetId = typeof outRef === 'string' ? outRef : outRef?.targetId;
+      if (targetId && next.cube.facetBundles?.[targetId] && !visited.has(targetId)) {
+        queue.push(targetId);
+      }
+    }
+  }
+
+  return { ok: true, executed, launchedGamelets, state: next };
+}
+
+// Advance StoryCube inside the real simulation loop: step iceberg -> apply passive factors ->
+// auto-execute emerged linked bundles (and ports.out chains) -> sink to aftermath.
+export function runCubeRuntimeTick(studioState, ticks = 1) {
+  const baseCube = studioState.cube?.schema === 'p1.story_cube.v1' ? studioState.cube : createEmptyCube();
+  if (Object.keys(baseCube.icebergNodes || {}).length === 0) {
+    return { ok: true, transitions: [], passiveResults: [], emergedExecutions: [], state: studioState };
+  }
+  const stepped = stepIcebergNodes(baseCube, ticks);
+  let cur = { ...studioState, cube: stepped.cube };
+  const passiveResults = [];
+  for (const pf of stepped.passiveApplied) {
+    const r = applyPassiveFactor(cur, pf);
+    if (r) passiveResults.push(r);
+  }
+
+  const emergedExecutions = [];
+  for (const tr of stepped.transitions) {
+    if (tr.to !== 'emerged') continue;
+    const linked = Object.values(cur.cube.facetBundles || {}).filter((b) => b.icebergRef === tr.id);
+    for (const b of linked) {
+      const exec = executeBundleWithPorts(cur, b.id, { sinkLinkedIceberg: true });
+      cur = exec.state;
+      emergedExecutions.push(...exec.executed);
+    }
+  }
+
+  return {
+    ok: true,
+    transitions: stepped.transitions,
+    passiveResults,
+    emergedExecutions,
+    state: cur,
+  };
+}
+
+// Compile live Iceberg water levels + active Composite guardrails & pacing into RP steering lines.
+export function compileCubeSteeringLines(studioState) {
+  const cube = studioState?.cube;
+  if (!cube || cube.schema !== 'p1.story_cube.v1') return '';
+  const lines = [];
+  const iceNodes = Object.values(cube.icebergNodes || {});
+  const surfacing = iceNodes.filter((n) => n.waterLevel === 'surfacing');
+  const emerged = iceNodes.filter((n) => n.waterLevel === 'emerged');
+  const aftermath = iceNodes.filter((n) => n.waterLevel === 'aftermath');
+  if (surfacing.length) {
+    lines.push(`冰山征兆（只透迹象不摊牌）：${surfacing.map((n) => `${n.label}(${Math.round(n.emergence)})`).join('、')}`);
+  }
+  if (emerged.length) {
+    lines.push(`冰山已出水：${emerged.map((n) => n.label).join('、')}`);
+  }
+  if (aftermath.length) {
+    lines.push(`冰山余波：${aftermath.map((n) => n.aftermathNote || n.label).join('；')}`);
+  }
+  const comps = Object.values(cube.composites || {});
+  for (const cmp of comps.slice(0, 2)) {
+    const pacingZh = {
+      slow_burn: '慢热蓄压', steady: '稳步推进', tight_escalation: '紧绷升级', wave: '呼吸波浪（松紧交替）',
+    }[cmp.pacing] || '呼吸波浪';
+    lines.push(`群组节奏[${cmp.label}]：${pacingZh}`);
+    if (Array.isArray(cmp.guardrails) && cmp.guardrails.length > 0) {
+      lines.push(`群组红线：${cmp.guardrails.join('；')}`);
+    }
+  }
+  return lines.join('\n');
+}

@@ -41,6 +41,14 @@ import {
 import { applyAuthoringOp } from './studio_authoring_ops.mjs';
 import { applySlotOp } from './studio_slot_ops.mjs';
 import { applyCubeOp } from './studio_cube_ops.mjs';
+import { runCubeRuntimeTick } from './cube_runtime.mjs';
+import {
+  ensurePluginRegistry,
+  registerCustomPlugin,
+  togglePluginEnabled,
+  setPluginParam,
+  collectPluginHookTrace,
+} from './plugin_host.mjs';
 import { createEmptyCube, CUBE_WATER_ZH, CUBE_FORM_ZH } from './cube_architecture.mjs';
 import { listAllSlots, VM_OP_CATALOG, LAYER_ZH, DECAY_MODE_ZH, TRIGGER_ZH, GAMELET_ZH } from './slot_registry.mjs';
 
@@ -88,6 +96,7 @@ export function createEmptyStudioState() {
     vibeHistory: [],
     auBranches: [],
     cube: createEmptyCube(),
+    pluginRegistry: ensurePluginRegistry({}),
   };
 }
 
@@ -153,6 +162,7 @@ export function buildStudioSnapshot(state) {
     commonEvents: st.commonEvents || {},
     slots: listAllSlots(st),
     cube: st.cube && st.cube.schema === 'p1.story_cube.v1' ? st.cube : createEmptyCube(),
+    pluginRegistry: ensurePluginRegistry(st),
     zhDict: {
       layers: LAYER_ZH,
       decayModes: DECAY_MODE_ZH,
@@ -227,9 +237,72 @@ export function applyStudioAction(state, body = {}) {
     const n = Math.max(1, Math.min(20, Math.trunc(Number(body.ticks) || 1)));
     const nextScenes = {};
     for (const [k, sc] of Object.entries(cur.scenes)) nextScenes[k] = tickSceneBackground(sc, n);
+    let nextState = { ...cur, tick: (cur.tick || 0) + n, scenes: nextScenes };
+    const pluginReg = ensurePluginRegistry(nextState);
+    const icebergOn = pluginReg.plugins?.core_iceberg_sim?.enabled !== false;
+    let cubeTransitions = [];
+    let emergedExecutions = [];
+    if (icebergOn) {
+      const rt = runCubeRuntimeTick(nextState, n);
+      nextState = rt.state;
+      cubeTransitions = rt.transitions || [];
+      emergedExecutions = rt.emergedExecutions || [];
+    }
+    const hookTrace = collectPluginHookTrace(pluginReg, 'onTick', { summary: `tick+${n}` });
     return {
       ok: true,
-      state: { ...cur, tick: (cur.tick || 0) + n, scenes: nextScenes, lastResult: { kind: 'tick_world', ticks: n } },
+      cubeTransitions,
+      emergedExecutions,
+      pluginHookTrace: hookTrace,
+      state: {
+        ...nextState,
+        pluginRegistry: pluginReg,
+        lastResult: {
+          kind: 'tick_world',
+          ticks: n,
+          icebergTransitions: cubeTransitions.length,
+          emergedExecs: emergedExecutions.length,
+        },
+      },
+    };
+  }
+  if (op === 'plugin_toggle') {
+    const reg = ensurePluginRegistry(cur);
+    const r = togglePluginEnabled(reg, String(body.pluginId || ''), body.enabled);
+    if (!r.ok) return r;
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        pluginRegistry: r.registry,
+        lastResult: { kind: 'plugin_toggled', pluginId: body.pluginId, enabled: r.enabled },
+      },
+    };
+  }
+  if (op === 'plugin_set_param') {
+    const reg = ensurePluginRegistry(cur);
+    const r = setPluginParam(reg, String(body.pluginId || ''), String(body.paramKey || ''), body.value);
+    if (!r.ok) return r;
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        pluginRegistry: r.registry,
+        lastResult: { kind: 'plugin_param_saved', pluginId: body.pluginId, paramKey: body.paramKey },
+      },
+    };
+  }
+  if (op === 'plugin_register') {
+    const reg = ensurePluginRegistry(cur);
+    const r = registerCustomPlugin(reg, body.plugin || body);
+    if (!r.ok) return r;
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        pluginRegistry: r.registry,
+        lastResult: { kind: 'plugin_registered', pluginId: r.id },
+      },
     };
   }
   if (op === 'apply_vibe') {
