@@ -25,7 +25,8 @@ test('GEAR-1 compiles classic narratology BeatContract (McKee/StoryGrid/Truby/Eg
   const lines = formatBeatContractLines(c);
   assert.ok(lines.includes('聚焦视角(Genette)'));
   assert.ok(lines.includes('戏剧反讽差'));
-  assert.ok(lines.includes('潜台词张力'));
+  assert.ok(lines.includes('推动引擎(conflict_mckee_coyne)'));
+  assert.ok(lines.includes('硬禁止红线'));
 });
 
 test('GEAR-2 respects Kishotenketsu structure mode and DSMP S2 preset inside compileStudioSteeringForRp', () => {

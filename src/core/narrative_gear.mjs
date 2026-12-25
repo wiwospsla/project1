@@ -1,11 +1,12 @@
-// src/core/narrative_gear.mjs - Unified classical narratology & dramatic craft gear bridging
+// src/core/narrative_gear.mjs - Unified externalized narrative craft & causal trace gear bridging
 // story_process.mjs (McKee, Story Grid/Coyne, Truby, Egri, Fabula/Syuzhet, Genette, Chekhov,
-// Kishotenketsu, Kant/Nietzsche/Weber/North/Scott/Hirschman/Ostrom/Olson) into Studio's live RP loop.
+// Kishotenketsu, Kant/Nietzsche/Weber/North/Scott/Hirschman/Ostrom/Olson) with causal_trace_engine.mjs.
 // Pure zero-dependency ESM (no clock, no randomness, no IO, <= 140 cols, no raw newline split).
 // Strictly separates:
 //   - Fabula (chronological world truth & Iceberg state)
 //   - Syuzhet (presentation order & Timeline placement)
-//   - Focalization (Genette: zero / internal actor blind spot / external objective lens)
+//   - Focalization (Genette: zero / internal actor boundary / external objective lens)
+//   - Causal trace residue (observable deltas & cross-mechanism collisions, zero inner-monologue fiction)
 
 import {
   createStoryProcessState,
@@ -14,10 +15,13 @@ import {
   auditStoryProcess,
 } from './story_process.mjs';
 import { projectActorPov } from './entity_cards.mjs';
+import { evaluateCausalStep, appendCausalTraceWriteback } from './causal_trace_engine.mjs';
+
+export { appendCausalTraceWriteback };
 
 export const FOCALIZATION_ZH = Object.freeze({
   zero: '零聚焦（全知上帝视角）',
-  internal: '内聚焦（严守角色认知盲区）',
+  internal: '内聚焦（严守角色可达信息集）',
   external: '外聚焦（客观镜头，只呈言行痕迹）',
 });
 
@@ -32,7 +36,6 @@ export function resolveStoryProcess(studioState = {}, preset = 'windblume') {
   return createStoryProcessState(inferred);
 }
 
-// Match an ActorCard to its corresponding StoryProcess character record (by id or name).
 function matchStoryCharacter(sp, actor) {
   if (!sp?.characters || !actor) return null;
   const direct = sp.characters[String(actor.id || '').toLowerCase()];
@@ -44,10 +47,12 @@ function matchStoryCharacter(sp, actor) {
   }) || null;
 }
 
-// Build a deterministic Dramatic Beat Contract grounded in classical narrative theory.
+// Build a deterministic Dramatic Beat Contract from external causal collisions + classical frameworks.
 export function compileBeatContract(studioState = {}, {
   preset = 'windblume',
   focalization = 'internal',
+  eventText = '',
+  metaMode = '',
 } = {}) {
   const sp = resolveStoryProcess(studioState, preset);
   const actor = studioState?.actors?.[studioState?.activeActorId]
@@ -61,48 +66,46 @@ export function compileBeatContract(studioState = {}, {
   const audit = auditStoryProcess(sp);
   const foc = ['zero', 'internal', 'external'].includes(focalization) ? focalization : 'internal';
 
-  // Chekhov's Gun: keep un-paid-off foreshadows explicitly visible to the writer/LLM.
+  // External observable state & cross-function collision step (zero anthropomorphic inner-monologue).
+  const causalStep = evaluateCausalStep(studioState, {
+    eventText: eventText || studioState?.lastResult?.action || '',
+    sp,
+    metaMode,
+    focalization: foc,
+  });
+
   const openGuns = (sp.foreshadows || []).filter((f) => f.status === 'planted');
-  // Dramatic Irony: gap between non-public Fabula truths and what the focused actor actually knows.
   const hiddenFacts = (sp.fabula || []).filter((e) => !e.public).map((e) => e.fact);
   const actorBlindSpot = spChar?.blindSpot || actor?.beliefs?.blindSpot || '';
   const ironyGap = hiddenFacts.length > 0 && sp.syuzhetMode === 'dramatic_irony'
-    ? `观众/底账已知「${hiddenFacts[0]}」，而焦点角色盲区是「${actorBlindSpot || '未完全知情'}」`
+    ? `底账事实「${hiddenFacts[0]}」未对焦点角色公开（信息集差=${actorBlindSpot || '未达范围'}）`
     : '';
 
-  // Structure mode decides how the beat turns (McKee Gap vs Kishotenketsu Ten/juxtaposition).
-  const isKisho = mech.structureMode === 'kishotenketsu';
-  const turningEngine = isKisho
-    ? {
-      mode: 'kishotenketsu',
-      rule: '起承转合：以无关意象/新视角并置形成「转（Ten）」，再于余韵中再整合，不强造撕逼冲突。',
-    }
-    : {
-      mode: 'conflict',
-      rule: `期望⊥现实裂隙(McKee Gap)：${sp.sceneGap?.expected || '预期顺利'} → 实际：${sp.sceneGap?.actual || '遭遇阻力'}`,
-      escalation: sp.sceneGap?.escalation || '',
-    };
+  const topAnchor = causalStep.collisions.anchors[0] || null;
+  const turningEngine = {
+    mode: causalStep.metaMode,
+    rule: causalStep.modeDirective,
+    topAnchorKind: topAnchor?.kind || 'steady_state',
+    topAnchorScore: topAnchor?.score || 0,
+    isFlatDrift: causalStep.collisions.isFlatDrift,
+    escalation: sp.sceneGap?.escalation || '',
+  };
 
-  // Truby Web of Opposition entries tied to the active character.
   const oppLinks = (sp.webOfOpposition || []).filter((w) => (
     !spChar || w.from === spChar.id || w.to === spChar.id
   ));
 
-  // Subtext derived from focalized defense + active blind spot (never fake emotion adjectives).
-  const defending = Boolean(actor?.dynamics?.switches?.[`${actor?.id}_defending`]);
-  const subtext = defending
-    ? `表面遵循「${actor?.defense || '克制'}」，潜台词在护住「${spChar?.weakness || '核心软肋'}」并试探对方底线`
-    : (oppLinks[0]
-      ? `台面正常交流，暗线摩擦在于「${oppLinks[0].tension}」`
-      : '保留留白，让未说出口的顾虑借动作与痕迹渗出');
+  const subtext = topAnchor
+    ? `外部碰撞约束：${topAnchor.constraint}`
+    : (oppLinks[0] ? `结构张力轴：${oppLinks[0].tension}` : '保持外部动作与可见痕迹一致性');
 
   const allowedReveals = (pov.visibleSceneTraces || []).slice(-3).map((t) => `${t.text}(新=${Math.round(t.freshness)})`);
-  const hardForbidden = [
-    ...(foc === 'internal' && actorBlindSpot ? [`严禁让 ${actor?.name || '角色'} 无故说出或知晓盲区：${actorBlindSpot}`] : []),
+  const hardForbidden = [...new Set([
+    ...causalStep.hardForbidden,
+    ...(foc === 'internal' && actorBlindSpot ? [`严禁越界知晓未达信息集(${actor?.name || '角色'}): ${actorBlindSpot}`] : []),
     ...(sp.authorOverrides || []),
-  ];
+  ])];
 
-  // Canonical StoryProcess steering block (Egri premise, Story Grid, Truby, institutions).
   const steeringBlock = compileStorySteeringBlock(sp, { activeActorId: spChar?.id || '' });
 
   return {
@@ -113,6 +116,7 @@ export function compileBeatContract(studioState = {}, {
     focalizationZh: FOCALIZATION_ZH[foc],
     syuzhetMode: sp.syuzhetMode,
     structureMode: mech.structureMode,
+    metaMode: causalStep.metaMode,
     premise: sp.premise || '',
     controllingIdea: sp.storyGrid?.controllingIdea || '',
     valueAxis: sp.storyGrid?.valueAxis || null,
@@ -121,6 +125,9 @@ export function compileBeatContract(studioState = {}, {
     turningEngine,
     dramaticIrony: ironyGap,
     subtext,
+    causalStep,
+    collisionAnchors: causalStep.collisions.anchors,
+    inferenceTrace: causalStep.traceSteps,
     weakness: spChar?.weakness || '',
     moralNeed: spChar?.moralNeed || '',
     lever: spChar?.lever || '',
@@ -134,16 +141,23 @@ export function compileBeatContract(studioState = {}, {
   };
 }
 
-// Format a compact human/LLM-ready constraint block from a BeatContract.
 export function formatBeatContractLines(contract) {
   if (!contract || !contract.ok) return '';
+  const cs = contract.causalStep;
   const lines = [
     contract.steeringBlock,
     `- 聚焦视角(Genette): ${contract.focalizationZh}`,
-    `- 推动引擎: ${contract.turningEngine?.rule || ''}`,
+    `- 推动引擎(${contract.metaMode}): ${contract.turningEngine?.rule || ''}`,
   ];
+  if (cs?.collisions?.anchors?.length) {
+    const top = cs.collisions.anchors.slice(0, 2)
+      .map((a) => `${a.kind}(${a.score}): ${a.constraint}`).join(' | ');
+    lines.push(`- 外部碰撞锚点: ${top}`);
+  }
+  if (cs?.polarities?.length) {
+    lines.push(`- 外部梯度变化: ${cs.polarities.join(' / ')} (范数=${cs.collisions.deltaNorm})`);
+  }
   if (contract.dramaticIrony) lines.push(`- 戏剧反讽差: ${contract.dramaticIrony}`);
-  if (contract.subtext) lines.push(`- 潜台词张力: ${contract.subtext}`);
   if (contract.allowedReveals?.length) lines.push(`- 本拍允许露出痕迹: ${contract.allowedReveals.join('；')}`);
   if (contract.hardForbidden?.length) lines.push(`- 硬禁止红线: ${contract.hardForbidden.join('；')}`);
   if (contract.storyGridMissing?.length) {

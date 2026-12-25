@@ -13,7 +13,7 @@ import { siftDramaticBeats } from './deduction_layer.mjs';
 import { injectPulse } from './timescale_engine.mjs';
 import { runCubeRuntimeTick, compileCubeSteeringLines } from './cube_runtime.mjs';
 import { isPluginEnabled, ensurePluginRegistry, collectPluginHookTrace } from './plugin_host.mjs';
-import { compileBeatContract, formatBeatContractLines } from './narrative_gear.mjs';
+import { compileBeatContract, formatBeatContractLines, appendCausalTraceWriteback } from './narrative_gear.mjs';
 
 function inferInteractionId(action = '', delta = {}) {
   const txt = String(action || '');
@@ -125,6 +125,8 @@ export function syncRpTurnIntoStudio(studioState, { playerAction = '', delta = {
     finalState = rt.state;
     emergedExecs = (rt.emergedExecutions || []).length;
   }
+  const contract = compileBeatContract(baseState, { eventText: txt, focalization: 'internal' });
+  finalState = appendCausalTraceWriteback(finalState, contract.causalStep);
   const hookTrace = collectPluginHookTrace(reg, 'onTurnAfter', { summary: txt.slice(0, 40) });
 
   return {
@@ -132,6 +134,7 @@ export function syncRpTurnIntoStudio(studioState, { playerAction = '', delta = {
     interactionId,
     triggered,
     hookTrace,
+    causalTrace: contract.inferenceTrace,
     state: {
       ...finalState,
       pluginRegistry: reg,
@@ -140,6 +143,7 @@ export function syncRpTurnIntoStudio(studioState, { playerAction = '', delta = {
         interactionId: interactionId || 'observe',
         triggeredCount: triggered.length,
         emergedExecs,
+        topAnchor: contract.causalStep?.traceEntry?.topAnchor || 'steady_state',
         action: txt.slice(0, 60),
       },
     },

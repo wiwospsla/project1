@@ -176,6 +176,9 @@ export function buildStudioSnapshot(state) {
     pluginRegistry: ensurePluginRegistry(st),
     chatBubbles: projectChatBubbles(st),
     letterDossier: projectLetterDossier(st),
+    causalTrace: st.lastCausalTrace || [],
+    causalTraceCount: (st.causalTraceLog || []).length,
+    valueChargeHistory: (st.valueChargeHistory || []).slice(-10),
     pluginSlotsMeta: TYPED_SLOTS.map((s) => ({
       slot: s,
       contributions: (DEFAULT_SLOT_HUB.contributions[s] || []).map((c) => ({

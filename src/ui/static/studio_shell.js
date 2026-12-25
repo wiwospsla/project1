@@ -652,11 +652,21 @@ function initStudioShell() {
     }
 
     if (cat === 'deduce') {
-      head.append(el('strong', {}, '挑戏与在途传话'));
+      head.append(el('strong', {}, `外部因果轨迹（${snap.causalTraceCount || 0} 条）· 挑戏与在途传话`));
       const bCmp = el('button', { type: 'button', class: 'ss-btn primary' }, '对比安抚/逼问');
       bCmp.addEventListener('click', () => runOp({ op: 'fork_compare' }));
       head.append(bCmp);
       panel.append(head);
+      if ((snap.causalTrace || []).length) {
+        snap.causalTrace.forEach((tr) => {
+          panel.append(el('div', { class: `ss-note${tr.layer === 'T3_DRIFT_ALERT' ? ' high' : ''}` }, `[${tr.layer}] ${tr.summary}`));
+        });
+      }
+      if ((snap.valueChargeHistory || []).length) {
+        const lastV = snap.valueChargeHistory[snap.valueChargeHistory.length - 1];
+        panel.append(el('div', { class: 'ss-note' },
+          `最近外部梯度：${(lastV.polarities || []).join(' / ') || '稳态无明显斜率'}（范数=${lastV.deltaNorm ?? lastV.magnitude} · 主锚=${lastV.frame}）`));
+      }
       (snap.beats || []).slice(0, 4).forEach((b) => panel.append(el('div', { class: 'ss-note high' }, `${b.title} — ${b.detail}`)));
       (snap.inFlight || []).slice(0, 4).forEach((s) => panel.append(el('div', { class: 'ss-note' }, `在途 ${s.from} → ${s.to} · 剩 ${s.etaTicks} 拍`)));
       cardHost.append(panel);
