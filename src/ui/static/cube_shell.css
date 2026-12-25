@@ -1,0 +1,187 @@
+/* cube_shell.css - RPG Maker style Function -> Category organized UI + pure bottom timeline bar. */
+/* Zero external URLs, zero slider keywords. */
+
+.cb-dock {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 65;
+  background: rgba(10, 14, 22, 0.98);
+  border-top: 1px solid rgba(96, 165, 250, 0.35);
+  box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.55);
+  color: #e2e8f0;
+  font-size: 0.78rem;
+}
+.cb-dock-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+.cb-dock-body {
+  padding: 8px 14px 12px;
+  max-height: 230px;
+  overflow-y: auto;
+}
+.cb-track {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.cb-track-lbl {
+  font-size: 0.74rem;
+  color: #93c5fd;
+  font-weight: 600;
+}
+.cb-lane {
+  position: relative;
+  height: 30px;
+  border-radius: 6px;
+  background: repeating-linear-gradient(
+    to right,
+    rgba(148, 163, 184, 0.08) 0,
+    rgba(148, 163, 184, 0.08) 1px,
+    rgba(15, 23, 42, 0.75) 1px,
+    rgba(15, 23, 42, 0.75) 8.333%
+  );
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+}
+.cb-clip {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  border-radius: 5px;
+  background: rgba(37, 99, 235, 0.48);
+  border: 1px solid #60a5fa;
+  color: #f8fafc;
+  font-size: 0.7rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 0 6px;
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.cb-clip.is-visual { background: rgba(124, 58, 237, 0.48); border-color: #a78bfa; }
+.cb-clip.is-ice { background: rgba(14, 116, 144, 0.5); border-color: #38bdf8; }
+.cb-pill-keep { flex-shrink: 0; white-space: nowrap; }
+.cb-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #f59e0b;
+  pointer-events: none;
+  z-index: 4;
+}
+.cb-cat-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+.cb-cat-tab {
+  padding: 5px 11px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: #101725;
+  color: #94a3b8;
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+.cb-cat-tab.is-active {
+  color: #fff;
+  background: #1d4ed8;
+  border-color: #60a5fa;
+  font-weight: 600;
+}
+.cb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+.cb-card {
+  background: #0b111d;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 9px;
+  padding: 10px;
+  color: #e2e8f0;
+  font-size: 0.76rem;
+}
+.cb-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.cb-water-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: #7dd3fc;
+  background: rgba(14, 116, 144, 0.22);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.cb-water-pill.surfacing { border-color: #f59e0b; color: #fde68a; background: rgba(217, 119, 6, 0.2); }
+.cb-water-pill.emerged { border-color: #f87171; color: #fecaca; background: rgba(220, 38, 38, 0.22); }
+.cb-water-pill.aftermath { border-color: #64748b; color: #cbd5e1; background: rgba(51, 65, 85, 0.35); }
+.cb-meter {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+  margin: 5px 0 8px;
+}
+.cb-meter-fill { height: 100%; background: #38bdf8; }
+.cb-facet-box {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  margin-bottom: 5px;
+  font-size: 0.72rem;
+}
+.cb-facet-box strong { color: #93c5fd; margin-right: 4px; }
+.cb-dispatch-cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.cb-chk-item {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: #0a101b;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  margin-bottom: 4px;
+  font-size: 0.74rem;
+}
+.cb-sample-strip {
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: rgba(30, 58, 138, 0.2);
+  border: 1px solid rgba(96, 165, 250, 0.35);
+  margin-bottom: 8px;
+  font-size: 0.74rem;
+  color: #e2e8f0;
+}
+@media (max-width: 820px) {
+  .cb-dispatch-cols { grid-template-columns: 1fr; }
+}

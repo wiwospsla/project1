@@ -40,6 +40,8 @@ import {
 } from './vibe_compiler.mjs';
 import { applyAuthoringOp } from './studio_authoring_ops.mjs';
 import { applySlotOp } from './studio_slot_ops.mjs';
+import { applyCubeOp } from './studio_cube_ops.mjs';
+import { createEmptyCube, CUBE_WATER_ZH, CUBE_FORM_ZH } from './cube_architecture.mjs';
 import { listAllSlots, VM_OP_CATALOG, LAYER_ZH, DECAY_MODE_ZH, TRIGGER_ZH, GAMELET_ZH } from './slot_registry.mjs';
 
 export function createEmptyStudioState() {
@@ -85,6 +87,7 @@ export function createEmptyStudioState() {
     lastResult: null,
     vibeHistory: [],
     auBranches: [],
+    cube: createEmptyCube(),
   };
 }
 
@@ -149,12 +152,15 @@ export function buildStudioSnapshot(state) {
     switches: { ...(st.switches || {}) },
     commonEvents: st.commonEvents || {},
     slots: listAllSlots(st),
+    cube: st.cube && st.cube.schema === 'p1.story_cube.v1' ? st.cube : createEmptyCube(),
     zhDict: {
       layers: LAYER_ZH,
       decayModes: DECAY_MODE_ZH,
       triggers: TRIGGER_ZH,
       gamelets: GAMELET_ZH,
       vmOps: VM_OP_CATALOG,
+      waterLevels: CUBE_WATER_ZH,
+      forms: CUBE_FORM_ZH,
     },
   };
 }
@@ -324,5 +330,7 @@ export function applyStudioAction(state, body = {}) {
   if (authored) return authored;
   const slotted = applySlotOp(cur, op, body, { actorId, sceneId });
   if (slotted) return slotted;
+  const cubed = applyCubeOp(cur, op, body);
+  if (cubed) return cubed;
   return { ok: false, code: 'UNKNOWN_STUDIO_OP' };
 }
