@@ -35,6 +35,208 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
   const panel = el('div', { class: 'ss-panel' });
   const head = el('div', { class: 'ss-panel-head' });
 
+  if (cat === 'ego') {
+    const ego = snap.ego || { planes: {}, nodes: {}, edges: {}, signalLog: [], lastAudit: null };
+    const aud = ego.lastAudit || {
+      nodeCount: 0, edgeCount: 0, planeCount: 0, healthScore: 0,
+      brokenEdges: [], orphanNodes: [], draftNodes: [], draftEdges: [], deadPlanes: [], recommendations: [],
+    };
+    head.append(el('strong', {}, `外置 Ego 连接框架 · 健康 ${aud.healthScore}（点${aud.nodeCount}/线${aud.edgeCount}/面${aud.planeCount}）`));
+    const headBtns = el('div', { class: 'ss-row' });
+    const bSync = el('button', { type: 'button', class: 'ss-btn', id: 'ss-ego-sync' }, '重新同步');
+    bSync.addEventListener('click', () => runOp({ op: 'ego_sync' }));
+    const bConfirmAll = el('button', { type: 'button', class: 'ss-btn primary', id: 'ss-ego-confirm-all' }, '确认全部草案');
+    bConfirmAll.addEventListener('click', () => runOp({ op: 'ego_confirm_all' }));
+    const bStep = el('button', { type: 'button', class: 'ss-btn warn', id: 'ss-ego-step' }, '推进 1 拍');
+    bStep.addEventListener('click', () => runOp({ op: 'ego_step', ticks: 1, eventText: '手动步进检视' }));
+    headBtns.append(bSync, bConfirmAll, bStep);
+    head.append(headBtns);
+    panel.append(head);
+
+    // 1) Interactive SVG topology map FIRST (planes -> nodes -> directed edges)
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const mkSvg = (t, a = {}, tx = null) => {
+      const n = document.createElementNS(svgNS, t);
+      for (const [k, v] of Object.entries(a)) n.setAttribute(k, String(v));
+      if (tx != null) n.textContent = String(tx);
+      return n;
+    };
+    const planeList = Object.values(ego.planes || {});
+    const allNodes = Object.values(ego.nodes || {});
+    const edgeList = Object.values(ego.edges || {});
+    const svgW = 720;
+    const svgH = Math.max(200, planeList.length * 36 + 18);
+    const svg = mkSvg('svg', {
+      viewBox: `0 0 ${svgW} ${svgH}`,
+      style: 'width:100%;height:auto;background:#060a12;border:1px solid rgba(96,165,250,0.22);border-radius:8px;margin-bottom:8px;display:block',
+    });
+    const defs = mkSvg('defs');
+    [['arrow-blue', '#60a5fa'], ['arrow-green', '#34d399'], ['arrow-amber', '#fbbf24'], ['arrow-red', '#f87171']].forEach(([id, col]) => {
+      const m = mkSvg('marker', {
+        id, viewBox: '0 0 8 8', refX: '7', refY: '4', markerWidth: '5', markerHeight: '5', orient: 'auto-start-reverse',
+      });
+      m.append(mkSvg('path', { d: 'M0,0 L8,4 L0,8 z', fill: col }));
+      defs.append(m);
+    });
+    svg.append(defs);
+    const posMap = {};
+    planeList.forEach((pl, pi) => {
+      const y = 22 + pi * 36;
+      svg.append(mkSvg('rect', {
+        x: 6, y: y - 14, width: svgW - 12, height: 30, rx: 5,
+        fill: 'rgba(30,41,59,0.45)', stroke: 'rgba(148,163,184,0.18)',
+      }));
+      svg.append(mkSvg('text', {
+        x: 14, y: y + 4, fill: '#93c5fd', 'font-size': 9.5, 'font-weight': 700,
+      }, pl.label.slice(0, 10)));
+      const pNodes = allNodes.filter((n) => n.planeId === pl.id).slice(0, 8);
+      const span = svgW - 180;
+      pNodes.forEach((nd, ni) => {
+        const x = 148 + (pNodes.length > 1 ? (span * ni) / (pNodes.length - 1) : span * 0.5);
+        posMap[nd.id] = { x, y };
+      });
+    });
+    edgeList.forEach((e) => {
+      const a = posMap[e.from];
+      const b = posMap[e.to];
+      if (!a || !b) return;
+      const stroke = e.status === 'broken' ? '#f87171'
+        : (e.status === 'draft' ? '#fbbf24'
+          : (!e.enabled ? '#475569' : (e.fireCount > 0 ? '#34d399' : '#60a5fa')));
+      const markerId = e.status === 'broken' ? 'arrow-red'
+        : (e.status === 'draft' ? 'arrow-amber' : (e.fireCount > 0 ? 'arrow-green' : 'arrow-blue'));
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2 + (a.y === b.y ? -14 : 0);
+      const pathEl = mkSvg('path', {
+        d: `M${a.x},${a.y} Q${mx},${my} ${b.x},${b.y}`,
+        fill: 'none', stroke, 'stroke-width': e.fireCount > 0 ? 1.8 : 1.15,
+        'stroke-dasharray': e.status === 'draft' ? '3,2' : '',
+        opacity: e.enabled ? 0.85 : 0.35,
+        'marker-end': `url(#${markerId})`,
+        style: 'cursor:pointer',
+      });
+      pathEl.append(mkSvg('title', {}, `${e.label} (w=${e.weight}, d=${e.delayTicks}, 触${e.fireCount || 0})`));
+      pathEl.addEventListener('click', () => store.setSelected('ego_edge', e.id));
+      svg.append(pathEl);
+    });
+    allNodes.forEach((nd) => {
+      const pt = posMap[nd.id];
+      if (!pt) return;
+      const isSel = st.selected?.kind === 'ego_node' && st.selected?.id === nd.id;
+      const fill = nd.status === 'draft' ? '#f59e0b' : (nd.status === 'disabled' ? '#64748b' : '#38bdf8');
+      const g = mkSvg('g', { style: 'cursor:pointer' });
+      g.append(mkSvg('title', {}, `${nd.label} = ${nd.value} [${nd.status}]`));
+      g.append(mkSvg('circle', {
+        cx: pt.x, cy: pt.y, r: isSel ? 7 : 5.2, fill,
+        stroke: isSel ? '#fde68a' : '#0f172a', 'stroke-width': isSel ? 2 : 1.2,
+      }));
+      g.append(mkSvg('text', {
+        x: pt.x, y: pt.y + 12, fill: isSel ? '#fde68a' : '#cbd5e1', 'font-size': 8, 'text-anchor': 'middle',
+      }, nd.label.replace(/^[^:]+:/, '').slice(0, 7)));
+      g.addEventListener('click', () => store.setSelected('ego_node', nd.id));
+      svg.append(g);
+    });
+    panel.append(svg);
+
+    // 2) Audit notes (compact)
+    if ((aud.recommendations || []).length) {
+      aud.recommendations.forEach((rec) => {
+        panel.append(el('div', { class: 'ss-note high' }, `待完善：${rec}`));
+      });
+    } else {
+      panel.append(el('div', { class: 'ss-note' }, '结构体检干净：无断链、无孤立点、无未确认草案。'));
+    }
+
+    // 3) Planes overview
+    const planeGrid = el('div', { class: 'ss-grid', style: 'margin-bottom:8px' });
+    planeList.forEach((pl) => {
+      const pNodes = allNodes.filter((n) => n.planeId === pl.id);
+      const pEdges = edgeList.filter((e) => e.planeId === pl.id && e.enabled);
+      const card = el('div', { class: 'ss-card', style: 'cursor:default' });
+      const hd = el('div', { class: 'ss-card-head' });
+      hd.append(el('strong', {}, pl.label), el('span', { class: 'ss-pill' }, `${pNodes.length}点/${pEdges.length}线`));
+      card.append(hd, el('div', { style: 'color:#94a3b8;font-size:0.72rem' }, pl.note || ''));
+      planeGrid.append(card);
+    });
+    panel.append(planeGrid);
+
+    // 3) Add custom Point (Node) or Line (Edge)
+    const nodeRow = el('div', { class: 'ss-row', style: 'margin-bottom:6px' });
+    const nLbl = el('input', { class: 'ss-input', placeholder: '新增点（如：行会税负/谣言源头）', style: 'flex:1' });
+    const nPlane = el('select', { class: 'ss-select' });
+    planeList.forEach((pl) => nPlane.append(el('option', { value: pl.id }, pl.label)));
+    const nAdd = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 加点');
+    nAdd.addEventListener('click', () => {
+      if (!nLbl.value.trim()) return;
+      runOp({ op: 'ego_upsert_node', label: nLbl.value.trim(), planeId: nPlane.value, kind: 'custom', status: 'draft', value: 40 });
+    });
+    nodeRow.append(nLbl, nPlane, nAdd);
+    panel.append(nodeRow);
+
+    const edgeRow = el('div', { class: 'ss-row', style: 'margin-bottom:8px' });
+    const eFrom = el('select', { class: 'ss-select', style: 'max-width:160px' });
+    const eTo = el('select', { class: 'ss-select', style: 'max-width:160px' });
+    allNodes.forEach((n) => {
+      eFrom.append(el('option', { value: n.id }, n.label));
+      eTo.append(el('option', { value: n.id }, n.label));
+    });
+    const eW = el('input', { class: 'ss-input', type: 'number', step: '0.05', value: '0.25', style: 'width:68px', title: '权重' });
+    const eD = el('input', { class: 'ss-input', type: 'number', min: '0', max: '10', value: '0', style: 'width:52px', title: '延迟拍' });
+    const eAdd = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 连线');
+    eAdd.addEventListener('click', () => {
+      if (!eFrom.value || !eTo.value) return;
+      runOp({
+        op: 'ego_upsert_edge', from: eFrom.value, to: eTo.value,
+        weight: Number(eW.value) || 0.25, delayTicks: Number(eD.value) || 0, status: 'draft',
+      });
+    });
+    edgeRow.append(eFrom, el('span', {}, '→'), eTo, eW, eD, eAdd);
+    panel.append(edgeRow);
+
+    // 3) Directed edges table (confirm / disable / delete)
+    const statusZh = snap.zhDict?.egoStatus || { draft: '草案', confirmed: '已确认', disabled: '停用', broken: '断链' };
+    Object.values(ego.edges || {}).slice(0, 20).forEach((e) => {
+      const fName = ego.nodes?.[e.from]?.label || e.from;
+      const tName = ego.nodes?.[e.to]?.label || e.to;
+      const row = el('div', {
+        class: `ss-note${e.status === 'broken' || e.status === 'draft' ? ' high' : ''}`,
+        style: 'display:flex;justify-content:space-between;align-items:center;gap:6px',
+      });
+      row.append(el('span', { style: 'font-size:0.73rem' },
+        `[${statusZh[e.status] || e.status}] ${fName} → ${tName}（w=${e.weight} d=${e.delayTicks} 触${e.fireCount || 0}）`));
+      const grp = el('div', { class: 'ss-row' });
+      if (e.status !== 'confirmed') {
+        const okB = el('button', { type: 'button', class: 'ss-btn primary', style: 'padding:1px 6px' }, '确认');
+        okB.addEventListener('click', () => runOp({ op: 'ego_confirm', kind: 'edge', id: e.id, status: 'confirmed' }));
+        grp.append(okB);
+      }
+      const tgB = el('button', { type: 'button', class: 'ss-btn', style: 'padding:1px 6px' }, e.enabled ? '停用' : '启用');
+      tgB.addEventListener('click', () => runOp({ op: 'ego_confirm', kind: 'edge', id: e.id, status: e.enabled ? 'disabled' : 'confirmed' }));
+      const dlB = el('button', { type: 'button', class: 'ss-btn danger', style: 'padding:1px 6px' }, '删');
+      dlB.addEventListener('click', () => runOp({ op: 'ego_remove', kind: 'edge', id: e.id }));
+      grp.append(tgB, dlB);
+      row.append(grp);
+      panel.append(row);
+    });
+
+    // 4) Manual pulse test + recent propagation log
+    const pulseRow = el('div', { class: 'ss-row', style: 'margin-top:8px' });
+    const pNode = el('select', { class: 'ss-select', style: 'flex:1' });
+    allNodes.forEach((n) => pNode.append(el('option', { value: n.id }, `${n.label} (${n.value})`)));
+    const pBtn = el('button', { type: 'button', class: 'ss-btn warn', id: 'ss-ego-pulse' }, '发脉冲 +12 测试传播');
+    pBtn.addEventListener('click', () => runOp({ op: 'ego_pulse', sourceNodeId: pNode.value, signal: 12 }));
+    pulseRow.append(pNode, pBtn);
+    panel.append(pulseRow);
+
+    const logs = (ego.signalLog || []).slice(-6).reverse();
+    logs.forEach((lg) => {
+      const q = lg.queuedForTick != null ? `→ 约第${lg.queuedForTick}拍抵达` : '已落账';
+      panel.append(el('div', { class: 'ss-note' },
+        `[传导 t=${lg.tick}] ${lg.from} → ${lg.to} (${lg.delta > 0 ? '+' : ''}${lg.delta}) ${q}`));
+    });
+    return panel;
+  }
+
   if (cat === 'chat_view') {
     head.append(el('strong', {}, '群聊气泡体投影（ext_chat_view 插件视图）'));
     panel.append(head);
@@ -217,6 +419,73 @@ export function renderExtendedInspector(kind, id, st, ctx) {
   const { runOp } = ctx;
   const snap = st.snap;
   if (!snap) return null;
+
+  if (kind === 'ego_node') {
+    const nd = snap.ego?.nodes?.[id];
+    if (!nd) return null;
+    const frag = document.createDocumentFragment();
+    const lblIn = el('input', { class: 'ss-input', value: nd.label || '' });
+    const valIn = el('input', { class: 'ss-input', type: 'number', value: String(nd.value ?? 0) });
+    const plSel = el('select', { class: 'ss-select' });
+    Object.values(snap.ego?.planes || {}).forEach((pl) => plSel.append(el('option', { value: pl.id }, pl.label)));
+    plSel.value = nd.planeId || 'plane_state';
+    const stSel = el('select', { class: 'ss-select' });
+    [['draft', '待确认草案'], ['confirmed', '已确认运行'], ['disabled', '已停用']].forEach(([v, l]) => stSel.append(el('option', { value: v }, l)));
+    stSel.value = nd.status || 'draft';
+    const noteIn = el('textarea', { class: 'ss-textarea', rows: '2' }, nd.note || '');
+    const sv = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%' }, '保存节点属性');
+    sv.addEventListener('click', () => runOp({
+      op: 'ego_upsert_node',
+      id: nd.id, label: lblIn.value.trim(), value: Number(valIn.value) || 0,
+      planeId: plSel.value, status: stSel.value, note: noteIn.value.trim(),
+    }));
+    const pulse = el('button', { type: 'button', class: 'ss-btn warn', style: 'width:100%;margin-top:5px' }, '从此点发脉冲 +12');
+    pulse.addEventListener('click', () => runOp({ op: 'ego_pulse', sourceNodeId: nd.id, signal: 12 }));
+    const del = el('button', { type: 'button', class: 'ss-btn danger', style: 'width:100%;margin-top:5px' }, '删除此节点');
+    del.addEventListener('click', () => runOp({ op: 'ego_remove', kind: 'node', id: nd.id }));
+    frag.append(
+      el('div', { class: 'ss-note' }, `Ego 点：${nd.id}（${nd.kind} · ${nd.origin || 'auto'}）`),
+      mkField('名称', lblIn),
+      mkField('当前值', valIn),
+      mkField('所属运转面', plSel),
+      mkField('确认状态', stSel),
+      mkField('备注说明', noteIn),
+      sv, pulse, del,
+    );
+    return frag;
+  }
+
+  if (kind === 'ego_edge') {
+    const eg = snap.ego?.edges?.[id];
+    if (!eg) return null;
+    const frag = document.createDocumentFragment();
+    const lblIn = el('input', { class: 'ss-input', value: eg.label || '' });
+    const wIn = el('input', { class: 'ss-input', type: 'number', step: '0.05', value: String(eg.weight ?? 0.25) });
+    const dIn = el('input', { class: 'ss-input', type: 'number', min: '0', max: '20', value: String(eg.delayTicks ?? 0) });
+    const gIn = el('input', { class: 'ss-input', value: eg.gateSwitch || '', placeholder: '可选门控开关名' });
+    const stSel = el('select', { class: 'ss-select' });
+    [['draft', '待确认草案'], ['confirmed', '已确认运行'], ['disabled', '已停用']].forEach(([v, l]) => stSel.append(el('option', { value: v }, l)));
+    stSel.value = eg.status || 'draft';
+    const sv = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%' }, '保存连线契约');
+    sv.addEventListener('click', () => runOp({
+      op: 'ego_upsert_edge',
+      id: eg.id, from: eg.from, to: eg.to, label: lblIn.value.trim(),
+      weight: Number(wIn.value) || 0, delayTicks: Number(dIn.value) || 0,
+      gateSwitch: gIn.value.trim(), status: stSel.value, enabled: stSel.value !== 'disabled',
+    }));
+    const del = el('button', { type: 'button', class: 'ss-btn danger', style: 'width:100%;margin-top:5px' }, '删除此连线');
+    del.addEventListener('click', () => runOp({ op: 'ego_remove', kind: 'edge', id: eg.id }));
+    frag.append(
+      el('div', { class: 'ss-note' }, `Ego 线：${eg.from} → ${eg.to}（触发 ${eg.fireCount || 0} 次 · 上次 Δ=${eg.lastDelta || 0}）`),
+      mkField('连线说明', lblIn),
+      mkField('传播权重', wIn),
+      mkField('延迟拍数', dIn),
+      mkField('门控开关', gIn),
+      mkField('确认状态', stSel),
+      sv, del,
+    );
+    return frag;
+  }
 
   if (kind === 'scene') {
     const sc = (snap.scenes || []).find((x) => x.id === id);

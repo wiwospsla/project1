@@ -46,6 +46,7 @@ const NAV_GROUPS = [
     ['memories', '经历与痕迹'],
   ]],
   ['冰山与逻辑', [
+    ['ego', '外置 Ego（点·线·面）'],
     ['iceberg', '冰山暗线'],
     ['rules', '规矩（如果…就…）'],
     ['flows', '牵线与道路'],
@@ -186,7 +187,7 @@ function initStudioShell() {
       if (isPlay && !stageSlot.contains(L.status)) stageSlot.append(L.status);
     }
     stageSlot.hidden = !isPlay;
-    monBox.hidden = isPlay;
+    monBox.hidden = cat !== 'monitor';
   };
 
   function syncAudio(snap) {
@@ -316,6 +317,10 @@ function initStudioShell() {
     if (cat === 'bundle' || cat === 'art') return String(Object.keys(c.facetBundles || {}).length);
     if (cat === 'composite') return String(Object.keys(c.composites || {}).length);
     if (cat === 'rules') return String((snap.pages || []).length);
+    if (cat === 'ego') {
+      const a = snap.ego?.lastAudit;
+      return a ? `${a.healthScore}` : '';
+    }
     if (cat === 'plugins') return String(Object.keys(snap.pluginRegistry?.plugins || {}).length);
     return '';
   }

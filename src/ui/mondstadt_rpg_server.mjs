@@ -1398,8 +1398,9 @@ export function createMondstadtRpgServer({
               + `\n【剧本核心原则】当前阶段=${ph.label}；目标=${ph.goal}；Technoblade 保持冷峻克制、黑色幽默、重契约护短、绝不无脑降智。`,
           };
         }
-        // Apply unified gear steering block (incl. Story Grid / BDI / active switches / event page / Studio V3) to ALL presets.
-        const studioCur = getKv('unified_studio_state', null) || createEmptyStudioState();
+        // Apply unified gear steering block (Story Grid / BDI / switches / event page / Studio / External Ego).
+        const rawStudio = getKv('unified_studio_state', null) || createEmptyStudioState();
+        const studioCur = { ...rawStudio, storyProcess: spCur, preset: isDsmp ? 'dsmp_s2' : 'windblume' };
         const studioSteer = compileStudioSteeringForRp(studioCur);
         const ocDigest = summarizeOcGraphForSteering(getOcGraph(), body?.actorId || cur.companion || '');
         if (prompt[0]?.role === 'system' && bus.compactSteeringBlock) {
@@ -1441,10 +1442,18 @@ export function createMondstadtRpgServer({
           mode = 'offline_fallback';
         }
         const rawNext = applyRpTurn(cur, { playerAction, delta, turnResult, mode });
+        // Guard against LLM returning a scene ID from the wrong preset (e.g. favonius_hq inside dsmp_s2).
+        const validSceneIds = new Set(locs.map((l) => l.id));
+        const fallbackScene = validSceneIds.has(cur.scene) ? cur.scene : (locs[0]?.id || rawNext.scene);
+        const safeScene = validSceneIds.has(rawNext.scene) ? rawNext.scene : fallbackScene;
         const nextPhaseIdx = isDsmp ? Math.min(2, Math.floor((rawNext.turn || 0) / 4)) : 0;
         const nextState = isDsmp ? {
-          ...rawNext, preset: 'dsmp_s2', phaseIndex: nextPhaseIdx, phaseLabel: DSMP_PHASES[nextPhaseIdx].label,
-        } : rawNext;
+          ...rawNext,
+          scene: safeScene,
+          preset: 'dsmp_s2',
+          phaseIndex: nextPhaseIdx,
+          phaseLabel: DSMP_PHASES[nextPhaseIdx].label,
+        } : { ...rawNext, scene: safeScene };
         setKv('rp_mainline_state', nextState);
         if (bus.simState) setKv('world_sim_plus_state', bus.simState);
         if (bus.emergenceState) saveEmergence(bus.emergenceState);
@@ -1470,6 +1479,8 @@ export function createMondstadtRpgServer({
           studioSync: {
             interactionId: studioSync.interactionId,
             triggeredCount: studioSync.triggered?.length || 0,
+            egoFired: studioSync.egoFired || 0,
+            topAnchor: studioSync.state?.lastResult?.topAnchor || 'steady_state',
             tick: studioSync.state?.tick || 0,
           },
           gearSummary: {
@@ -1579,9 +1590,13 @@ export function createMondstadtRpgServer({
 
       if (method === 'GET' && pathname === '/api/studio/state') {
         const saved = getKv('unified_studio_state', null) || createEmptyStudioState();
+        const rpSaved = getKv('rp_mainline_state');
+        const isDsmp = rpSaved?.preset === 'dsmp_s2';
+        const spCur = getKv('story_process_state') || createStoryProcessState(isDsmp ? 'dsmp_s2' : 'windblume');
+        const withCtx = { ...saved, storyProcess: spCur, preset: isDsmp ? 'dsmp_s2' : 'windblume' };
         const hist = normalizeHistory(getKv('unified_studio_history', createHistory()));
         return sendJson(response, 200, {
-          ...buildStudioSnapshot(saved),
+          ...buildStudioSnapshot(withCtx),
           undoCount: hist.undo.length,
           redoCount: hist.redo.length,
         });
@@ -1589,7 +1604,11 @@ export function createMondstadtRpgServer({
 
       if (method === 'POST' && pathname === '/api/studio/action') {
         const body = await readBody(request);
-        const cur = getKv('unified_studio_state', null) || createEmptyStudioState();
+        const rawCur = getKv('unified_studio_state', null) || createEmptyStudioState();
+        const rpSaved = getKv('rp_mainline_state');
+        const isDsmp = rpSaved?.preset === 'dsmp_s2';
+        const spCur = getKv('story_process_state') || createStoryProcessState(isDsmp ? 'dsmp_s2' : 'windblume');
+        const cur = { ...rawCur, storyProcess: spCur, preset: isDsmp ? 'dsmp_s2' : 'windblume' };
         const opName = String(body?.op || '').trim();
         // Server-side sharded incremental Undo/Redo stack (stores only changed top-level slices).
         const HIST_SKIP = new Set([

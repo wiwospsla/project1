@@ -13,7 +13,8 @@ import { siftDramaticBeats } from './deduction_layer.mjs';
 import { injectPulse } from './timescale_engine.mjs';
 import { runCubeRuntimeTick, compileCubeSteeringLines } from './cube_runtime.mjs';
 import { isPluginEnabled, ensurePluginRegistry, collectPluginHookTrace } from './plugin_host.mjs';
-import { compileBeatContract, formatBeatContractLines, appendCausalTraceWriteback } from './narrative_gear.mjs';
+import { compileBeatContract, formatBeatContractLines, appendCausalTraceWriteback, resolveStoryProcess } from './narrative_gear.mjs';
+import { stepExternalEgo, formatEgoSteeringLines, syncExternalEgoFromStudio } from './external_ego.mjs';
 
 function inferInteractionId(action = '', delta = {}) {
   const txt = String(action || '');
@@ -63,6 +64,10 @@ export function compileStudioSteeringForRp(studioState) {
     ? compileCubeSteeringLines(studioState)
     : '';
   if (cubeLines) lines.push(cubeLines);
+  // Externalized Point-Line-Plane Ego steering block (actual runtime graph state).
+  const ego = syncExternalEgoFromStudio(studioState, { sp: resolveStoryProcess(studioState) });
+  const egoLines = formatEgoSteeringLines(ego);
+  if (egoLines) lines.push(egoLines);
   // Classical narratology BeatContract (McKee Gap, Story Grid, Truby, Egri, Fabula/Syuzhet, Genette, Chekhov).
   const contract = compileBeatContract(studioState, { focalization: 'internal' });
   const contractLines = formatBeatContractLines(contract);
@@ -125,7 +130,10 @@ export function syncRpTurnIntoStudio(studioState, { playerAction = '', delta = {
     finalState = rt.state;
     emergedExecs = (rt.emergedExecutions || []).length;
   }
-  const contract = compileBeatContract(baseState, { eventText: txt, focalization: 'internal' });
+  const sp = resolveStoryProcess(finalState);
+  const egoRes = stepExternalEgo(finalState, { ticks: 1, eventText: txt, sp });
+  if (egoRes?.ok && egoRes.state) finalState = egoRes.state;
+  const contract = compileBeatContract(finalState, { eventText: txt, focalization: 'internal' });
   finalState = appendCausalTraceWriteback(finalState, contract.causalStep);
   const hookTrace = collectPluginHookTrace(reg, 'onTurnAfter', { summary: txt.slice(0, 40) });
 
@@ -134,6 +142,7 @@ export function syncRpTurnIntoStudio(studioState, { playerAction = '', delta = {
     interactionId,
     triggered,
     hookTrace,
+    egoFired: (egoRes?.fired || []).length,
     causalTrace: contract.inferenceTrace,
     state: {
       ...finalState,
@@ -143,6 +152,7 @@ export function syncRpTurnIntoStudio(studioState, { playerAction = '', delta = {
         interactionId: interactionId || 'observe',
         triggeredCount: triggered.length,
         emergedExecs,
+        egoFired: (egoRes?.fired || []).length,
         topAnchor: contract.causalStep?.traceEntry?.topAnchor || 'steady_state',
         action: txt.slice(0, 60),
       },

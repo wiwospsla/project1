@@ -41,6 +41,15 @@ import {
 import { applyAuthoringOp } from './studio_authoring_ops.mjs';
 import { applySlotOp } from './studio_slot_ops.mjs';
 import { applyCubeOp } from './studio_cube_ops.mjs';
+import { applyEgoOp } from './studio_ego_ops.mjs';
+import {
+  ensureExternalEgo,
+  syncExternalEgoFromStudio,
+  stepExternalEgo,
+  EGO_STATUS_ZH,
+  EGO_PLANE_ROLE_ZH,
+} from './external_ego.mjs';
+import { resolveStoryProcess } from './narrative_gear.mjs';
 import { runCubeRuntimeTick } from './cube_runtime.mjs';
 import {
   ensurePluginRegistry,
@@ -107,6 +116,7 @@ export function createEmptyStudioState() {
     vibeHistory: [],
     auBranches: [],
     cube: createEmptyCube(),
+    ego: ensureExternalEgo(null),
     pluginRegistry: ensurePluginRegistry({}),
   };
 }
@@ -173,6 +183,7 @@ export function buildStudioSnapshot(state) {
     commonEvents: st.commonEvents || {},
     slots: listAllSlots(st),
     cube: st.cube && st.cube.schema === 'p1.story_cube.v1' ? st.cube : createEmptyCube(),
+    ego: syncExternalEgoFromStudio(st, { sp: resolveStoryProcess(st) }),
     pluginRegistry: ensurePluginRegistry(st),
     chatBubbles: projectChatBubbles(st),
     letterDossier: projectLetterDossier(st),
@@ -193,6 +204,8 @@ export function buildStudioSnapshot(state) {
       vmOps: VM_OP_CATALOG,
       waterLevels: CUBE_WATER_ZH,
       forms: CUBE_FORM_ZH,
+      egoStatus: EGO_STATUS_ZH,
+      egoPlaneRoles: EGO_PLANE_ROLE_ZH,
     },
   };
 }
@@ -270,11 +283,14 @@ export function applyStudioAction(state, body = {}) {
       cubeTransitions = rt.transitions || [];
       emergedExecutions = rt.emergedExecutions || [];
     }
+    const egoRes = stepExternalEgo(nextState, { ticks: n, sp: resolveStoryProcess(nextState) });
+    if (egoRes?.ok && egoRes.state) nextState = egoRes.state;
     const hookTrace = collectPluginHookTrace(pluginReg, 'onTick', { summary: `tick+${n}` });
     return {
       ok: true,
       cubeTransitions,
       emergedExecutions,
+      egoFired: (egoRes?.fired || []).length,
       pluginHookTrace: hookTrace,
       state: {
         ...nextState,
@@ -284,6 +300,7 @@ export function applyStudioAction(state, body = {}) {
           ticks: n,
           icebergTransitions: cubeTransitions.length,
           emergedExecs: emergedExecutions.length,
+          egoFired: (egoRes?.fired || []).length,
         },
       },
     };
@@ -455,5 +472,7 @@ export function applyStudioAction(state, body = {}) {
   if (slotted) return slotted;
   const cubed = applyCubeOp(cur, op, body);
   if (cubed) return cubed;
+  const egoed = applyEgoOp(cur, op, body);
+  if (egoed) return egoed;
   return { ok: false, code: 'UNKNOWN_STUDIO_OP' };
 }
