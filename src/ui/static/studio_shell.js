@@ -9,6 +9,7 @@
 import { createStudioStore } from './studio_store.js';
 import { createStageCompositor } from './stage_compositor.js';
 import { createStageAudio } from './stage_audio.js';
+import { renderExtendedCenterPanel, renderExtendedInspector } from './studio_shell_panels.js';
 
 const el = (tag, attrs = {}, text = null) => {
   const n = document.createElement(tag);
@@ -55,9 +56,14 @@ const NAV_GROUPS = [
     ['art', '美术遮罩（真传图）'],
     ['composite', '群组与选角槽'],
     ['pov', '真相 ⊥ 他以为'],
+    ['chat_view', '群聊气泡体'],
+    ['dossier_view', '档案与密信卡'],
+    ['solo_au', '陪玩 · AU · 胶囊'],
   ]],
   ['系统扩展', [
     ['plugins', '插件中心'],
+    ['plugin_slots', '6类插件槽'],
+    ['assets_audit', '资产体检 · 导出'],
   ]],
 ];
 
@@ -98,6 +104,9 @@ function initStudioShell() {
   let lastCast = null;
   let activeLegacyNodes = null;
   let dragState = null;
+  let assetAudit = null;
+  let lastDice = null;
+  let lastExport = '';
 
   const getLegacy = () => {
     if (!activeLegacyNodes) {
@@ -191,6 +200,7 @@ function initStudioShell() {
   function ensureCompositor() {
     if (compositor) return compositor;
     compositor = createStageCompositor(canvas, {
+      getClockSeconds: () => audio.getClockSeconds(),
       onFrame({ tick, frame, enteredDoor, playing, weatherMode }) {
         tickBadge.textContent = `t=${tick.toFixed(2)} · ${playing ? '播放中' : '暂停'}`;
         if (playing) {
@@ -597,13 +607,21 @@ function initStudioShell() {
 
     if (cat === 'rules') {
       head.append(el('strong', {}, '规矩（如果…就…）'));
+      const r = el('div', { class: 'ss-row' });
+      const addB = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 新建规矩');
+      addB.addEventListener('click', () => store.setSelected('rule_new', 'new'));
       const runB = el('button', { type: 'button', class: 'ss-btn primary' }, '试跑命中规矩');
       runB.addEventListener('click', () => runOp({ op: 'run_vm' }));
-      head.append(runB);
+      r.append(addB, runB); head.append(r);
       panel.append(head);
       (snap.vmMatch?.evaluated || []).forEach((ev) => {
         const hit = snap.vmMatch.winner?.id === ev.id;
-        panel.append(el('div', { class: `ss-note${hit ? ' high' : ''}` }, `${ev.label} · ${ev.ok ? (hit ? '正在生效' : '满足') : '未满足'}`));
+        const row = el('div', { class: `ss-note${hit ? ' high' : ''}`, style: 'display:flex;justify-content:space-between;align-items:center' });
+        row.append(el('span', {}, `${ev.label} · ${ev.ok ? (hit ? '正在生效' : '满足') : '未满足'}`));
+        const del = el('button', { type: 'button', class: 'ss-btn danger', style: 'padding:1px 6px' }, '删');
+        del.addEventListener('click', () => runOp({ op: 'delete_page', id: ev.id }));
+        row.append(del);
+        panel.append(row);
       });
       cardHost.append(panel);
       return;
@@ -611,6 +629,12 @@ function initStudioShell() {
 
     if (cat === 'flows') {
       head.append(el('strong', {}, '牵线与场景道路'));
+      const addFl = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 戒备→张力牵线');
+      addFl.addEventListener('click', () => runOp({
+        op: 'add_flow_slot', scope: 'actor', fromKey: 'alertness', toKey: 'arousal',
+        channel: '沉默', delay: 1, fidelity: 0.85, weight: 0.5, process: '戒备隔1拍带动张力',
+      }));
+      head.append(addFl);
       panel.append(head);
       const flows = (snap.slots || []).filter((s) => s.kind === 'flow');
       if (!flows.length) panel.append(el('div', { class: 'ss-note' }, '暂无牵线。'));
@@ -683,7 +707,19 @@ function initStudioShell() {
       });
       panel.append(grid);
       cardHost.append(panel);
+      return;
     }
+
+    const extPanel = renderExtendedCenterPanel(cat, st, {
+      runOp, store, audio,
+      getAssetAudit: () => assetAudit,
+      setAssetAudit: (v) => { assetAudit = v; renderCenterCards(store.getState()); },
+      getLastDice: () => lastDice,
+      setLastDice: (v) => { lastDice = v; renderCenterCards(store.getState()); },
+      getLastExport: () => lastExport,
+      setLastExport: (v) => { lastExport = v; },
+    });
+    if (extPanel) cardHost.append(extPanel);
   }
 
   function renderRight(st) {
@@ -762,19 +798,10 @@ function initStudioShell() {
       }
     }
 
-    if (kind === 'bundle') {
-      const b = snap.cube?.facetBundles?.[id];
-      if (b) {
-        const fSel = el('select', { class: 'ss-select' });
-        FORM_OPTS.forEach(([v, l]) => fSel.append(el('option', { value: v }, l)));
-        fSel.value = b.form || 'dialogue';
-        fSel.addEventListener('change', () => runOp({ op: 'cube_replace_facet', bundleId: b.id, facetName: 'form', value: fSel.value }));
-        const mIn = el('input', { class: 'ss-input', value: b.artFacet?.maskFilter || '', placeholder: '暗角压迫' });
-        const svM = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%' }, '只更新遮罩面');
-        svM.addEventListener('click', () => runOp({ op: 'cube_replace_facet', bundleId: b.id, facetName: 'artFacet', value: { ...b.artFacet, maskFilter: mIn.value.trim() } }));
-        right.append(el('div', { class: 'ss-note' }, `${b.label} · 触发：${b.triggerFacet?.summary || '待设'}`), mk('演法形态', fSel), mk('遮罩滤镜', mIn), svM);
-        return;
-      }
+    const extInsp = renderExtendedInspector(kind, id, st, { runOp, store });
+    if (extInsp) {
+      right.append(extInsp);
+      return;
     }
 
     if (kind === 'clip') {
@@ -873,7 +900,7 @@ function initStudioShell() {
         del.addEventListener('click', (e) => { e.stopPropagation(); runOp({ op: 'cube_remove_timeline', id: p.id }); });
         const rs = el('div', { class: 'ss-tl-resize', title: '拖拽调整持续拍数' });
 
-        // Drag clip horizontally to slide startTick (commit once on pointerup -> clean Undo!)
+        // Drag clip horizontally (0.5-tick snap) AND vertically across tracks!
         clip.addEventListener('pointerdown', (e) => {
           if (e.target === rs || e.target === del) return;
           e.preventDefault();
@@ -881,19 +908,39 @@ function initStudioShell() {
           const laneRect = lane.getBoundingClientRect();
           const startX = e.clientX;
           const origStart = p.startTick;
-          dragState = { id: p.id, nextStart: origStart };
+          const origTrack = p.trackId;
+          dragState = { id: p.id, nextStart: origStart, nextTrack: origTrack };
           const onMove = (ev) => {
             const dt = ((ev.clientX - startX) / Math.max(1, laneRect.width)) * AXIS_TICKS;
-            const snapped = Math.max(0, Math.min(AXIS_TICKS - 0.5, Math.round((origStart + dt) * 2) / 2));
+            let snapped = Math.max(0, Math.min(AXIS_TICKS - 0.5, Math.round((origStart + dt) * 2) / 2));
+            // Magnetic snap to nearby clip edges within 0.35 tick
+            for (const other of cube.timelinePlacements || []) {
+              if (other.id === p.id) continue;
+              if (Math.abs(snapped - other.startTick) <= 0.35) snapped = other.startTick;
+              const otherEnd = other.startTick + other.duration;
+              if (Math.abs(snapped - otherEnd) <= 0.35) snapped = otherEnd;
+            }
             dragState.nextStart = snapped;
             clip.style.left = `${(snapped / AXIS_TICKS) * 100}%`;
+            // Hit-test track lane under pointer for cross-track dragging
+            const els = document.elementsFromPoint ? document.elementsFromPoint(ev.clientX, ev.clientY) : [];
+            const hitLane = els.find((node) => node?.dataset?.trackId);
+            if (hitLane && hitLane.dataset.trackId !== dragState.nextTrack) {
+              dragState.nextTrack = hitLane.dataset.trackId;
+              timeline.querySelectorAll('.ss-tl-lane').forEach((ln) => ln.classList.remove('is-drop-target'));
+              hitLane.classList.add('is-drop-target');
+            }
           };
           const onUp = () => {
             window.removeEventListener('pointermove', onMove);
             window.removeEventListener('pointerup', onUp);
+            timeline.querySelectorAll('.ss-tl-lane').forEach((ln) => ln.classList.remove('is-drop-target'));
             const finalStart = dragState?.nextStart ?? origStart;
+            const finalTrack = dragState?.nextTrack ?? origTrack;
             dragState = null;
-            if (finalStart !== origStart) runOp({ op: 'cube_move_timeline', id: p.id, startTick: finalStart });
+            if (finalStart !== origStart || finalTrack !== origTrack) {
+              runOp({ op: 'cube_move_timeline', id: p.id, startTick: finalStart, trackId: finalTrack });
+            }
           };
           window.addEventListener('pointermove', onMove);
           window.addEventListener('pointerup', onUp);

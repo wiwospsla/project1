@@ -13,6 +13,7 @@ import { siftDramaticBeats } from './deduction_layer.mjs';
 import { injectPulse } from './timescale_engine.mjs';
 import { runCubeRuntimeTick, compileCubeSteeringLines } from './cube_runtime.mjs';
 import { isPluginEnabled, ensurePluginRegistry, collectPluginHookTrace } from './plugin_host.mjs';
+import { compileBeatContract, formatBeatContractLines } from './narrative_gear.mjs';
 
 function inferInteractionId(action = '', delta = {}) {
   const txt = String(action || '');
@@ -62,6 +63,10 @@ export function compileStudioSteeringForRp(studioState) {
     ? compileCubeSteeringLines(studioState)
     : '';
   if (cubeLines) lines.push(cubeLines);
+  // Classical narratology BeatContract (McKee Gap, Story Grid, Truby, Egri, Fabula/Syuzhet, Genette, Chekhov).
+  const contract = compileBeatContract(studioState, { focalization: 'internal' });
+  const contractLines = formatBeatContractLines(contract);
+  if (contractLines) lines.push(contractLines);
   return lines.join('\n');
 }
 

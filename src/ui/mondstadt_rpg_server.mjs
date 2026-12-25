@@ -125,6 +125,7 @@ import {
 import { buildDispatchDraft } from '../core/material_dispatcher.mjs';
 import { sniffImageDimensions, validateImageDimensions } from '../core/render_arbiter.mjs';
 import { computeContentKey, findDuplicateAsset, auditAssetLibrary } from '../core/asset_pipeline.mjs';
+import { createHistory, normalizeHistory, recordHistoryStep, stepUndo, stepRedo } from '../core/sharded_history.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -158,6 +159,7 @@ const assets = new Map([
   ['/studio_store.js', ['studio_store.js', 'application/javascript']],
   ['/studio_shell.css', ['studio_shell.css', 'text/css']],
   ['/studio_shell.js', ['studio_shell.js', 'application/javascript']],
+  ['/studio_shell_panels.js', ['studio_shell_panels.js', 'application/javascript']],
   ['/core/keyframe_engine.mjs', ['../../core/keyframe_engine.mjs', 'application/javascript']],
   ['/core/render_arbiter.mjs', ['../../core/render_arbiter.mjs', 'application/javascript']]
 ]);
@@ -1583,11 +1585,11 @@ export function createMondstadtRpgServer({
 
       if (method === 'GET' && pathname === '/api/studio/state') {
         const saved = getKv('unified_studio_state', null) || createEmptyStudioState();
-        const hist = getKv('unified_studio_history', null) || { undo: [], redo: [] };
+        const hist = normalizeHistory(getKv('unified_studio_history', createHistory()));
         return sendJson(response, 200, {
           ...buildStudioSnapshot(saved),
-          undoCount: (hist.undo || []).length,
-          redoCount: (hist.redo || []).length,
+          undoCount: hist.undo.length,
+          redoCount: hist.redo.length,
         });
       }
 
@@ -1595,75 +1597,56 @@ export function createMondstadtRpgServer({
         const body = await readBody(request);
         const cur = getKv('unified_studio_state', null) || createEmptyStudioState();
         const opName = String(body?.op || '').trim();
-        // Server-side authoritative Undo/Redo stack (ring buffer of 30 previous states).
+        // Server-side sharded incremental Undo/Redo stack (stores only changed top-level slices).
         const HIST_SKIP = new Set([
           'select_focus', 'why', 'scrub', 'fork_compare', 'slot_refs',
           'cube_sample_tick', 'cube_resolve_cast', 'dispatch_preview', 'export_capsule',
-          'studio_undo', 'studio_redo',
+          'export_project_bundle', 'studio_undo', 'studio_redo',
         ]);
-        const hist = getKv('unified_studio_history', null) || { undo: [], redo: [] };
+        const hist = normalizeHistory(getKv('unified_studio_history', createHistory()));
         if (opName === 'studio_undo') {
-          if (!Array.isArray(hist.undo) || hist.undo.length === 0) {
-            return sendJson(response, 200, {
-              ...buildStudioSnapshot(cur),
-              undoCount: 0,
-              redoCount: (hist.redo || []).length,
-              actionResult: { undone: false },
-            });
+          const u = stepUndo(hist, cur);
+          if (u.ok) {
+            setKv('unified_studio_state', u.state);
+            setKv('unified_studio_history', u.history);
           }
-          const prevState = hist.undo[hist.undo.length - 1];
-          const nextHist = {
-            undo: hist.undo.slice(0, -1),
-            redo: [...(hist.redo || []), cur].slice(-30),
-          };
-          setKv('unified_studio_state', prevState);
-          setKv('unified_studio_history', nextHist);
           return sendJson(response, 200, {
-            ...buildStudioSnapshot(prevState),
-            undoCount: nextHist.undo.length,
-            redoCount: nextHist.redo.length,
-            actionResult: { undone: true },
+            ...buildStudioSnapshot(u.state),
+            undoCount: u.history.undo.length,
+            redoCount: u.history.redo.length,
+            actionResult: { undone: u.ok, restoredSlices: u.restoredSlices, label: u.label || '' },
           });
         }
         if (opName === 'studio_redo') {
-          if (!Array.isArray(hist.redo) || hist.redo.length === 0) {
-            return sendJson(response, 200, {
-              ...buildStudioSnapshot(cur),
-              undoCount: (hist.undo || []).length,
-              redoCount: 0,
-              actionResult: { redone: false },
-            });
+          const rd = stepRedo(hist, cur);
+          if (rd.ok) {
+            setKv('unified_studio_state', rd.state);
+            setKv('unified_studio_history', rd.history);
           }
-          const nextState = hist.redo[hist.redo.length - 1];
-          const nextHist = {
-            undo: [...(hist.undo || []), cur].slice(-30),
-            redo: hist.redo.slice(0, -1),
-          };
-          setKv('unified_studio_state', nextState);
-          setKv('unified_studio_history', nextHist);
           return sendJson(response, 200, {
-            ...buildStudioSnapshot(nextState),
-            undoCount: nextHist.undo.length,
-            redoCount: nextHist.redo.length,
-            actionResult: { redone: true },
+            ...buildStudioSnapshot(rd.state),
+            undoCount: rd.history.undo.length,
+            redoCount: rd.history.redo.length,
+            actionResult: { redone: rd.ok, restoredSlices: rd.restoredSlices, label: rd.label || '' },
           });
         }
         const res = applyStudioAction(cur, body || {});
         if (!res.ok) return sendJson(response, 400, res);
         setKv('unified_studio_state', res.state);
         let nextHist = hist;
+        let changedSlices = [];
         if (opName && !HIST_SKIP.has(opName)) {
-          nextHist = {
-            undo: [...(hist.undo || []), cur].slice(-30),
-            redo: [],
-          };
-          setKv('unified_studio_history', nextHist);
+          const rec = recordHistoryStep(hist, cur, res.state, { label: opName, maxSteps: 40 });
+          nextHist = rec.history;
+          changedSlices = rec.changedSlices;
+          if (rec.recorded) setKv('unified_studio_history', nextHist);
         }
         return sendJson(response, 200, {
           ...buildStudioSnapshot(res.state),
-          undoCount: (nextHist.undo || []).length,
-          redoCount: (nextHist.redo || []).length,
+          undoCount: nextHist.undo.length,
+          redoCount: nextHist.redo.length,
           actionResult: {
+            changedSlices,
             patch: res.patch || null,
             step: res.step || null,
             vmTrace: res.vmTrace || null,
