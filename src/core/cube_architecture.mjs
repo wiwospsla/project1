@@ -40,6 +40,7 @@ export function createEmptyCube() {
   return {
     schema: 'p1.story_cube.v1',
     tick: 0,
+    nextSeq: 1,
     icebergNodes: {},
     facetBundles: {},
     timelineTracks: [
@@ -50,6 +51,20 @@ export function createEmptyCube() {
     timelinePlacements: [],
     composites: {},
   };
+}
+
+// Monotonic collision-free ID allocator (never reuses IDs after deletion!).
+function allocId(cube, prefix, existingDict = null, existingList = null) {
+  let seq = Math.max(1, Math.trunc(Number(cube.nextSeq) || 1));
+  let candidate = `${prefix}_${seq}`;
+  while (
+    (existingDict && Object.prototype.hasOwnProperty.call(existingDict, candidate))
+    || (existingList && existingList.some((x) => x.id === candidate))
+  ) {
+    seq += 1;
+    candidate = `${prefix}_${seq}`;
+  }
+  return { id: candidate, nextSeq: seq + 1 };
 }
 
 function waterLevelFor(emergence, surfaceAt, emergeAt, prevLevel) {
@@ -63,7 +78,9 @@ function waterLevelFor(emergence, surfaceAt, emergeAt, prevLevel) {
 
 // 1. Iceberg node (background common factor only — zero animation or timeline fields).
 export function upsertIcebergNode(cube, raw = {}) {
-  const id = String(raw.id || `ice_${Object.keys(cube.icebergNodes || {}).length + 1}`).replace(/[^a-z0-9_]/gi, '_');
+  const allocated = raw.id ? { id: String(raw.id).replace(/[^a-z0-9_]/gi, '_'), nextSeq: cube.nextSeq || 1 }
+    : allocId(cube, 'ice', cube.icebergNodes);
+  const id = allocated.id;
   const prev = cube.icebergNodes?.[id];
   const surfaceAt = clamp(raw.surfaceAt ?? prev?.surfaceAt ?? 40, 10, 95);
   const emergeAt = clamp(raw.emergeAt ?? prev?.emergeAt ?? 75, surfaceAt + 5, 100);
@@ -86,7 +103,11 @@ export function upsertIcebergNode(cube, raw = {}) {
       : (prev?.passiveFactors || []),
     aftermathNote: String(raw.aftermathNote ?? prev?.aftermathNote ?? '').slice(0, 120),
   };
-  return { ok: true, id, cube: { ...cube, icebergNodes: { ...cube.icebergNodes, [id]: node } } };
+  return {
+    ok: true,
+    id,
+    cube: { ...cube, nextSeq: allocated.nextSeq, icebergNodes: { ...cube.icebergNodes, [id]: node } },
+  };
 }
 
 export function stepIcebergNodes(cube, ticks = 1) {
@@ -130,7 +151,10 @@ export function sinkIcebergToAftermath(cube, icebergId, aftermathNote = '') {
 
 // 2. FacetBundle (one "thing/event" = 5 independently swappable facets + left/right magnet ports).
 export function upsertFacetBundle(cube, raw = {}) {
-  const id = String(raw.id || `bnd_${Object.keys(cube.facetBundles || {}).length + 1}`).replace(/[^a-z0-9_]/gi, '_');
+  const allocated = raw.id
+    ? { id: String(raw.id).replace(/[^a-z0-9_]/gi, '_'), nextSeq: cube.nextSeq || 1 }
+    : allocId(cube, 'bnd', cube.facetBundles);
+  const id = allocated.id;
   const prev = cube.facetBundles?.[id];
   const form = MORPH_FORMS.includes(raw.form) ? raw.form : (prev?.form || 'dialogue');
   const bundle = {
@@ -165,7 +189,11 @@ export function upsertFacetBundle(cube, raw = {}) {
       }
       : (prev?.ports || { in: [], out: [] }),
   };
-  return { ok: true, id, cube: { ...cube, facetBundles: { ...cube.facetBundles, [id]: bundle } } };
+  return {
+    ok: true,
+    id,
+    cube: { ...cube, nextSeq: allocated.nextSeq, facetBundles: { ...cube.facetBundles, [id]: bundle } },
+  };
 }
 
 // Swap ONE single facet without touching the other 4 facets or any timeline placement.
@@ -191,11 +219,13 @@ export function placeOnTimeline(cube, raw = {}) {
   const startTick = Math.max(0, Math.round((Number(raw.startTick) || 0) * 10) / 10);
   const duration = Math.max(0.5, Math.min(40, Math.round((Number(raw.duration) || 2) * 10) / 10));
   const lane = Math.max(0, Math.trunc(Number(raw.lane) || 0));
-  const id = String(raw.id || `pl_${(cube.timelinePlacements || []).length + 1}_${refId}`)
-    .replace(/[^a-z0-9_]/gi, '_');
+  const allocated = raw.id
+    ? { id: String(raw.id).replace(/[^a-z0-9_]/gi, '_'), nextSeq: cube.nextSeq || 1 }
+    : allocId(cube, `pl_${refId.replace(/[^a-z0-9_]/gi, '_')}`, null, cube.timelinePlacements || []);
+  const id = allocated.id;
   const nextItem = { id, refKind, refId, trackId, startTick, duration, lane };
   const rest = (cube.timelinePlacements || []).filter((p) => p.id !== id);
-  return { ok: true, id, cube: { ...cube, timelinePlacements: [...rest, nextItem] } };
+  return { ok: true, id, cube: { ...cube, nextSeq: allocated.nextSeq, timelinePlacements: [...rest, nextItem] } };
 }
 
 export function moveTimelinePlacement(cube, placementId, { startTick, duration, trackId, lane } = {}) {
@@ -258,7 +288,10 @@ export function sampleCubeAtTick(cube, tick = 0) {
 
 // 4. Composite / Prefab group with role casting slots (works across any AU!).
 export function upsertComposite(cube, raw = {}) {
-  const id = String(raw.id || `cmp_${Object.keys(cube.composites || {}).length + 1}`).replace(/[^a-z0-9_]/gi, '_');
+  const allocated = raw.id
+    ? { id: String(raw.id).replace(/[^a-z0-9_]/gi, '_'), nextSeq: cube.nextSeq || 1 }
+    : allocId(cube, 'cmp', cube.composites);
+  const id = allocated.id;
   const prev = cube.composites?.[id];
   const form = MORPH_FORMS.includes(raw.form) ? raw.form : (prev?.form || 'dialogue');
   const comp = {
@@ -279,7 +312,11 @@ export function upsertComposite(cube, raw = {}) {
       : (prev?.pacing || 'wave'),
     guardrails: Array.isArray(raw.guardrails) ? [...raw.guardrails] : (prev?.guardrails || []),
   };
-  return { ok: true, id, cube: { ...cube, composites: { ...cube.composites, [id]: comp } } };
+  return {
+    ok: true,
+    id,
+    cube: { ...cube, nextSeq: allocated.nextSeq, composites: { ...cube.composites, [id]: comp } },
+  };
 }
 
 // Auto-fill casting slots from any pool of ActorCards (cross-AU reusable!).

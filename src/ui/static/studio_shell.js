@@ -1,0 +1,1063 @@
+// studio_shell.js - Single unified 4-zone NLE/RPG studio shell (replaces overlapping shells/modals).
+// Zones:
+//   Top   : Brand · Undo/Redo (Ctrl+Z/Shift+Z) · Tick · [+ 扔TXT/图] · [开演舞台 / 监视器]
+//   Left  : Function -> Category nav tree (zero duplicate menus)
+//   Center: Persistent HiDPI Canvas2D Monitor (never destroyed on edits) OR RP Play Stage OR Category Cards
+//   Right : Single contextual Inspector (with reference guard + collapsed advanced/tech sections)
+//   Bottom: Non-fixed collapsible PURE Timeline with real Pointer Events drag, edge resize & ruler scrub
+
+import { createStudioStore } from './studio_store.js';
+import { createStageCompositor } from './stage_compositor.js';
+import { createStageAudio } from './stage_audio.js';
+
+const el = (tag, attrs = {}, text = null) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') n.className = v;
+    else if (v !== null && v !== undefined) n.setAttribute(k, String(v));
+  }
+  if (text != null) n.textContent = String(text);
+  return n;
+};
+const fmt = (n) => (Number.isFinite(Number(n)) ? String(Math.round(Number(n) * 10) / 10) : String(n ?? '0'));
+const AXIS_TICKS = 12;
+const WATER_ZH = { submerged: '深水潜伏', surfacing: '冒尖征兆', emerged: '出水显现', aftermath: '余波沉淀' };
+const LAYER_OPTS = [['L0', '几拍就散'], ['L1', '慢慢淡'], ['L2', '很慢才变'], ['L3', '几乎不变']];
+const DECAY_OPTS = [['exp', '先快后慢'], ['linear', '匀速回落'], ['step', '隔拍跳格']];
+const FORM_OPTS = [
+  ['dialogue', '纯对话'], ['cutscene', '过场图'], ['explore', '自由探索'],
+  ['progress_clocks', '多钟竞速'], ['wits_duel', '心理暗出'], ['beat_tension', '分寸拉扯'],
+  ['tactical_duel', '战术对峙'], ['montage', '快切'], ['summary', '摘要'],
+];
+const SW_ZH = { A: '1号', B: '2号', C: '3号', D: '4号' };
+
+const NAV_GROUPS = [
+  ['演出与监视', [
+    ['monitor', '监视器（实时画面）'],
+    ['play', '开演舞台'],
+    ['gamelet', '非二分博弈桌'],
+  ]],
+  ['基础对象', [
+    ['actors', '角色卡'],
+    ['scenes', '地方卡'],
+    ['stocks', '数值格'],
+    ['switches', '小开关'],
+    ['memories', '经历与痕迹'],
+  ]],
+  ['冰山与逻辑', [
+    ['iceberg', '冰山暗线'],
+    ['rules', '规矩（如果…就…）'],
+    ['flows', '牵线与道路'],
+    ['deduce', '挑戏与在途传话'],
+  ]],
+  ['组合与美术', [
+    ['bundle', '多侧面结合体'],
+    ['art', '美术遮罩（真传图）'],
+    ['composite', '群组与选角槽'],
+    ['pov', '真相 ⊥ 他以为'],
+  ]],
+  ['系统扩展', [
+    ['plugins', '插件中心'],
+  ]],
+];
+
+function uploadImageFile(slot, file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const r = await fetch('/api/assets/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            slot,
+            filename: file.name,
+            dataUrl: String(reader.result || ''),
+          }),
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok || !d.url) reject(new Error(d.code || 'UPLOAD_FAILED'));
+        else resolve(d.url);
+      } catch (e) { reject(e); }
+    };
+    reader.onerror = () => reject(new Error('READ_FILE_FAILED'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function initStudioShell() {
+  const theater = document.getElementById('theater');
+  if (!theater) return;
+
+  const store = createStudioStore();
+  const audio = createStageAudio();
+  let compositor = null;
+  let refGuard = null;
+  let pendingDraft = null;
+  let dispatchMode = '';
+  let lastCast = null;
+  let activeLegacyNodes = null;
+  let dragState = null;
+
+  const getLegacy = () => {
+    if (!activeLegacyNodes) {
+      activeLegacyNodes = {
+        topbar: theater.querySelector('.topbar-minimal'),
+        shell: document.getElementById('rm-studio-shell'),
+        status: document.getElementById('rm-status-bar'),
+        oc: document.getElementById('oc-lab-root'),
+        sp: document.getElementById('story-process-panel'),
+        leftDock: document.getElementById('rm-left-dock'),
+        rightInsp: document.getElementById('rm-right-inspector'),
+      };
+    }
+    return activeLegacyNodes;
+  };
+
+  // Mount clean 4-zone CSS Grid shell above legacy DOM (legacy stage stays reusable for 'play' mode).
+  const app = el('div', { class: 'ss-app', id: 'ss-app' });
+  const topbar = el('header', { class: 'ss-topbar', id: 'ss-topbar' });
+  const noticeBar = el('div', { class: 'ss-notice', id: 'ss-notice', hidden: '' });
+  const body = el('div', { class: 'ss-body' });
+  const left = el('aside', { class: 'ss-left', id: 'ss-left', 'aria-label': '功能分类树' });
+  const center = el('main', { class: 'ss-center', id: 'ss-center' });
+  const right = el('aside', { class: 'ss-right', id: 'ss-right', 'aria-label': '属性检查器' });
+  const timeline = el('section', { class: 'ss-timeline', id: 'ss-timeline', 'aria-label': '纯摆放剪辑轴' });
+  const modalHost = el('div', { id: 'ss-modal-host' });
+
+  // Persistent monitor container (canvas is created ONCE and never destroyed on state updates).
+  const monBox = el('div', { class: 'ss-monitor-box', id: 'ss-monitor-box' });
+  const canvas = el('canvas', { class: 'ss-monitor-canvas', id: 'ss-monitor-canvas' });
+  const transport = el('div', { class: 'ss-transport' });
+  const trLeft = el('div', { class: 'ss-row' });
+  const btnPlay = el('button', { type: 'button', class: 'ss-btn primary', id: 'ss-btn-play' }, '▶ 播放');
+  const btnZero = el('button', { type: 'button', class: 'ss-btn' }, '回开头');
+  const speedSel = el('select', { class: 'ss-select', style: 'width:auto' });
+  [['0.5', '0.5x'], ['1', '1x'], ['2', '2x']].forEach(([v, l]) => speedSel.append(el('option', { value: v }, l)));
+  speedSel.value = '1';
+  const tickBadge = el('span', { class: 'ss-pill', id: 'ss-mon-tick' }, 't=0.00');
+  trLeft.append(btnPlay, btnZero, speedSel, tickBadge);
+  const trRight = el('div', { class: 'ss-row' });
+  const btnDoorSfx = el('button', { type: 'button', class: 'ss-btn' }, '门声');
+  const btnPulseSfx = el('button', { type: 'button', class: 'ss-btn' }, '警戒音');
+  trRight.append(btnDoorSfx, btnPulseSfx);
+  transport.append(trLeft, trRight);
+  monBox.append(canvas, transport);
+
+  const stageSlot = el('div', { id: 'ss-stage-slot', hidden: '' });
+  const cardHost = el('div', { id: 'ss-card-host' });
+  center.append(monBox, stageSlot, cardHost);
+
+  body.append(left, center, right);
+  app.append(topbar, noticeBar, body, timeline);
+  theater.prepend(app);
+  document.body.append(modalHost);
+
+  // Move existing RP stage nodes smoothly into stageSlot when 'play' is active (zero duplication).
+  const syncLegacyVisibility = (cat) => {
+    const L = getLegacy();
+    const isPlay = cat === 'play';
+    if (L.leftDock) L.leftDock.hidden = true;
+    if (L.rightInsp) L.rightInsp.hidden = true;
+    if (L.oc) L.oc.hidden = cat !== 'deduce';
+    if (L.sp) L.sp.hidden = cat !== 'rules';
+    if (L.topbar) {
+      L.topbar.hidden = !isPlay;
+      if (isPlay && !stageSlot.contains(L.topbar)) stageSlot.append(L.topbar);
+    }
+    if (L.shell) {
+      L.shell.hidden = !isPlay;
+      if (isPlay) {
+        L.shell.style.gridTemplateColumns = '1fr';
+        if (!stageSlot.contains(L.shell)) stageSlot.append(L.shell);
+      }
+    }
+    if (L.status) {
+      L.status.hidden = !isPlay;
+      if (isPlay && !stageSlot.contains(L.status)) stageSlot.append(L.status);
+    }
+    stageSlot.hidden = !isPlay;
+    monBox.hidden = isPlay;
+  };
+
+  function syncAudio(snap) {
+    const p = snap?.pluginRegistry?.plugins?.core_audio_foley;
+    const on = p ? p.enabled !== false : true;
+    const muted = !on || Boolean(p?.params?.muted?.value);
+    const vol = Number.isFinite(Number(p?.params?.volume?.value)) ? Number(p.params.volume.value) : 0.35;
+    audio.setConfig({ muted, volume: vol });
+  }
+
+  function ensureCompositor() {
+    if (compositor) return compositor;
+    compositor = createStageCompositor(canvas, {
+      onFrame({ tick, frame, enteredDoor, playing, weatherMode }) {
+        tickBadge.textContent = `t=${tick.toFixed(2)} · ${playing ? '播放中' : '暂停'}`;
+        if (playing) {
+          store.setPlayhead(tick);
+          if (enteredDoor) audio.playDoorCreak();
+          audio.updateAmbience(weatherMode, frame.weather.intensity);
+        }
+      },
+    });
+    compositor.setMaxTick(AXIS_TICKS);
+    compositor.start();
+    return compositor;
+  }
+
+  btnPlay.addEventListener('click', () => {
+    const c = ensureCompositor();
+    const next = !c.isPlaying();
+    c.setPlaying(next);
+    btnPlay.textContent = next ? '⏸ 暂停' : '▶ 播放';
+    if (!next) audio.updateAmbience('dust', 0);
+    audio.playTickClick();
+  });
+  btnZero.addEventListener('click', () => {
+    ensureCompositor().setPlayhead(0);
+    store.setPlayhead(0);
+    audio.playTickClick();
+  });
+  speedSel.addEventListener('change', () => ensureCompositor().setSpeed(Number(speedSel.value) || 1));
+  btnDoorSfx.addEventListener('click', () => audio.playDoorCreak());
+  btnPulseSfx.addEventListener('click', () => audio.playPulse());
+
+  // Global Undo/Redo hotkeys
+  window.addEventListener('keydown', (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+    if (e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      e.preventDefault();
+      doUndo();
+    } else if (e.key.toLowerCase() === 'z' && e.shiftKey) {
+      e.preventDefault();
+      doRedo();
+    }
+  });
+
+  async function doUndo() {
+    try { await store.dispatch({ op: 'studio_undo' }, { skipUndo: true, silentNotice: true }); }
+    catch { await store.undo(); }
+  }
+  async function doRedo() {
+    try { await store.dispatch({ op: 'studio_redo' }, { skipUndo: true, silentNotice: true }); }
+    catch { await store.redo(); }
+  }
+
+  async function runOp(body) {
+    try {
+      const d = await store.dispatch(body);
+      refGuard = null;
+      if (d.actionResult?.castAssignments) lastCast = d.actionResult.castAssignments;
+      return d;
+    } catch (err) {
+      if (err?.message === 'HAS_ACTIVE_REFS' && err.payload?.refs) {
+        refGuard = { body, refs: err.payload.refs };
+        renderRight(store.getState());
+      }
+      return null;
+    }
+  }
+
+  function renderTopbar(st) {
+    topbar.replaceChildren();
+    const mid = el('div', { class: 'ss-top-mid' });
+    const bMon = el('button', { type: 'button', class: `ss-btn${st.activeCat !== 'play' ? ' primary' : ''}` }, '监视器 · 编辑');
+    bMon.addEventListener('click', () => store.setCat('monitor'));
+    const bPlay = el('button', { type: 'button', class: `ss-btn${st.activeCat === 'play' ? ' primary' : ''}` }, '开演舞台');
+    bPlay.addEventListener('click', () => store.setCat('play'));
+    const bTick = el('button', { type: 'button', class: 'ss-btn warn' }, `推进 +1 拍 (第${st.snap?.tick || 0}拍)`);
+    bTick.addEventListener('click', () => runOp({ op: 'tick_world', ticks: 1 }));
+    mid.append(bMon, bPlay, bTick);
+
+    const rt = el('div', { class: 'ss-top-right' });
+    const uCnt = st.snap?.undoCount ?? st.undoCount;
+    const rCnt = st.snap?.redoCount ?? st.redoCount;
+    const bUndo = el('button', { type: 'button', class: 'ss-btn', id: 'ss-undo', title: '撤销 Ctrl+Z' }, `撤销${uCnt ? `(${uCnt})` : ''}`);
+    if (!uCnt) bUndo.disabled = true;
+    bUndo.addEventListener('click', doUndo);
+    const bRedo = el('button', { type: 'button', class: 'ss-btn', id: 'ss-redo', title: '重做 Ctrl+Shift+Z' }, `重做${rCnt ? `(${rCnt})` : ''}`);
+    if (!rCnt) bRedo.disabled = true;
+    bRedo.addEventListener('click', doRedo);
+    const bDisp = el('button', { type: 'button', class: 'ss-btn plus', id: 'ss-btn-dispatch' }, '＋ 扔TXT/图');
+    bDisp.addEventListener('click', () => { pendingDraft = null; openDispatchModal(); });
+    rt.append(bUndo, bRedo, bDisp);
+
+    topbar.append(el('span', { class: 'ss-brand' }, 'P1 故事工作台'), mid, rt);
+  }
+
+  function renderNotice(st) {
+    noticeBar.replaceChildren();
+    if (!st.notice?.text) { noticeBar.hidden = true; return; }
+    noticeBar.className = `ss-notice is-${st.notice.kind || 'warn'}`;
+    noticeBar.append(el('span', {}, st.notice.text));
+    const close = el('button', { type: 'button', class: 'ss-btn' }, '知道了');
+    close.addEventListener('click', () => store.setNotice(''));
+    noticeBar.append(close);
+    noticeBar.hidden = false;
+  }
+
+  function badgeFor(cat, snap) {
+    if (!snap) return '';
+    const c = snap.cube || {};
+    if (cat === 'actors') return String((snap.actors || []).length);
+    if (cat === 'scenes') return String((snap.scenes || []).length);
+    if (cat === 'iceberg') return String(Object.keys(c.icebergNodes || {}).length);
+    if (cat === 'bundle' || cat === 'art') return String(Object.keys(c.facetBundles || {}).length);
+    if (cat === 'composite') return String(Object.keys(c.composites || {}).length);
+    if (cat === 'rules') return String((snap.pages || []).length);
+    if (cat === 'plugins') return String(Object.keys(snap.pluginRegistry?.plugins || {}).length);
+    return '';
+  }
+
+  function renderLeft(st) {
+    left.replaceChildren();
+    NAV_GROUPS.forEach(([title, items]) => {
+      const grp = el('div', { class: 'ss-tree-group' });
+      grp.append(el('div', { class: 'ss-tree-title' }, title));
+      items.forEach(([id, lbl]) => {
+        const b = el('button', {
+          type: 'button',
+          class: `ss-tree-item${st.activeCat === id ? ' is-active' : ''}`,
+          'data-ss-cat': id,
+        });
+        b.append(el('span', {}, lbl), el('span', { class: 'ss-tree-badge' }, badgeFor(id, st.snap)));
+        b.addEventListener('click', () => store.setCat(id));
+        grp.append(b);
+      });
+      left.append(grp);
+    });
+  }
+
+  function renderCenterCards(st) {
+    cardHost.replaceChildren();
+    const snap = st.snap;
+    if (!snap || st.activeCat === 'play') return;
+    const cat = st.activeCat;
+    const cube = snap.cube || { icebergNodes: {}, facetBundles: {}, composites: {}, timelinePlacements: [] };
+    const act = (snap.actors || []).find((a) => a.id === snap.activeActorId) || snap.actors?.[0];
+    const sc = (snap.scenes || []).find((s) => s.id === snap.activeSceneId) || snap.scenes?.[0];
+
+    const panel = el('div', { class: 'ss-panel' });
+    const head = el('div', { class: 'ss-panel-head' });
+
+    if (cat === 'monitor') {
+      head.append(el('strong', {}, '快捷操作 · 总览'));
+      const r = el('div', { class: 'ss-row' });
+      const b1 = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 扔TXT/图');
+      b1.addEventListener('click', () => { pendingDraft = null; openDispatchModal(); });
+      const b2 = el('button', { type: 'button', class: 'ss-btn' }, '冰山暗线');
+      b2.addEventListener('click', () => store.setCat('iceberg'));
+      const b3 = el('button', { type: 'button', class: 'ss-btn' }, '插件中心');
+      b3.addEventListener('click', () => store.setCat('plugins'));
+      r.append(b1, b2, b3);
+      panel.append(head, r);
+      const grid = el('div', { class: 'ss-grid', style: 'margin-top:8px' });
+      const mkStat = (k, v) => {
+        const c = el('div', { class: 'ss-card' });
+        c.append(el('small', { style: 'color:#94a3b8' }, k), el('div', { style: 'font-size:1rem;font-weight:700;margin-top:2px' }, v));
+        return c;
+      };
+      grid.append(
+        mkStat('当前焦点', `${sc?.name || '—'} · ${act?.name || '—'}`),
+        mkStat('冰山暗线', `${Object.keys(cube.icebergNodes || {}).length} 条`),
+        mkStat('多侧面结合体', `${Object.keys(cube.facetBundles || {}).length} 个`),
+        mkStat('轴上摆放块', `${(cube.timelinePlacements || []).length} 个`),
+      );
+      panel.append(grid);
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'actors') {
+      head.append(el('strong', {}, '角色卡（点击在右侧编辑）'));
+      const inN = el('input', { class: 'ss-input', placeholder: '新角色名…', style: 'width:130px' });
+      const add = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 新加');
+      add.addEventListener('click', () => { if (inN.value.trim()) runOp({ op: 'create_actor', name: inN.value.trim() }); });
+      const r = el('div', { class: 'ss-row' }); r.append(inN, add);
+      head.append(r);
+      const grid = el('div', { class: 'ss-grid' });
+      (snap.actors || []).forEach((a) => {
+        const c = el('div', { class: `ss-card${st.selected.kind === 'actor' && st.selected.id === a.id ? ' is-selected' : ''}` });
+        c.append(el('strong', {}, a.name), el('div', { style: 'color:#94a3b8;margin-top:3px' }, a.defense || '未设防御习惯'));
+        c.addEventListener('click', () => { store.setSelected('actor', a.id); runOp({ op: 'select_focus', actorId: a.id }); });
+        grid.append(c);
+      });
+      panel.append(head, grid);
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'scenes') {
+      head.append(el('strong', {}, '地方卡（含道路与衰变）'));
+      const inS = el('input', { class: 'ss-input', placeholder: '新地方名…', style: 'width:130px' });
+      const add = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 新加');
+      add.addEventListener('click', () => { if (inS.value.trim()) runOp({ op: 'create_scene', name: inS.value.trim() }); });
+      const r = el('div', { class: 'ss-row' }); r.append(inS, add);
+      head.append(r);
+      const grid = el('div', { class: 'ss-grid' });
+      (snap.scenes || []).forEach((s) => {
+        const c = el('div', { class: `ss-card${st.selected.kind === 'scene' && st.selected.id === s.id ? ' is-selected' : ''}` });
+        c.append(el('strong', {}, s.name), el('div', { style: 'color:#94a3b8;margin-top:3px' },
+          `谣${Math.round(s.stocks?.rumor?.value ?? 0)} 警${Math.round(s.stocks?.alertLevel?.value ?? 0)} · 痕${(s.traces || []).length} · 路${(s.exits || []).length}`));
+        c.addEventListener('click', () => { store.setSelected('scene', s.id); runOp({ op: 'select_focus', sceneId: s.id }); });
+        grid.append(c);
+      });
+      panel.append(head, grid);
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'stocks') {
+      head.append(el('strong', {}, `数值格（点任意格在右侧调参）`));
+      const addB = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 新加自定义数值');
+      addB.addEventListener('click', () => openQuickAdd('stock'));
+      head.append(addB);
+      panel.append(head);
+      const g1 = el('div', { class: 'ss-slots' });
+      Object.entries(act?.stocks || {}).forEach(([k, s]) => {
+        const id = `stock:actor:${act.id}:${k}`;
+        const cell = el('button', { type: 'button', class: `ss-slot${st.selected.id === id ? ' is-selected' : ''}` });
+        cell.append(el('small', {}, `${act.name} · ${s.label || k}`), el('strong', {}, fmt(s.value)));
+        cell.addEventListener('click', () => store.setSelected('stock', id));
+        g1.append(cell);
+      });
+      const g2 = el('div', { class: 'ss-slots', style: 'margin-top:8px' });
+      Object.entries(sc?.stocks || {}).forEach(([k, s]) => {
+        const id = `stock:scene:${sc.id}:${k}`;
+        const cell = el('button', { type: 'button', class: `ss-slot${st.selected.id === id ? ' is-selected' : ''}` });
+        cell.append(el('small', {}, `${sc.name} · ${s.label || k}`), el('strong', {}, fmt(s.value)));
+        cell.addEventListener('click', () => store.setSelected('stock', id));
+        g2.append(cell);
+      });
+      panel.append(g1, g2);
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'switches') {
+      head.append(el('strong', {}, '小开关（点击切换）'));
+      const addB = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 全局开关');
+      addB.addEventListener('click', () => openQuickAdd('switch'));
+      head.append(addB);
+      const g = el('div', { class: 'ss-slots' });
+      if (sc) {
+        ['A', 'B', 'C', 'D'].forEach((lt) => {
+          const on = Boolean(sc.selfSwitches?.[lt]);
+          const b = el('button', { type: 'button', class: `ss-slot${on ? ' is-on' : ''}` });
+          b.append(el('small', {}, `${sc.name} ${SW_ZH[lt]}`), el('strong', {}, on ? '开' : '关'));
+          b.addEventListener('click', () => runOp({ op: 'toggle_self_switch', letter: lt }));
+          g.append(b);
+        });
+      }
+      Object.entries(snap.switches || {}).forEach(([k, v]) => {
+        const b = el('button', { type: 'button', class: `ss-slot${v ? ' is-on' : ''}` });
+        b.append(el('small', {}, `全局 ${k}`), el('strong', {}, v ? '开' : '关'));
+        b.addEventListener('click', () => runOp({ op: 'toggle_global_switch', key: k }));
+        g.append(b);
+      });
+      panel.append(head, g);
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'memories') {
+      head.append(el('strong', {}, '角色经历 & 场景痕迹'));
+      const r = el('div', { class: 'ss-row' });
+      const bM = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 记经历');
+      bM.addEventListener('click', () => openQuickAdd('memory'));
+      const bT = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 留痕迹');
+      bT.addEventListener('click', () => openQuickAdd('trace'));
+      r.append(bM, bT); head.append(r);
+      panel.append(head);
+      (act?.memories || []).slice(-5).forEach((m) => panel.append(el('div', { class: 'ss-note' }, `[经历] ${m.event}`)));
+      (sc?.traces || []).slice(-5).forEach((t) => {
+        const n = el('div', { class: 'ss-note', style: 'display:flex;justify-content:space-between;align-items:center' });
+        n.append(el('span', {}, `[痕迹] ${t.text}（新鲜 ${Math.round(t.freshness)}）`));
+        const d = el('button', { type: 'button', class: 'ss-btn danger', style: 'padding:1px 6px' }, '删');
+        d.addEventListener('click', () => runOp({ op: 'remove_trace', traceId: t.id }));
+        n.append(d);
+        panel.append(n);
+      });
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'iceberg') {
+      head.append(el('strong', {}, '冰山暗线（水下公约数自动随拍生效）'));
+      const inL = el('input', { class: 'ss-input', placeholder: '新暗线名…', style: 'width:150px' });
+      const bAdd = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 加暗线');
+      bAdd.addEventListener('click', () => {
+        if (!inL.value.trim()) return;
+        runOp({ op: 'cube_upsert_iceberg', label: inL.value.trim(), emergence: 20, ratePerTick: 12, passiveFactors: [{ target: 'scene.rumor', delta: 3 }] });
+      });
+      const r = el('div', { class: 'ss-row' }); r.append(inL, bAdd); head.append(r);
+      const grid = el('div', { class: 'ss-grid' });
+      Object.values(cube.icebergNodes || {}).forEach((node) => {
+        const c = el('div', { class: `ss-card${st.selected.id === node.id && st.selected.kind === 'iceberg' ? ' is-selected' : ''}` });
+        const hd = el('div', { class: 'ss-card-head' });
+        hd.append(el('strong', {}, node.label), el('span', { class: `ss-pill ${node.waterLevel}` }, WATER_ZH[node.waterLevel] || node.waterLevel));
+        const meter = el('div', { class: 'ss-meter' });
+        meter.append(el('div', { class: 'ss-meter-fill', style: `width:${Math.round(node.emergence)}%` }));
+        c.append(hd, meter, el('div', { style: 'color:#94a3b8;font-size:0.72rem' }, `浮出度 ${Math.round(node.emergence)}（每拍 +${node.ratePerTick}）`));
+        c.addEventListener('click', () => store.setSelected('iceberg', node.id));
+        grid.append(c);
+      });
+      panel.append(head, grid);
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'bundle') {
+      head.append(el('strong', {}, '多侧面结合体（5面独立可换）'));
+      const inB = el('input', { class: 'ss-input', placeholder: '新结合体名…', style: 'width:150px' });
+      const bAdd = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 新建');
+      bAdd.addEventListener('click', () => {
+        if (!inB.value.trim()) return;
+        runOp({ op: 'cube_upsert_bundle', label: inB.value.trim(), category: '过场', form: 'cutscene' });
+      });
+      const r = el('div', { class: 'ss-row' }); r.append(inB, bAdd); head.append(r);
+      const grid = el('div', { class: 'ss-grid' });
+      Object.values(cube.facetBundles || {}).forEach((b) => {
+        const c = el('div', { class: `ss-card${st.selected.id === b.id && st.selected.kind === 'bundle' ? ' is-selected' : ''}` });
+        const hd = el('div', { class: 'ss-card-head' });
+        hd.append(el('strong', {}, b.label), el('span', { class: 'ss-pill' }, b.category));
+        const btnP = el('button', { type: 'button', class: 'ss-btn primary', style: 'margin-top:6px;width:100%' }, '摆到剪辑轴');
+        btnP.addEventListener('click', (e) => {
+          e.stopPropagation();
+          runOp({
+            op: 'cube_place_timeline', refKind: 'bundle', refId: b.id,
+            trackId: b.form === 'cutscene' ? 'trk_visual' : 'trk_event',
+            startTick: Math.round(st.playheadTick), duration: 3,
+          });
+          store.setTimelineOpen(true);
+        });
+        c.append(hd, el('div', { style: 'color:#94a3b8;font-size:0.72rem' }, `图帧 ${(b.artFacet?.frames || []).length} · 形态 ${b.form}`), btnP);
+        c.addEventListener('click', () => store.setSelected('bundle', b.id));
+        grid.append(c);
+      });
+      panel.append(head, grid);
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'art') {
+      head.append(el('strong', {}, '美术遮罩（多槽位真传图 · 不覆盖 bg）'));
+      panel.append(head);
+      const grid = el('div', { class: 'ss-grid' });
+      Object.values(cube.facetBundles || {}).forEach((b) => {
+        const c = el('div', { class: 'ss-card' });
+        c.append(el('strong', { style: 'color:#c4b5fd;display:block;margin-bottom:5px' }, b.label));
+        const frames = b.artFacet?.frames || [];
+        const thRow = el('div', { class: 'ss-row', style: 'margin-bottom:5px' });
+        frames.forEach((fr, idx) => {
+          if (fr.url) thRow.append(el('img', { src: fr.url, alt: fr.label || '', class: 'ss-thumb', title: fr.label || '' }));
+          else thRow.append(el('span', { class: 'ss-pill' }, fr.label || `帧${idx + 1}`));
+        });
+        const fIn = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', style: 'font-size:0.7rem;width:100%' });
+        fIn.addEventListener('change', async () => {
+          const f = fIn.files?.[0];
+          if (!f) return;
+          try {
+            const slotKey = `frame_${b.id}_${frames.length + 1}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+            const url = await uploadImageFile(slotKey, f);
+            const nextFrames = [...frames, { state: `frame_${frames.length + 1}`, label: f.name.replace(/\.[^.]+$/, ''), url }];
+            await runOp({ op: 'cube_replace_facet', bundleId: b.id, facetName: 'artFacet', value: { ...b.artFacet, frames: nextFrames } });
+            store.setNotice(`已上传独立帧槽：${f.name}`, 'ok');
+          } catch (e) {
+            store.setNotice(`上传失败：${e?.message || '未知'}`, 'warn');
+          }
+        });
+        c.append(thRow, fIn);
+        grid.append(c);
+      });
+      if (!Object.keys(cube.facetBundles || {}).length) grid.append(el('div', { class: 'ss-note' }, '先新建结合体或扔TXT/图分拣，再上传绑定真图。'));
+      panel.append(grid);
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'composite') {
+      head.append(el('strong', {}, '群组嵌套与选角槽'));
+      panel.append(head);
+      const grid = el('div', { class: 'ss-grid' });
+      Object.values(cube.composites || {}).forEach((cmp) => {
+        const c = el('div', { class: 'ss-card' });
+        c.append(el('strong', { style: 'color:#fde68a' }, cmp.label));
+        const btn = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%;margin-top:6px' }, '自动按条件挑角色入座');
+        btn.addEventListener('click', () => runOp({ op: 'cube_resolve_cast', id: cmp.id }));
+        c.append(btn);
+        if (lastCast) lastCast.forEach((as) => c.append(el('div', { class: 'ss-note', style: 'margin-top:5px' }, `${as.roleHint} → ${as.actorName}`)));
+        grid.append(c);
+      });
+      panel.append(grid);
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'rules') {
+      head.append(el('strong', {}, '规矩（如果…就…）'));
+      const runB = el('button', { type: 'button', class: 'ss-btn primary' }, '试跑命中规矩');
+      runB.addEventListener('click', () => runOp({ op: 'run_vm' }));
+      head.append(runB);
+      panel.append(head);
+      (snap.vmMatch?.evaluated || []).forEach((ev) => {
+        const hit = snap.vmMatch.winner?.id === ev.id;
+        panel.append(el('div', { class: `ss-note${hit ? ' high' : ''}` }, `${ev.label} · ${ev.ok ? (hit ? '正在生效' : '满足') : '未满足'}`));
+      });
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'flows') {
+      head.append(el('strong', {}, '牵线与场景道路'));
+      panel.append(head);
+      const flows = (snap.slots || []).filter((s) => s.kind === 'flow');
+      if (!flows.length) panel.append(el('div', { class: 'ss-note' }, '暂无牵线。'));
+      flows.forEach((f) => panel.append(el('div', { class: 'ss-note' }, `${f.zhLabel}（${f.summary}）`)));
+      (sc?.exits || []).forEach((ex) => {
+        const row = el('div', { class: 'ss-note', style: 'display:flex;justify-content:space-between;align-items:center' });
+        row.append(el('span', {}, `↔ ${ex.label || ex.toSceneId} · ${ex.costTicks || 1} 拍${ex.lockSwitch ? ` · 锁=${ex.lockSwitch}` : ''}`));
+        const go = el('button', { type: 'button', class: 'ss-btn primary', style: 'padding:2px 8px' }, '前往');
+        go.addEventListener('click', () => runOp({ op: 'travel_exit', fromSceneId: sc.id, toSceneId: ex.toSceneId }));
+        row.append(go);
+        panel.append(row);
+      });
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'deduce') {
+      head.append(el('strong', {}, '挑戏与在途传话'));
+      const bCmp = el('button', { type: 'button', class: 'ss-btn primary' }, '对比安抚/逼问');
+      bCmp.addEventListener('click', () => runOp({ op: 'fork_compare' }));
+      head.append(bCmp);
+      panel.append(head);
+      (snap.beats || []).slice(0, 4).forEach((b) => panel.append(el('div', { class: 'ss-note high' }, `${b.title} — ${b.detail}`)));
+      (snap.inFlight || []).slice(0, 4).forEach((s) => panel.append(el('div', { class: 'ss-note' }, `在途 ${s.from} → ${s.to} · 剩 ${s.etaTicks} 拍`)));
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'pov') {
+      head.append(el('strong', {}, '真相 ⊥ 他以为'));
+      panel.append(head);
+      const l = snap.dualLens;
+      panel.append(el('div', { class: 'ss-note high' }, `全局真相盲区：${l?.godOnly?.blindSpot || '未设'} · 隐藏痕迹 ${(l?.godOnly?.hiddenTraces || []).length} 条`));
+      panel.append(el('div', { class: 'ss-note' }, `「${l?.actorName || ''}」知道：${(l?.actorPov?.knows || []).join('、') || '暂无'}`));
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'gamelet') {
+      head.append(el('strong', {}, '非二分博弈桌面'));
+      const r = el('div', { class: 'ss-row' });
+      FORM_OPTS.filter(([v]) => ['progress_clocks', 'wits_duel', 'beat_tension', 'tactical_duel'].includes(v)).forEach(([v, l]) => {
+        const b = el('button', { type: 'button', class: `ss-btn${snap.activeGamelet?.type === v ? ' primary' : ''}` }, l);
+        b.addEventListener('click', () => runOp({ op: 'launch_gamelet', type: v }));
+        r.append(b);
+      });
+      head.append(r); panel.append(head);
+      const g = snap.activeGamelet;
+      if (g) {
+        panel.append(el('div', { class: 'ss-note' }, `${g.title} · 最近：${g.log?.[g.log.length - 1] || '刚开启'}`));
+      }
+      cardHost.append(panel);
+      return;
+    }
+
+    if (cat === 'plugins') {
+      head.append(el('strong', {}, '插件中心（RPG Maker 式独立扩展）'));
+      panel.append(head);
+      const grid = el('div', { class: 'ss-grid' });
+      Object.values(snap.pluginRegistry?.plugins || {}).forEach((pl) => {
+        const c = el('div', { class: 'ss-card' });
+        const hd = el('div', { class: 'ss-card-head' });
+        hd.append(el('strong', {}, pl.name), el('span', { class: 'ss-pill' }, pl.category));
+        const tb = el('button', { type: 'button', class: `ss-btn${pl.enabled ? ' primary' : ''}`, style: 'width:100%;margin-top:5px', 'data-plugin-toggle': pl.id },
+          pl.enabled ? '已启用（点停用）' : '已停用（点启用）');
+        tb.addEventListener('click', () => runOp({ op: 'plugin_toggle', pluginId: pl.id }));
+        c.append(hd, el('div', { style: 'color:#94a3b8;font-size:0.72rem' }, pl.description), tb);
+        c.addEventListener('click', (e) => { if (e.target !== tb) store.setSelected('plugin', pl.id); });
+        grid.append(c);
+      });
+      panel.append(grid);
+      cardHost.append(panel);
+    }
+  }
+
+  function renderRight(st) {
+    right.replaceChildren();
+    right.append(el('div', { class: 'ss-tree-title', style: 'padding-left:0;font-size:0.78rem;color:#93c5fd' }, '属性检查器'));
+
+    if (refGuard) {
+      const w = el('div', { class: 'ss-note high' });
+      w.append(el('strong', {}, '还有别的规则/牵线正盯着它：'));
+      refGuard.refs.forEach((rf) => w.append(el('div', {}, `· [${rf.via}] ${rf.label}`)));
+      const row = el('div', { class: 'ss-row', style: 'margin-top:5px' });
+      const f = el('button', { type: 'button', class: 'ss-btn danger' }, '连引用删除');
+      f.addEventListener('click', () => runOp({ ...refGuard.body, forceCascade: true }));
+      const k = el('button', { type: 'button', class: 'ss-btn' }, '取消');
+      k.addEventListener('click', () => { refGuard = null; renderRight(store.getState()); });
+      row.append(f, k); w.append(row); right.append(w);
+    }
+
+    const snap = st.snap;
+    if (!snap) return;
+    const { kind, id } = st.selected;
+    const mk = (lbl, ctrl) => { const w = el('label', { class: 'ss-field' }, lbl); w.append(ctrl); return w; };
+
+    if (kind === 'stock') {
+      const slot = (snap.slots || []).find((s) => s.uid === id);
+      if (slot) {
+        const lblIn = el('input', { class: 'ss-input', value: slot.zhLabel });
+        const valIn = el('input', { class: 'ss-input', type: 'number', value: String(slot.value) });
+        const baseIn = el('input', { class: 'ss-input', type: 'number', value: String(slot.baseline) });
+        const laySel = el('select', { class: 'ss-select' });
+        LAYER_OPTS.forEach(([v, l]) => laySel.append(el('option', { value: v }, l)));
+        laySel.value = slot.layer;
+        const decSel = el('select', { class: 'ss-select' });
+        DECAY_OPTS.forEach(([v, l]) => decSel.append(el('option', { value: v }, l)));
+        decSel.value = slot.decayMode;
+        const save = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%' }, '保存这一格');
+        save.addEventListener('click', () => runOp({
+          op: 'update_stock_slot', scope: slot.scope, ownerId: slot.ownerId, key: slot.key,
+          label: lblIn.value.trim(), value: Number(valIn.value), baseline: Number(baseIn.value),
+          layer: laySel.value, decayMode: decSel.value,
+        }));
+        const del = el('button', { type: 'button', class: 'ss-btn danger', style: 'width:100%;margin-top:5px' }, '删掉这一格');
+        del.addEventListener('click', () => runOp({ op: 'remove_stock_slot', scope: slot.scope, ownerId: slot.ownerId, key: slot.key }));
+        const more = el('details', { class: 'ss-details' });
+        more.append(el('summary', {}, '展开更多设置'), mk('回落曲线', decSel));
+        right.append(mk('中文名', lblIn), mk('当前值', valIn), mk('常态值', baseIn), mk('回落快慢', laySel), more, save, del);
+        return;
+      }
+    }
+
+    if (kind === 'actor') {
+      const a = (snap.actors || []).find((x) => x.id === id);
+      if (a) {
+        const nIn = el('input', { class: 'ss-input', value: a.name });
+        const dIn = el('input', { class: 'ss-input', value: a.defense || '' });
+        const bIn = el('input', { class: 'ss-input', value: a.beliefs?.blindSpot || '' });
+        const sv = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%' }, '保存角色资料');
+        sv.addEventListener('click', () => runOp({ op: 'update_actor_profile', actorId: a.id, name: nIn.value.trim(), defense: dIn.value.trim(), blindSpot: bIn.value.trim() }));
+        right.append(mk('角色名', nIn), mk('防御习惯', dIn), mk('盲区（保密）', bIn), sv);
+        return;
+      }
+    }
+
+    if (kind === 'iceberg') {
+      const n = snap.cube?.icebergNodes?.[id];
+      if (n) {
+        const lIn = el('input', { class: 'ss-input', value: n.label });
+        const eIn = el('input', { class: 'ss-input', type: 'number', value: String(n.emergence) });
+        const rIn = el('input', { class: 'ss-input', type: 'number', value: String(n.ratePerTick) });
+        const sv = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%' }, '保存冰山暗线');
+        sv.addEventListener('click', () => runOp({ op: 'cube_upsert_iceberg', id: n.id, label: lIn.value.trim(), emergence: Number(eIn.value), ratePerTick: Number(rIn.value) }));
+        const sink = el('button', { type: 'button', class: 'ss-btn', style: 'width:100%;margin-top:5px' }, '沉回余波');
+        sink.addEventListener('click', () => runOp({ op: 'cube_sink_iceberg', id: n.id, aftermathNote: `${n.label} 已留余波` }));
+        right.append(mk('暗线名', lIn), mk('当前浮出度', eIn), mk('每拍增速', rIn), sv, sink);
+        return;
+      }
+    }
+
+    if (kind === 'bundle') {
+      const b = snap.cube?.facetBundles?.[id];
+      if (b) {
+        const fSel = el('select', { class: 'ss-select' });
+        FORM_OPTS.forEach(([v, l]) => fSel.append(el('option', { value: v }, l)));
+        fSel.value = b.form || 'dialogue';
+        fSel.addEventListener('change', () => runOp({ op: 'cube_replace_facet', bundleId: b.id, facetName: 'form', value: fSel.value }));
+        const mIn = el('input', { class: 'ss-input', value: b.artFacet?.maskFilter || '', placeholder: '暗角压迫' });
+        const svM = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%' }, '只更新遮罩面');
+        svM.addEventListener('click', () => runOp({ op: 'cube_replace_facet', bundleId: b.id, facetName: 'artFacet', value: { ...b.artFacet, maskFilter: mIn.value.trim() } }));
+        right.append(el('div', { class: 'ss-note' }, `${b.label} · 触发：${b.triggerFacet?.summary || '待设'}`), mk('演法形态', fSel), mk('遮罩滤镜', mIn), svM);
+        return;
+      }
+    }
+
+    if (kind === 'clip') {
+      const p = (snap.cube?.timelinePlacements || []).find((x) => x.id === id);
+      if (p) {
+        const stIn = el('input', { class: 'ss-input', type: 'number', step: '0.5', value: String(p.startTick) });
+        const duIn = el('input', { class: 'ss-input', type: 'number', step: '0.5', value: String(p.duration) });
+        const sv = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%' }, '保存摆放坐标');
+        sv.addEventListener('click', () => runOp({ op: 'cube_move_timeline', id: p.id, startTick: Number(stIn.value), duration: Number(duIn.value) }));
+        const rm = el('button', { type: 'button', class: 'ss-btn danger', style: 'width:100%;margin-top:5px' }, '只从轴上撤下');
+        rm.addEventListener('click', () => { runOp({ op: 'cube_remove_timeline', id: p.id }); store.setSelected('', ''); });
+        right.append(el('div', { class: 'ss-note' }, '纯摆放记录：改动不影响冰山和侧面'), mk('开始拍', stIn), mk('持续拍数', duIn), sv, rm);
+        return;
+      }
+    }
+
+    if (kind === 'plugin') {
+      const pl = snap.pluginRegistry?.plugins?.[id];
+      if (pl) {
+        right.append(el('div', { class: 'ss-note' }, `${pl.name} · v${pl.version}`));
+        Object.entries(pl.params || {}).forEach(([pk, spec]) => {
+          if (spec.type === 'boolean') {
+            const b = el('button', { type: 'button', class: `ss-btn${spec.value ? ' primary' : ''}`, style: 'width:100%;margin-bottom:5px' }, `${spec.label}：${spec.value ? '开' : '关'}`);
+            b.addEventListener('click', () => runOp({ op: 'plugin_set_param', pluginId: pl.id, paramKey: pk, value: !spec.value }));
+            right.append(b);
+          } else if (spec.type === 'select') {
+            const sel = el('select', { class: 'ss-select' });
+            (spec.options || []).forEach((o) => sel.append(el('option', { value: o }, o)));
+            sel.value = spec.value;
+            sel.addEventListener('change', () => runOp({ op: 'plugin_set_param', pluginId: pl.id, paramKey: pk, value: sel.value }));
+            right.append(mk(spec.label || pk, sel));
+          } else {
+            const inp = el('input', { type: 'number', class: 'ss-input', value: String(spec.value) });
+            inp.addEventListener('change', () => runOp({ op: 'plugin_set_param', pluginId: pl.id, paramKey: pk, value: Number(inp.value) }));
+            right.append(mk(spec.label || pk, inp));
+          }
+        });
+        return;
+      }
+    }
+
+    right.append(el('div', { class: 'ss-note' }, '点中间卡片或时间轴上的任意块，这里只显示它自己的参数。'));
+  }
+
+  // Non-fixed collapsible PURE Timeline with real Pointer Events (drag, edge resize, ruler scrub)
+  function renderTimeline(st) {
+    timeline.replaceChildren();
+    const cube = st.snap?.cube || { timelineTracks: [], timelinePlacements: [] };
+    const hd = el('div', { class: 'ss-tl-head' });
+    const l = el('div', { class: 'ss-row' });
+    const tg = el('button', { type: 'button', class: 'ss-btn', id: 'ss-tl-toggle' }, st.timelineOpen ? '▾ 收起剪辑轴' : '▴ 展开剪辑轴（可拖拽）');
+    tg.addEventListener('click', () => store.setTimelineOpen(!st.timelineOpen));
+    l.append(tg, el('span', { class: 'ss-pill', id: 'ss-tl-playhead-lbl' }, `播放头 ${st.playheadTick.toFixed(1)} / ${AXIS_TICKS} 拍`));
+    hd.append(l, el('span', { style: 'font-size:0.7rem;color:#94a3b8' }, `摆放块 ${(cube.timelinePlacements || []).length}（拖块移拍 · 拖右缘调时长 · 撤下不删冰山）`));
+    timeline.append(hd);
+    if (!st.timelineOpen) return;
+
+    const ruler = el('div', { class: 'ss-tl-ruler', id: 'ss-tl-ruler' });
+    for (let t = 0; t <= AXIS_TICKS; t += 1) {
+      ruler.append(el('span', { class: 'ss-tl-tick', style: `left:${(t / AXIS_TICKS) * 100}%` }, String(t)));
+    }
+    const scrubFromClientX = (clientX) => {
+      const rect = ruler.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      const t = Math.round(ratio * AXIS_TICKS * 2) / 2;
+      ensureCompositor().setPlayhead(t);
+      store.setPlayhead(t);
+    };
+    ruler.addEventListener('pointerdown', (e) => {
+      scrubFromClientX(e.clientX);
+      const onMove = (ev) => scrubFromClientX(ev.clientX);
+      const onUp = () => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+    timeline.append(ruler);
+
+    (cube.timelineTracks || []).forEach((trk) => {
+      const row = el('div', { class: 'ss-tl-track' });
+      row.append(el('div', { class: 'ss-tl-label' }, trk.label));
+      const lane = el('div', { class: 'ss-tl-lane', 'data-track-id': trk.id });
+      lane.append(el('div', { class: 'ss-tl-playhead', style: `left:${Math.min(100, (st.playheadTick / AXIS_TICKS) * 100)}%` }));
+
+      (cube.timelinePlacements || []).filter((p) => p.trackId === trk.id).forEach((p) => {
+        const leftPct = Math.min(96, (p.startTick / AXIS_TICKS) * 100);
+        const widthPct = Math.max(6, Math.min(100 - leftPct, (p.duration / AXIS_TICKS) * 100));
+        const name = cube.facetBundles?.[p.refId]?.label || cube.icebergNodes?.[p.refId]?.label || p.refId;
+        const clip = el('div', {
+          class: `ss-tl-clip${trk.id === 'trk_visual' ? ' is-visual' : ''}${st.selected.kind === 'clip' && st.selected.id === p.id ? ' is-selected' : ''}`,
+          style: `left:${leftPct}%;width:${widthPct}%`,
+          'data-clip-id': p.id,
+        });
+        clip.append(el('span', { style: 'overflow:hidden;text-overflow:ellipsis' }, name));
+        const del = el('button', { type: 'button', class: 'ss-tl-del', title: '只从轴上撤下' }, '×');
+        del.addEventListener('pointerdown', (e) => e.stopPropagation());
+        del.addEventListener('click', (e) => { e.stopPropagation(); runOp({ op: 'cube_remove_timeline', id: p.id }); });
+        const rs = el('div', { class: 'ss-tl-resize', title: '拖拽调整持续拍数' });
+
+        // Drag clip horizontally to slide startTick (commit once on pointerup -> clean Undo!)
+        clip.addEventListener('pointerdown', (e) => {
+          if (e.target === rs || e.target === del) return;
+          e.preventDefault();
+          store.setSelected('clip', p.id);
+          const laneRect = lane.getBoundingClientRect();
+          const startX = e.clientX;
+          const origStart = p.startTick;
+          dragState = { id: p.id, nextStart: origStart };
+          const onMove = (ev) => {
+            const dt = ((ev.clientX - startX) / Math.max(1, laneRect.width)) * AXIS_TICKS;
+            const snapped = Math.max(0, Math.min(AXIS_TICKS - 0.5, Math.round((origStart + dt) * 2) / 2));
+            dragState.nextStart = snapped;
+            clip.style.left = `${(snapped / AXIS_TICKS) * 100}%`;
+          };
+          const onUp = () => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            const finalStart = dragState?.nextStart ?? origStart;
+            dragState = null;
+            if (finalStart !== origStart) runOp({ op: 'cube_move_timeline', id: p.id, startTick: finalStart });
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+        });
+
+        // Resize clip duration via right edge handle
+        rs.addEventListener('pointerdown', (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          store.setSelected('clip', p.id);
+          const laneRect = lane.getBoundingClientRect();
+          const startX = e.clientX;
+          const origDur = p.duration;
+          dragState = { id: p.id, nextDur: origDur };
+          const onMove = (ev) => {
+            const dd = ((ev.clientX - startX) / Math.max(1, laneRect.width)) * AXIS_TICKS;
+            const snapped = Math.max(0.5, Math.min(AXIS_TICKS - p.startTick, Math.round((origDur + dd) * 2) / 2));
+            dragState.nextDur = snapped;
+            clip.style.width = `${(snapped / AXIS_TICKS) * 100}%`;
+          };
+          const onUp = () => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            const finalDur = dragState?.nextDur ?? origDur;
+            dragState = null;
+            if (finalDur !== origDur) runOp({ op: 'cube_move_timeline', id: p.id, duration: finalDur });
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+        });
+
+        clip.append(del, rs);
+        lane.append(clip);
+      });
+      row.append(lane);
+      timeline.append(row);
+    });
+  }
+
+  function openQuickAdd(kind) {
+    modalHost.replaceChildren();
+    const bg = el('div', { class: 'ss-modal-bg' });
+    const box = el('div', { class: 'ss-modal', style: 'width:min(420px,100%)' });
+    const lbl = kind === 'stock' ? '新加自定义数值' : (kind === 'switch' ? '新加全局开关' : (kind === 'memory' ? '记一段经历' : '留一条痕迹'));
+    box.append(el('strong', { style: 'color:#93c5fd;display:block;margin-bottom:8px' }, lbl));
+    const inp = el('input', { class: 'ss-input', placeholder: '输入中文名称或内容…' });
+    const row = el('div', { class: 'ss-row', style: 'margin-top:10px;justify-content:flex-end' });
+    const cBtn = el('button', { type: 'button', class: 'ss-btn' }, '取消');
+    cBtn.addEventListener('click', () => modalHost.replaceChildren());
+    const okBtn = el('button', { type: 'button', class: 'ss-btn primary' }, '加上');
+    okBtn.addEventListener('click', () => {
+      const txt = inp.value.trim();
+      if (!txt) return;
+      modalHost.replaceChildren();
+      if (kind === 'stock') runOp({ op: 'add_custom_axis', scope: 'actor', key: `ax_${Date.now().toString(36).slice(-4)}`, label: txt, layer: 'L1', value: 50 });
+      else if (kind === 'switch') runOp({ op: 'toggle_global_switch', key: txt, value: false });
+      else if (kind === 'memory') runOp({ op: 'add_memory', event: txt });
+      else if (kind === 'trace') runOp({ op: 'add_trace', text: txt, kind: 'clue', decayPerTick: 5 });
+    });
+    row.append(cBtn, okBtn);
+    box.append(inp, row);
+    bg.addEventListener('click', (e) => { if (e.target === bg) modalHost.replaceChildren(); });
+    bg.append(box);
+    modalHost.append(bg);
+    inp.focus();
+  }
+
+  function openDispatchModal() {
+    modalHost.replaceChildren();
+    const bg = el('div', { class: 'ss-modal-bg' });
+    const box = el('div', { class: 'ss-modal' });
+    const hd = el('div', { class: 'ss-panel-head' });
+    hd.append(el('strong', {}, '扔 TXT 和素材图 → 预览 6 栏分拣，勾选确认再入库'));
+    const cl = el('button', { type: 'button', class: 'ss-btn' }, '关闭');
+    cl.addEventListener('click', () => modalHost.replaceChildren());
+    hd.append(cl);
+
+    const ta = el('textarea', {
+      class: 'ss-textarea', rows: '4', id: 'ss-dispatch-txt',
+      placeholder: '角色：阿岚、渡鸦\n地方：旧钟楼\n被锁住的铁门在雨夜传出谣言。\n推门过场动画：拿到钥匙靠近门打开，冷风惊动屋内人并留湿脚印。',
+    });
+    const assetsIn = el('input', { class: 'ss-input', id: 'ss-dispatch-assets', style: 'margin-top:6px', placeholder: '铁门_关.png, 铁门_半开.png, 铁门_全开.png' });
+    const br = el('div', { class: 'ss-row', style: 'margin-top:8px' });
+    const btnLlm = el('button', { type: 'button', class: 'ss-btn primary', id: 'ss-dispatch-llm' }, 'LLM 智能分拣');
+    const btnOff = el('button', { type: 'button', class: 'ss-btn', id: 'ss-dispatch-off' }, '快速离线分拣');
+    btnLlm.addEventListener('click', async () => {
+      btnLlm.disabled = true; btnLlm.textContent = '分拣中…';
+      try {
+        const r = await fetch('/api/studio/dispatch-llm', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: ta.value, assets: assetsIn.value }),
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.code || 'DISPATCH_FAILED');
+        pendingDraft = d; dispatchMode = d.dispatchMode || 'offline_rule';
+        openDispatchModal();
+      } catch (e) { store.setNotice(`分拣失败：${e.message}`, 'warn'); modalHost.replaceChildren(); }
+    });
+    btnOff.addEventListener('click', async () => {
+      const d = await runOp({ op: 'dispatch_preview', text: ta.value, assets: assetsIn.value });
+      if (d?.actionResult?.dispatchDraft) {
+        pendingDraft = d.actionResult.dispatchDraft; dispatchMode = 'offline_rule'; openDispatchModal();
+      }
+    });
+    br.append(btnLlm, btnOff);
+    box.append(hd, ta, assetsIn, br);
+
+    if (pendingDraft) {
+      const tag = dispatchMode === 'llm_enhanced' ? '真 LLM' : (dispatchMode === 'offline_rule_fallback' ? '离线回退' : '离线规则');
+      box.append(el('div', { class: 'ss-note', style: 'margin-top:6px' }, `[${tag}] ${pendingDraft.summary}`));
+      const cols = pendingDraft.columns || {};
+      const ch = el('div', { class: 'ss-dispatch-cols' });
+      const mkC = (t, arr, fn) => {
+        const c = el('div', { class: 'ss-card' });
+        c.append(el('strong', { style: 'color:#93c5fd;display:block;margin-bottom:4px' }, `${t} (${arr.length})`));
+        arr.forEach((it) => {
+          const lb = el('label', { class: 'ss-chk' });
+          const ck = el('input', { type: 'checkbox' }); ck.checked = it.selected !== false;
+          ck.addEventListener('change', () => { it.selected = ck.checked; });
+          lb.append(ck, el('span', {}, fn(it)));
+          c.append(lb);
+        });
+        return c;
+      };
+      ch.append(
+        mkC('① 角色', cols.actors || [], (x) => x.name),
+        mkC('② 地方', cols.scenes || [], (x) => x.name),
+        mkC('③ 冰山暗线', cols.icebergs || [], (x) => x.label),
+        mkC('④ 多侧面结合体', cols.bundles || [], (x) => `${x.label} (图${x.artFacet?.frames?.length || 0})`),
+        mkC('⑤ 纯摆放草稿', cols.timeline || [], (x) => `${x.refId} @${x.startTick}+${x.duration}`),
+        mkC('⑥ 群组嵌套', cols.composites || [], (x) => x.label),
+      );
+      const applyB = el('button', { type: 'button', class: 'ss-btn warn', id: 'ss-dispatch-apply', style: 'width:100%;margin-top:8px' }, '确认分拣入库（不覆盖已有内容）');
+      applyB.addEventListener('click', async () => {
+        const dr = pendingDraft; pendingDraft = null;
+        modalHost.replaceChildren();
+        await runOp({ op: 'dispatch_apply', draft: dr });
+        store.setTimelineOpen(true);
+        store.setCat('monitor');
+      });
+      box.append(ch, applyB);
+    }
+    bg.addEventListener('click', (e) => { if (e.target === bg) modalHost.replaceChildren(); });
+    bg.append(box);
+    modalHost.append(bg);
+  }
+
+  // Subscribe ONCE to the unified store — zero duplicate state!
+  store.subscribe((st) => {
+    syncLegacyVisibility(st.activeCat);
+    syncAudio(st.snap);
+    const comp = ensureCompositor();
+    comp.setStudio(st.snap);
+    if (!comp.isPlaying()) comp.setPlayhead(st.playheadTick);
+    renderTopbar(st);
+    renderNotice(st);
+    renderLeft(st);
+    renderCenterCards(st);
+    renderRight(st);
+    if (!dragState) renderTimeline(st);
+  });
+
+  store.refresh();
+}
+
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initStudioShell, { once: true });
+else initStudioShell();

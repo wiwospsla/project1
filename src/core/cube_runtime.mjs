@@ -11,6 +11,7 @@
 import { stepIcebergNodes, sinkIcebergToAftermath, createEmptyCube } from './cube_architecture.mjs';
 import { injectPulse } from './timescale_engine.mjs';
 import { executeVmCommands } from './world_vm.mjs';
+import { isPluginEnabled, getPluginParam } from './plugin_host.mjs';
 
 const MAX_CHAIN_STEPS = 8;
 
@@ -134,26 +135,58 @@ export function executeBundleWithPorts(studioState, bundleId, { sinkLinkedIceber
 // Advance StoryCube inside the real simulation loop: step iceberg -> apply passive factors ->
 // auto-execute emerged linked bundles (and ports.out chains) -> sink to aftermath.
 export function runCubeRuntimeTick(studioState, ticks = 1) {
+  if (!isPluginEnabled(studioState, 'core_iceberg_sim')) {
+    return {
+      ok: true,
+      disabledByPlugin: true,
+      transitions: [],
+      passiveResults: [],
+      passiveWarnings: [],
+      emergedExecutions: [],
+      state: studioState,
+    };
+  }
   const baseCube = studioState.cube?.schema === 'p1.story_cube.v1' ? studioState.cube : createEmptyCube();
   if (Object.keys(baseCube.icebergNodes || {}).length === 0) {
-    return { ok: true, transitions: [], passiveResults: [], emergedExecutions: [], state: studioState };
+    return {
+      ok: true,
+      transitions: [],
+      passiveResults: [],
+      passiveWarnings: [],
+      emergedExecutions: [],
+      state: studioState,
+    };
   }
+  const autoPassive = getPluginParam(studioState, 'core_iceberg_sim', 'autoApplyPassive', true) !== false;
+  const autoEmerge = getPluginParam(studioState, 'core_iceberg_sim', 'autoEmergeExec', true) !== false;
   const stepped = stepIcebergNodes(baseCube, ticks);
   let cur = { ...studioState, cube: stepped.cube };
   const passiveResults = [];
-  for (const pf of stepped.passiveApplied) {
-    const r = applyPassiveFactor(cur, pf);
-    if (r) passiveResults.push(r);
+  const passiveWarnings = [];
+  if (autoPassive) {
+    for (const pf of stepped.passiveApplied) {
+      const r = applyPassiveFactor(cur, pf);
+      if (r) passiveResults.push(r);
+      else passiveWarnings.push({ icebergId: pf.icebergId, target: pf.target || '', code: 'UNRESOLVED_PASSIVE_TARGET' });
+    }
   }
 
   const emergedExecutions = [];
-  for (const tr of stepped.transitions) {
-    if (tr.to !== 'emerged') continue;
-    const linked = Object.values(cur.cube.facetBundles || {}).filter((b) => b.icebergRef === tr.id);
-    for (const b of linked) {
-      const exec = executeBundleWithPorts(cur, b.id, { sinkLinkedIceberg: true });
-      cur = exec.state;
-      emergedExecutions.push(...exec.executed);
+  if (autoEmerge) {
+    for (const tr of stepped.transitions) {
+      if (tr.to !== 'emerged') continue;
+      const linked = Object.values(cur.cube.facetBundles || {}).filter((b) => b.icebergRef === tr.id);
+      for (const b of linked) {
+        // Defer sinking until ALL linked bundles on this iceberg have executed.
+        const exec = executeBundleWithPorts(cur, b.id, { sinkLinkedIceberg: false });
+        cur = exec.state;
+        emergedExecutions.push(...exec.executed);
+      }
+      if (linked.length > 0 && cur.cube.icebergNodes?.[tr.id]) {
+        const note = linked.map((b) => b.label).join('、') + ' 已执行并留余波';
+        const sunk = sinkIcebergToAftermath(cur.cube, tr.id, note);
+        if (sunk.ok) cur = { ...cur, cube: sunk.cube };
+      }
     }
   }
 
@@ -161,6 +194,7 @@ export function runCubeRuntimeTick(studioState, ticks = 1) {
     ok: true,
     transitions: stepped.transitions,
     passiveResults,
+    passiveWarnings,
     emergedExecutions,
     state: cur,
   };

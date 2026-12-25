@@ -78,8 +78,8 @@ export function evaluateFrameAtTick(studioState, tick = 0) {
       ? cube.icebergNodes?.[p.refId]
       : (bundle?.icebergRef ? cube.icebergNodes?.[bundle.icebergRef] : null);
 
-    // Smooth intro fade-in (first 15%) and outro fade/settle (last 15%).
-    if (rawU < 0.15) frame.mask.fadeBlack = Math.max(frame.mask.fadeBlack, round3(1 - rawU / 0.15));
+    // Smooth intro fade-in (first 12%), capped so frame t=0 stays faintly legible (never pitch black).
+    if (rawU < 0.12) frame.mask.fadeBlack = Math.max(frame.mask.fadeBlack, round3((1 - rawU / 0.12) * 0.45));
     if (bundle?.form === 'cutscene' || /门|开/.test(bundle?.label || '')) {
       frame.mask.doorOpenRatio = Math.max(frame.mask.doorOpenRatio, round3(u));
       frame.mask.lightBeamAlpha = Math.max(

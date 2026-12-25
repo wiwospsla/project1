@@ -151,7 +151,11 @@ const assets = new Map([
   ['/cube_shell.css', ['cube_shell.css', 'text/css']],
   ['/cube_shell.js', ['cube_shell.js', 'application/javascript']],
   ['/stage_compositor.js', ['stage_compositor.js', 'application/javascript']],
-  ['/stage_audio.js', ['stage_audio.js', 'application/javascript']]
+  ['/stage_audio.js', ['stage_audio.js', 'application/javascript']],
+  ['/studio_store.js', ['studio_store.js', 'application/javascript']],
+  ['/studio_shell.css', ['studio_shell.css', 'text/css']],
+  ['/studio_shell.js', ['studio_shell.js', 'application/javascript']],
+  ['/core/keyframe_engine.mjs', ['../../core/keyframe_engine.mjs', 'application/javascript']]
 ]);
 
 const assetExtensions = new Map([
@@ -496,12 +500,21 @@ export function createMondstadtRpgServer({
   }
 
   function uploadAsset(response, body) {
-    const { slot, filename, mime, dataBase64 } = body;
+    let { slot, filename, mime, dataBase64, dataUrl } = body;
+    // Support unified dataUrl payloads (e.g. from FileReader.readAsDataURL) as well as raw mime/dataBase64.
+    if (typeof dataUrl === 'string' && dataUrl.startsWith('data:')) {
+      const m = dataUrl.match(/^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/);
+      if (!m) return sendJson(response, 400, { ok: false, code: 'INVALID_DATA_URL' });
+      mime = m[1].trim().toLowerCase();
+      dataBase64 = m[2];
+    }
     const ext = assetExtensions.get(mime);
     if (!ext) {
       return sendJson(response, 400, { ok: false, code: 'INVALID_MIME' });
     }
-    if (!allowedSlots.has(slot)) {
+    // Allow dynamic cube frame slots ("frame_<safeId>") so uploaded bundle frames do not overwrite 'bg'.
+    const isDynamicFrameSlot = typeof slot === 'string' && /^frame_[a-zA-Z0-9_-]{1,64}$/.test(slot);
+    if (!allowedSlots.has(slot) && !isDynamicFrameSlot) {
       return sendJson(response, 400, { ok: false, code: 'INVALID_SLOT' });
     }
     if (typeof dataBase64 !== 'string' || !dataBase64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)) {
@@ -569,7 +582,8 @@ export function createMondstadtRpgServer({
 
       if (method === 'GET' && assets.has(pathname)) {
         const [filename, mime] = assets.get(pathname);
-        const content = readFileSync(join(STATIC, filename));
+        const filePath = resolve(STATIC, filename);
+        const content = readFileSync(filePath);
         response.writeHead(200, { 'Content-Type': `${mime}; charset=utf-8` });
         return response.end(content);
       }
@@ -1516,11 +1530,75 @@ export function createMondstadtRpgServer({
       if (method === 'POST' && pathname === '/api/studio/action') {
         const body = await readBody(request);
         const cur = getKv('unified_studio_state', null) || createEmptyStudioState();
+        const opName = String(body?.op || '').trim();
+        // Server-side authoritative Undo/Redo stack (ring buffer of 30 previous states).
+        const HIST_SKIP = new Set([
+          'select_focus', 'why', 'scrub', 'fork_compare', 'slot_refs',
+          'cube_sample_tick', 'cube_resolve_cast', 'dispatch_preview', 'export_capsule',
+          'studio_undo', 'studio_redo',
+        ]);
+        const hist = getKv('unified_studio_history', null) || { undo: [], redo: [] };
+        if (opName === 'studio_undo') {
+          if (!Array.isArray(hist.undo) || hist.undo.length === 0) {
+            return sendJson(response, 200, {
+              ...buildStudioSnapshot(cur),
+              undoCount: 0,
+              redoCount: (hist.redo || []).length,
+              actionResult: { undone: false },
+            });
+          }
+          const prevState = hist.undo[hist.undo.length - 1];
+          const nextHist = {
+            undo: hist.undo.slice(0, -1),
+            redo: [...(hist.redo || []), cur].slice(-30),
+          };
+          setKv('unified_studio_state', prevState);
+          setKv('unified_studio_history', nextHist);
+          return sendJson(response, 200, {
+            ...buildStudioSnapshot(prevState),
+            undoCount: nextHist.undo.length,
+            redoCount: nextHist.redo.length,
+            actionResult: { undone: true },
+          });
+        }
+        if (opName === 'studio_redo') {
+          if (!Array.isArray(hist.redo) || hist.redo.length === 0) {
+            return sendJson(response, 200, {
+              ...buildStudioSnapshot(cur),
+              undoCount: (hist.undo || []).length,
+              redoCount: 0,
+              actionResult: { redone: false },
+            });
+          }
+          const nextState = hist.redo[hist.redo.length - 1];
+          const nextHist = {
+            undo: [...(hist.undo || []), cur].slice(-30),
+            redo: hist.redo.slice(0, -1),
+          };
+          setKv('unified_studio_state', nextState);
+          setKv('unified_studio_history', nextHist);
+          return sendJson(response, 200, {
+            ...buildStudioSnapshot(nextState),
+            undoCount: nextHist.undo.length,
+            redoCount: nextHist.redo.length,
+            actionResult: { redone: true },
+          });
+        }
         const res = applyStudioAction(cur, body || {});
         if (!res.ok) return sendJson(response, 400, res);
         setKv('unified_studio_state', res.state);
+        let nextHist = hist;
+        if (opName && !HIST_SKIP.has(opName)) {
+          nextHist = {
+            undo: [...(hist.undo || []), cur].slice(-30),
+            redo: [],
+          };
+          setKv('unified_studio_history', nextHist);
+        }
         return sendJson(response, 200, {
           ...buildStudioSnapshot(res.state),
+          undoCount: (nextHist.undo || []).length,
+          redoCount: (nextHist.redo || []).length,
           actionResult: {
             patch: res.patch || null,
             step: res.step || null,
@@ -1533,6 +1611,8 @@ export function createMondstadtRpgServer({
             dispatchDraft: res.dispatchDraft || null,
             cubeSample: res.cubeSample || null,
             cubeTransitions: res.cubeTransitions || null,
+            passiveWarnings: res.passiveWarnings || null,
+            emergedExecutions: res.emergedExecutions || null,
             castAssignments: res.castAssignments || null,
             addedCount: res.addedCount ?? null,
           },
@@ -1575,32 +1655,104 @@ export function createMondstadtRpgServer({
           const match = raw.match(/\{[\s\S]*\}/);
           if (!match) throw new Error('LLM_NO_JSON');
           const parsed = JSON.parse(match[0]);
-          if (Array.isArray(parsed.actors) && parsed.actors.length > 0) {
-            baseDraft.columns.actors = parsed.actors.slice(0, 6).map((a, i) => ({
-              id: `oc_l_${i + 1}`,
-              name: String(a?.name || `角色${i + 1}`).slice(0, 24),
-              defense: String(a?.defense || '先观察再回应').slice(0, 80),
-              selected: true,
-            }));
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('LLM_BAD_OBJECT');
           }
-          if (Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
-            baseDraft.columns.scenes = parsed.scenes.slice(0, 4).map((s, i) => ({
-              id: `sc_l_${i + 1}`,
-              name: String(s?.name || `场景${i + 1}`).slice(0, 24),
-              selected: true,
-            }));
+          const warnings = [];
+          const validForms = new Set([
+            'dialogue', 'cutscene', 'explore', 'progress_clocks', 'wits_duel',
+            'beat_tension', 'tactical_duel', 'montage', 'summary',
+          ]);
+          if (Array.isArray(parsed.actors)) {
+            const cleanActors = parsed.actors.filter((a) => a && String(a.name || '').trim()).slice(0, 6);
+            if (cleanActors.length > 0) {
+              baseDraft.columns.actors = cleanActors.map((a, i) => ({
+                id: `oc_l_${i + 1}`,
+                name: String(a.name).trim().slice(0, 24),
+                defense: String(a.defense || '先观察再回应').trim().slice(0, 80),
+                selected: true,
+              }));
+            }
           }
-          if (Array.isArray(parsed.icebergs) && parsed.icebergs.length > 0) {
-            baseDraft.columns.icebergs = parsed.icebergs.slice(0, 4).map((ic, i) => ({
-              id: `ice_l_${i + 1}`,
-              label: String(ic?.label || `暗线${i + 1}`).slice(0, 32),
-              domain: String(ic?.domain || '暗线').slice(0, 20),
-              emergence: 20, ratePerTick: 8, surfaceAt: 40, emergeAt: 75,
-              passiveFactors: [{ target: 'scene.rumor', delta: 2 }],
-              selected: true,
-            }));
+          if (Array.isArray(parsed.scenes)) {
+            const cleanScenes = parsed.scenes.filter((s) => s && String(s.name || '').trim()).slice(0, 4);
+            if (cleanScenes.length > 0) {
+              baseDraft.columns.scenes = cleanScenes.map((s, i) => ({
+                id: `sc_l_${i + 1}`,
+                name: String(s.name).trim().slice(0, 24),
+                selected: true,
+              }));
+            }
           }
-          return sendJson(response, 200, { ...baseDraft, dispatchMode: 'llm_enhanced' });
+          if (Array.isArray(parsed.icebergs)) {
+            const cleanIce = parsed.icebergs.filter((ic) => ic && String(ic.label || '').trim()).slice(0, 4);
+            if (cleanIce.length > 0) {
+              baseDraft.columns.icebergs = cleanIce.map((ic, i) => ({
+                id: `ice_l_${i + 1}`,
+                label: String(ic.label).trim().slice(0, 32),
+                domain: String(ic.domain || '暗线').trim().slice(0, 20),
+                emergence: 20, ratePerTick: 8, surfaceAt: 40, emergeAt: 75,
+                passiveFactors: [{ target: 'scene.rumor', delta: 2 }],
+                selected: true,
+              }));
+            }
+          }
+          if (Array.isArray(parsed.bundles)) {
+            const cleanBnd = parsed.bundles.filter((b) => b && String(b.label || '').trim()).slice(0, 6);
+            if (cleanBnd.length > 0) {
+              const oldFrames = baseDraft.columns.bundles.flatMap((x) => x.artFacet?.frames || []);
+              baseDraft.columns.bundles = cleanBnd.map((b, i) => {
+                const rawForm = String(b.form || '').trim();
+                const form = validForms.has(rawForm) ? rawForm : 'dialogue';
+                if (rawForm && !validForms.has(rawForm)) warnings.push(`bundle[${i}].form invalid: ${rawForm}`);
+                const iceRef = baseDraft.columns.icebergs[Math.min(i, baseDraft.columns.icebergs.length - 1)]?.id || null;
+                const frames = form === 'cutscene' ? oldFrames : (oldFrames[i] ? [oldFrames[i]] : []);
+                return {
+                  id: `bnd_l_${i + 1}`,
+                  label: String(b.label).trim().slice(0, 32),
+                  category: form === 'cutscene' ? '过场' : (form === 'dialogue' ? '对话' : '冲突'),
+                  triggerFacet: { mode: form === 'cutscene' ? 'touch' : 'action', summary: '由 LLM 分拣建议' },
+                  artFacet: {
+                    label: frames[0]?.label ? `${frames[0].label}序列` : '待补画面',
+                    intro: '淡入', outro: '留痕定格', frames, maskFilter: '',
+                  },
+                  effectFacet: {
+                    summary: '按多维向量记录变化',
+                    commands: [{ op: 'add_trace', text: String(b.label).trim().slice(0, 14), kind: 'clue' }],
+                  },
+                  icebergRef: iceRef,
+                  form,
+                  selected: true,
+                };
+              });
+              baseDraft.columns.timeline = baseDraft.columns.bundles.map((b, i) => ({
+                id: `pl_l_${i + 1}`,
+                refKind: 'bundle',
+                refId: b.id,
+                trackId: b.form === 'cutscene' ? 'trk_visual' : 'trk_event',
+                startTick: i * 2,
+                duration: b.form === 'cutscene' ? 3 : 2,
+                lane: 0,
+                selected: true,
+              }));
+            }
+          }
+          // Keep icebergRef pointers coherent even if LLM replaced icebergs without replacing bundles.
+          const iceIds = new Set(baseDraft.columns.icebergs.map((x) => x.id));
+          baseDraft.columns.bundles = baseDraft.columns.bundles.map((b, i) => {
+            if (b.icebergRef && !iceIds.has(b.icebergRef)) {
+              const fallbackId = baseDraft.columns.icebergs[Math.min(i, baseDraft.columns.icebergs.length - 1)]?.id || null;
+              return { ...b, icebergRef: fallbackId };
+            }
+            return b;
+          });
+          // Recompute summary accurately after LLM merge.
+          baseDraft.summary = `识别 ${baseDraft.columns.actors.length} 个角色、`
+            + `${baseDraft.columns.scenes.length} 个地方、`
+            + `${baseDraft.columns.icebergs.length} 条冰山暗线、`
+            + `${baseDraft.columns.bundles.length} 个多侧面结合体、`
+            + `${baseDraft.assetCount} 张素材图`;
+          return sendJson(response, 200, { ...baseDraft, dispatchMode: 'llm_enhanced', validationWarnings: warnings });
         } catch (err) {
           return sendJson(response, 200, {
             ...baseDraft,
