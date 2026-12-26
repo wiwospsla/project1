@@ -53,77 +53,30 @@ import {
   parseCasualTxtToDraft
 } from '../core/slice_of_life.mjs';
 import { compileSemanticScript, runSemanticScene } from '../core/rpgmaker_plus.mjs';
-import {
-  DEFAULT_LOCATIONS,
-  DEFAULT_NPCS,
-  createRpWorldState,
-  retrieveActiveLore,
-  buildRpPrompt,
-  parseRpTurnOutput,
-  synthesizeLocalFallbackTurn,
-  applyRpTurn,
-} from '../core/rp_engine.mjs';
-import {
-  createDefaultWorldSim,
-  injectTextIntoSim,
-  stepWorldSim,
-  projectNodeFocus,
-} from '../core/world_sim_plus.mjs';
+import { DEFAULT_LOCATIONS, DEFAULT_NPCS, createRpWorldState } from '../core/rp_engine.mjs';
+import { createDefaultWorldSim } from '../core/world_sim_plus.mjs';
 import { handleOpsRoute } from './routes/ops_routes.mjs';
 import { handleWorldModelRoute } from './routes/world_model_routes.mjs';
 import { handleAssetRoute } from './routes/asset_routes.mjs';
 import { handleStudioRoute } from './routes/studio_routes.mjs';
 import { handleRpRoute } from './routes/rp_routes.mjs';
-import { safeResolveAssetPath, redactSecrets } from '../infrastructure/security_guards.mjs';
-import {
-  createStoryProcessState,
-  setSyuzhetMode,
-  upsertForeshadow,
-  updateCharacterBdi,
-  addAuthorOverride,
-  auditStoryProcess,
-  compileStorySteeringBlock,
-} from '../core/story_process.mjs';
+import { handleOcStoryRoute } from './routes/oc_story_routes.mjs';
+import { safeResolveAssetPath } from '../infrastructure/security_guards.mjs';
 import {
   buildLiveStageUi,
   buildSceneBackdropSvg,
   buildPortraitSvg,
 } from '../core/live_ui_schema.mjs';
-import {
-  DSMP_LOCATIONS,
-  DSMP_NPCS,
-  DSMP_PHASES,
-  createDsmpRpState,
-  createDsmpSimNodes,
-} from '../core/presets.mjs';
+import { DSMP_LOCATIONS, DSMP_NPCS, createDsmpRpState } from '../core/presets.mjs';
 import {
   WINDOW_SKINS,
   buildDatabaseFromRp,
   applyDatabasePatch,
 } from '../core/rm_database.mjs';
-import {
-  createGearState,
-  findActiveEventPage,
-  makeSelfSwitchKey,
-  runGearBusTurn,
-} from '../core/gear_bus.mjs';
+import { createGearState, findActiveEventPage, makeSelfSwitchKey } from '../core/gear_bus.mjs';
 import { createEventWorld as createRpgEventWorld } from '../core/rpgmaker_events.mjs';
-import {
-  createDefaultOcGraph,
-  propagatePulse,
-  previewThreeFutures,
-  applyOcGraphEdit,
-  summarizeOcGraphForSteering,
-  OC_PARAM_CATEGORIES,
-  OC_EDGE_PARAM_SCHEMA,
-  OC_TEXT_CATEGORIES,
-} from '../core/oc_mind_engine.mjs';
-import { createEmptyStudioState } from '../core/unified_studio_store.mjs';
-import {
-  compileStudioSteeringForRp,
-  syncRpTurnIntoStudio,
-} from '../core/studio_rp_bridge.mjs';
-import { callStructuredLlm } from '../infrastructure/llm_gateway.mjs';
+import { createDefaultOcGraph } from '../core/oc_mind_engine.mjs';
+import { createStoryProcessState } from '../core/story_process.mjs';
 import { createDiagnostics } from '../infrastructure/diagnostics.mjs';
 import { checkpointSqlite, listSqliteBackups, maybeAutoCheckpoint } from '../infrastructure/sqlite_ops.mjs';
 
@@ -902,105 +855,6 @@ export function createMondstadtRpgServer({
         });
       }
 
-      if (method === 'GET' && pathname === '/api/story-process/state') {
-        const sp = getKv('story_process_state') || createStoryProcessState();
-        const actorId = parsedUrl.searchParams.get('actorId') || 'jean';
-        return sendJson(response, 200, {
-          ok: true,
-          storyProcess: sp,
-          audit: auditStoryProcess(sp),
-          steeringBlock: compileStorySteeringBlock(sp, { activeActorId: actorId }),
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/story-process/update') {
-        const body = await readBody(request);
-        let sp = getKv('story_process_state') || createStoryProcessState();
-        let out = { ok: true, state: sp };
-        if (body?.op === 'syuzhet') out = setSyuzhetMode(sp, body.mode);
-        else if (body?.op === 'foreshadow') out = upsertForeshadow(sp, body);
-        else if (body?.op === 'bdi') out = updateCharacterBdi(sp, body);
-        else if (body?.op === 'override') out = addAuthorOverride(sp, body.rule);
-        else if (body?.op === 'reset') out = { ok: true, state: createStoryProcessState() };
-        else return sendJson(response, 400, { ok: false, code: 'INVALID_STORY_OP' });
-        if (!out.ok) return sendJson(response, 400, out);
-        setKv('story_process_state', out.state);
-        return sendJson(response, 200, {
-          ok: true,
-          storyProcess: out.state,
-          audit: auditStoryProcess(out.state),
-          steeringBlock: compileStorySteeringBlock(out.state, { activeActorId: body?.actorId || body?.id || 'jean' }),
-        });
-      }
-
-      if (method === 'GET' && pathname === '/api/sim/state') {
-        const sim = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        const focusId = parsedUrl.searchParams.get('focusId') || sim.nodes[0]?.id;
-        return sendJson(response, 200, { ok: true, sim, focusView: projectNodeFocus(sim, focusId) });
-      }
-
-      if (method === 'POST' && pathname === '/api/sim/inject') {
-        const body = await readBody(request);
-        const cur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        const out = injectTextIntoSim(cur, String(body?.text || ''));
-        if (!out.ok) return sendJson(response, 400, out);
-        setKv('world_sim_plus_state', out.sim);
-        return sendJson(response, 200, {
-          ok: true, sim: out.sim, patch: out.patch, focusView: projectNodeFocus(out.sim, out.node.id),
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/sim/step') {
-        const body = await readBody(request, true);
-        const cur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        const out = stepWorldSim(cur, Number(body?.ticks || 1));
-        setKv('world_sim_plus_state', out.sim);
-        const focusId = body?.focusId || out.flashpoints[0]?.nodeId || out.sim.nodes[0]?.id;
-        return sendJson(response, 200, {
-          ok: true, sim: out.sim, flashpoints: out.flashpoints, focusView: projectNodeFocus(out.sim, focusId),
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/sim/narrate') {
-        const body = await readBody(request);
-        const sim = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        const view = projectNodeFocus(sim, body?.nodeId || sim.nodes[0]?.id);
-        const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
-        const llmKey = process.env.P1_LLM_API_KEY || '';
-        const llmModel = process.env.P1_LLM_MODEL || 'gemini-4-hydrogen';
-        const authHdr = typeof request.headers.authorization === 'string' && request.headers.authorization.trim()
-          ? request.headers.authorization.trim() : (llmKey ? `Bearer ${llmKey}` : '');
-        const targetBase = typeof body?.llmBaseUrl === 'string' && /^https?:\/\//.test(body.llmBaseUrl)
-          ? body.llmBaseUrl.replace(/\/+$/, '') : llmBase;
-        let narrative = '';
-        let mode = 'offline_preview';
-        let llmError = null;
-        if (targetBase && authHdr) {
-          const extraHeaders = { Authorization: authHdr };
-          if (targetBase.includes(':18911')) extraHeaders['x-nt-project'] = String(body?.projectId || 'p1-sim');
-          const up = await callStructuredLlm({
-            baseUrl: targetBase, apiKey: authHdr, model: body?.model || llmModel,
-            messages: [{ role: 'user', content: view.compactPrompt }],
-            maxTokens: 400, temperature: 0.75, timeoutMs: 25000, extraHeaders,
-          });
-          if (up.ok) { narrative = up.content; mode = 'llm_live'; }
-          else llmError = redactSecrets(up.errorCode || up.errorMessage);
-        }
-        if (!narrative) {
-          narrative = `【第 ${view.tick} 拍 · ${view.focus.label}】当前处于「${view.stance}」（压力 ${view.focus.pressure}/100）。`
-            + `上游来力 ${view.incoming.length} 条（威胁 ${view.threatScore}），下游波及 ${view.outgoing.length} 条。`
-            + '（零算力摘要预览；如需小说级文笔，传入临时 Key 后仅耗费约 180 token 按需单点渲染）';
-        }
-        return sendJson(response, 200, {
-          ok: true, mode, llmError, narrative, promptTokensEst: Math.ceil(view.compactPrompt.length / 2), focusView: view,
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/sim/reset') {
-        const fresh = createDefaultWorldSim();
-        setKv('world_sim_plus_state', fresh);
-        return sendJson(response, 200, { ok: true, sim: fresh, focusView: projectNodeFocus(fresh, fresh.nodes[0]?.id) });
-      }
 
       if (method === 'GET' && pathname === '/api/database') {
         const saved = getKv('rp_mainline_state');
@@ -1156,6 +1010,9 @@ export function createMondstadtRpgServer({
 
       const wmHandled = await handleWorldModelRoute({ method, pathname, request, response, ctx: routeCtx });
       if (wmHandled) return;
+      const ocStoryHandled = await handleOcStoryRoute({ method, pathname, request, response, ctx: routeCtx });
+      if (ocStoryHandled) return;
+
 
       if (method === 'GET' && pathname === '/api/gear/flow') {
         const savedRp = getKv('rp_mainline_state');
@@ -1180,65 +1037,6 @@ export function createMondstadtRpgServer({
         const nextGear = createGearState({ ...gearState, selfSwitches: nextSelf });
         saveGear(nextGear);
         return sendJson(response, 200, { ok: true, key, value: Boolean(body?.value), selfSwitches: nextGear.selfSwitches });
-      }
-
-      if (method === 'GET' && pathname === '/api/oc-sim/state') {
-        const presetParam = String(parsedUrl.searchParams.get('preset') || '');
-        const graph = getOcGraph(presetParam);
-        const focusId = String(parsedUrl.searchParams.get('focusId') || graph.nodes[0]?.id || '');
-        return sendJson(response, 200, {
-          ok: true,
-          graph,
-          paramSchema: {
-            nodeCategories: OC_PARAM_CATEGORIES,
-            edgeFields: OC_EDGE_PARAM_SCHEMA,
-            textCategories: OC_TEXT_CATEGORIES,
-          },
-          futures: previewThreeFutures(graph, focusId),
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/oc-sim/reset') {
-        const body = await readBody(request, true);
-        const rpPreset = getKv('rp_mainline_state')?.preset === 'windblume' ? 'windblume' : 'dsmp_s2';
-        const preset = body?.preset === 'windblume' ? 'windblume' : (body?.preset === 'dsmp_s2' ? 'dsmp_s2' : rpPreset);
-        const fresh = createDefaultOcGraph(preset);
-        setKv('oc_mind_graph_state', fresh);
-        return sendJson(response, 200, {
-          ok: true,
-          graph: fresh,
-          futures: previewThreeFutures(fresh, fresh.nodes[0]?.id || ''),
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/oc-sim/edit') {
-        const body = await readBody(request);
-        const graph = getOcGraph();
-        const res = applyOcGraphEdit(graph, body || {});
-        if (!res.ok) return sendJson(response, 400, res);
-        setKv('oc_mind_graph_state', res.graph);
-        return sendJson(response, 200, res);
-      }
-
-      if (method === 'POST' && pathname === '/api/oc-sim/propagate') {
-        const body = await readBody(request);
-        const graph = getOcGraph();
-        const srcId = String(body?.sourceId || graph.nodes[0]?.id || '');
-        const impulse = Number.isFinite(Number(body?.impulse)) ? Number(body.impulse) : 22;
-        const apply = body?.apply !== false;
-        const res = propagatePulse(graph, {
-          sourceId: srcId,
-          impulse,
-          maxHops: Number(body?.maxHops) || 3,
-          reason: String(body?.reason || '手动脉冲推演'),
-          apply,
-        });
-        if (!res.ok) return sendJson(response, 400, res);
-        if (apply) setKv('oc_mind_graph_state', res.graph);
-        return sendJson(response, 200, {
-          ...res,
-          futures: previewThreeFutures(res.graph, srcId),
-        });
       }
 
       if (method === 'POST' && pathname === '/api/rpgmaker/run') {
