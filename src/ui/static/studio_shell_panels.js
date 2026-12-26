@@ -364,13 +364,59 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
 
     const aud = getAssetAudit();
     if (aud) {
+      const kb = ((aud.gcPlan?.reclaimBytes ?? aud.orphanBytes ?? 0) / 1024).toFixed(1);
       panel.append(el('div', { class: 'ss-note' },
-        `已引用：${aud.referencedCount} 个 ｜ 未引用孤儿：${aud.orphanCount} 个（可省 ${(aud.orphanBytes / 1024).toFixed(1)} KB）`));
-      (aud.orphans || []).slice(0, 6).forEach((o) => {
-        panel.append(el('div', { class: 'ss-note high' }, `[孤儿未引用] ${o.filename || o.url} (${o.sizeBytes}B)`));
+        `总计：${aud.totalCount} 个 ｜ 已引用：${aud.referencedCount} 个 ｜ 未引用孤儿：${aud.orphanCount} 个 ｜ 可回收 ${kb} KB`));
+      const gcPost = async (payload) => {
+        const r = await fetch('/api/assets/gc', {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+        });
+        return { status: r.status, data: await r.json() };
+      };
+      const orphanIds = aud.gcPlan?.deletableIds || (aud.orphans || []).map((o) => o.assetId);
+      if ((aud.orphanCount || 0) > 0) {
+        const gcRow = el('div', { class: 'ss-row', style: 'margin:6px 0' });
+        const bPrev = el('button', { type: 'button', class: 'ss-btn', id: 'ss-btn-gc-preview' }, '预览孤儿 GC');
+        bPrev.addEventListener('click', async () => {
+          const { data } = await gcPost({ dryRun: true });
+          store.setNotice(
+            `GC 预览（未删除任何文件）：可清理 ${(data.deletableIds || []).length} 个，保留引用 ${(data.referencedIds || []).length} 个，` +
+            `可回收 ${((data.reclaimBytes || 0) / 1024).toFixed(1)} KB`, 'ok');
+        });
+        const bClean = el('button', { type: 'button', class: 'ss-btn danger', id: 'ss-btn-gc-run' }, '清理未引用孤儿');
+        bClean.addEventListener('click', async () => {
+          if (typeof confirm === 'function' && !confirm(`确认永久删除 ${orphanIds.length} 个未引用孤儿文件？`)) return;
+          const { status, data } = await gcPost({ dryRun: false, assetIds: orphanIds });
+          if (status !== 200 || !data.ok) {
+            store.setNotice(`清理被拒绝：${data.code || status}`, 'warn');
+            return;
+          }
+          store.setNotice(`已清理 ${(data.deletedIds || []).length} 个孤儿，回收 ${((data.reclaimBytes || 0) / 1024).toFixed(1)} KB`, 'ok');
+          const d2 = await (await fetch('/api/assets/audit', { cache: 'no-store' })).json();
+          setAssetAudit(d2);
+        });
+        gcRow.append(bPrev, bClean);
+        panel.append(gcRow);
+      }
+      (aud.index || []).forEach((a) => {
+        const line = el('div', { class: a.orphan ? 'ss-note high' : 'ss-note' });
+        const head2 = `${a.orphan ? '[孤儿未引用]' : '[已引用]'} ${a.filename || a.url} · ${a.guid} · ${a.mime} · ${a.sizeBytes}B`;
+        line.append(el('div', {}, head2));
+        if (a.refs.length) {
+          const ul = el('ul', { style: 'margin:2px 0 0 16px' });
+          a.refs.forEach((ref) => ul.append(el('li', {}, ref)));
+          line.append(ul);
+        } else {
+          line.append(el('div', {}, '无任何引用'));
+        }
+        panel.append(line);
       });
+      if (!aud.index) {
+        (aud.orphans || []).slice(0, 6).forEach((o) => {
+          panel.append(el('div', { class: 'ss-note high' }, `[孤儿未引用] ${o.filename || o.url} (${o.sizeBytes}B)`));
+        });
+      }
     }
-
     // Full portable project export/import (io_slot: ext_project_export)
     const expTa = el('textarea', { class: 'ss-textarea', rows: '3', placeholder: '点「导出全包 JSON」生成完整可移植工程包，或粘贴导入恢复…', style: 'margin-top:8px' });
     if (getLastExport()) expTa.value = getLastExport();
@@ -758,11 +804,22 @@ export function renderExtendedInspector(kind, id, st, ctx) {
       mkField('门控开关', gIn),
       mkField('确认状态', stSel),
       sv, del,
-      el('div', { class: 'ss-note', style: 'margin-top:8px' },
-        'OC 8 项边参数（类型/渠道/权重/延迟/保真/可见/把柄/传导描述）的权威写入方是 oc_mind_graph_state；'
-        + '此处只改 Ego 连线契约，OC 边参数请到传播实验室编辑。'),
-      mkOpenOcLabBtn(ctx),
     );
+    const ocEdge = findExactOcEdge(snap, eg);
+    if (ocEdge) {
+      const box = el('div', { class: 'ss-panel', style: 'margin-top:8px;padding:6px' });
+      box.append(el('div', { class: 'ss-note' },
+        `匹配到 OC 边（${ocEdge.from} → ${ocEdge.to}），8 项参数只读展示；权威写入方是 oc_mind_graph_state，修改请到传播实验室。`));
+      [['kind', '类型'], ['channel', '渠道'], ['weight', '权重'], ['delay', '延迟'],
+        ['fidelity', '保真'], ['visibility', '可见'], ['hookStrength', '把柄'], ['process', '传导描述']]
+        .forEach(([k, l]) => box.append(el('div', { class: 'ss-note' }, `${l}（${k}）：${ocEdge[k] ?? '—'}`)));
+      frag.append(box);
+    } else {
+      frag.append(el('div', { class: 'ss-note', style: 'margin-top:8px' },
+        'OC 8 项边参数（类型/渠道/权重/延迟/保真/可见/把柄/传导描述）的权威写入方是 oc_mind_graph_state；'
+        + '此处只改 Ego 连线契约，未找到端点 ID/名称完全匹配的 OC 边，OC 边参数请到传播实验室编辑。'));
+    }
+    frag.append(mkOpenOcLabBtn(ctx));
     return frag;
   }
 
@@ -888,6 +945,28 @@ export function renderExtendedInspector(kind, id, st, ctx) {
   return null;
 }
 
+// Exact match only: both endpoints must equal an OC edge's from/to by id or (case-insensitive) label.
+function findExactOcEdge(snap, eg) {
+  const edges = snap?.canonical?.ocEdges;
+  if (!Array.isArray(edges) || !eg) return null;
+  const norm = (s) => String(s ?? '').trim().toLowerCase();
+  const ocNodes = snap.canonical.ocNodes || [];
+  const idsFor = (egoId) => {
+    const out = new Set([norm(egoId)]);
+    const label = norm(snap.ego?.nodes?.[egoId]?.label);
+    if (label) {
+      out.add(label);
+      ocNodes.forEach((n) => { if (norm(n.label) === label) out.add(norm(n.id)); });
+    }
+    return out;
+  };
+  const fromSet = idsFor(eg.from);
+  const toSet = idsFor(eg.to);
+  const labelOf = (id) => norm(ocNodes.find((n) => n.id === id)?.label);
+  return edges.find((e) => (fromSet.has(norm(e.from)) || fromSet.has(labelOf(e.from)))
+    && (toSet.has(norm(e.to)) || toSet.has(labelOf(e.to)))) || null;
+}
+
 function mkOpenOcLabBtn(ctx) {
   const b = el('button', { type: 'button', class: 'ss-btn', style: 'width:100%;margin-top:6px' }, '打开 OC 24参数传播实验室');
   b.addEventListener('click', () => ctx.store.setCat('oc_lab'));
@@ -953,7 +1032,7 @@ function buildTextSection(ca, ctx) {
   const t = ca.ocTexts || {};
   const d = mkDetails('⑥⑦⑧ 文本类别（经历 / 认知账本 / 表达防御）');
   const bio = (t.biography || []).map((b) => `t${b.t ?? '?'} ${b.event || ''}${b.scar ? `（${b.scar}）` : ''}`);
-  d.append(el('div', { class: 'ss-note' }, bio.length ? `经历印记（只读，新增请用传播实验室）：${bio.join('；')}` : '经历印记：暂无'));
+  d.append(el('div', { class: 'ss-note' }, bio.length ? `经历印记（已有记录只读，新增见下方表单）：${bio.join('；')}` : '经历印记：暂无'));
   const knows = el('textarea', { class: 'ss-textarea', rows: '2' }, (t.beliefs?.knows || []).join('\n'));
   const susp = el('textarea', { class: 'ss-textarea', rows: '2' }, (t.beliefs?.suspects || []).join('\n'));
   const blind = el('input', { class: 'ss-input', value: t.beliefs?.blindSpot || '' });
@@ -972,7 +1051,40 @@ function buildTextSection(ca, ctx) {
     voice: { tone: tone.value.trim(), tabooLine: taboo.value.trim() },
     defense: def.value.trim(), weakness: weak.value.trim(), moralNeed: need.value.trim(),
   }, ctx.store, `已写入 OC 权威源：${ca.linkedOcLabel || ca.linkedOcId} 的文本类别`));
-  d.append(sv);
+  d.append(
+    sv,
+    el('div', { class: 'ss-note', style: 'margin-top:4px' },
+      '提示：过长文本按引擎上限截断：voice 80/120字、beliefs 140字、knows/suspects 各8条'),
+  );
+  return d;
+}
+
+function buildAddBioForm(ca, ctx) {
+  const d = mkDetails('＋ 新增经历印记');
+  const ev = el('input', { class: 'ss-input', placeholder: '经历事件（上限 100 字）' });
+  const sc = el('input', { class: 'ss-input', placeholder: '印记/备注（上限 80 字，留空为“新增印记”）' });
+  const btn = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%' }, '添加经历');
+  btn.addEventListener('click', async () => {
+    const event = ev.value.trim();
+    if (!event) { ctx.store.setNotice('请先填写经历事件', 'warn'); return; }
+    try {
+      const r = await fetch('/api/oc-sim/edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          op: 'update_node', nodeId: ca.linkedOcId, propagate: false,
+          addBio: { event, scar: sc.value.trim() },
+        }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || j.ok === false) throw new Error(j.code || `HTTP_${r.status}`);
+      await ctx.store.refresh();
+      ctx.store.setNotice(`已为 ${ca.linkedOcLabel || ca.linkedOcId} 添加经历印记`, 'ok');
+    } catch (e) {
+      ctx.store.setNotice(`OC 权威源保存失败：${e.message}`, 'warn');
+    }
+  });
+  d.append(mkField('事件', ev), mkField('印记/备注', sc), btn);
   return d;
 }
 
@@ -1006,7 +1118,7 @@ export function renderActorCanonicalInspector(actor, snap, ctx) {
     el('div', { class: 'ss-note', style: 'margin-top:10px' },
       `OC 权威源：${ca.linkedOcLabel || ca.linkedOcId}（${ca.linkedOcId}）。以下写入走 /api/oc-sim/edit。`),
   );
-  frag.append(buildParamSection(canon, ca, ctx), buildTextSection(ca, ctx), buildBdiSection(ca), mkOpenOcLabBtn(ctx));
+  frag.append(buildParamSection(canon, ca, ctx), buildTextSection(ca, ctx), buildAddBioForm(ca, ctx), buildBdiSection(ca), mkOpenOcLabBtn(ctx));
   return frag;
 }
 

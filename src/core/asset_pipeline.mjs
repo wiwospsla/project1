@@ -91,3 +91,78 @@ export function auditAssetLibrary(storedAssets = [], studioState = {}, assetSlot
     orphans,
   };
 }
+
+function assetUrlOf(rec) {
+  return rec?.url || (rec?.stored_name ? `/assets/${rec.stored_name}` : '');
+}
+
+function assetIdOf(rec) {
+  return String(rec?.assetId || rec?.asset_id || '');
+}
+
+function stableGuid(assetId, contentHash) {
+  const raw = `${assetId}|${contentHash}`;
+  const bytes = Array.from(raw, (ch) => ch.charCodeAt(0) & 0xff);
+  const k = computeContentKey(bytes);
+  return `guid_${k.slice(0, 16)}`;
+}
+
+// Rich, stably ordered asset index: GUID / contentHash / mime / size / tags / refCount / refs[] / orphan flag.
+export function buildAssetIndex(storedAssets = [], metaMap = {}, studioState = {}, assetSlots = {}) {
+  const refMap = collectAssetReferences(studioState, assetSlots);
+  const list = Array.isArray(storedAssets) ? storedAssets : [];
+  const entries = list.filter(Boolean).map((rec) => {
+    const assetId = assetIdOf(rec);
+    const meta = metaMap?.[assetId] || {};
+    const url = assetUrlOf(rec);
+    const contentHash = String(meta.sha256 || meta.contentKey || rec.contentHash || '');
+    const sizeBytes = Math.max(0, Number(rec.sizeBytes ?? rec.size_bytes ?? meta.sizeBytes ?? 0)) || 0;
+    const refs = [...(refMap.get(url) || [])].sort();
+    const tags = [];
+    if (rec.slot) tags.push(`slot:${rec.slot}`);
+    const mime = String(rec.mime || '');
+    if (mime) tags.push(`kind:${mime.split('/')[0]}`);
+    return {
+      assetId,
+      guid: stableGuid(assetId, contentHash),
+      contentHash,
+      mime,
+      sizeBytes,
+      url,
+      filename: rec.filename || meta.filename || url,
+      tags,
+      refCount: refs.length,
+      refs,
+      orphan: refs.length === 0,
+    };
+  });
+  entries.sort((a, b) => (a.assetId < b.assetId ? -1 : a.assetId > b.assetId ? 1 : 0));
+  return entries;
+}
+
+// Dry-run only GC plan. Referenced assets and keepIds are never listed as deletable.
+export function planOrphanGc(storedAssets = [], studioState = {}, assetSlots = {}, { keepIds = [] } = {}) {
+  const keep = new Set((Array.isArray(keepIds) ? keepIds : []).map(String));
+  const audit = auditAssetLibrary(storedAssets, studioState, assetSlots);
+  const deletable = [];
+  const kept = [];
+  let reclaimBytes = 0;
+  for (const o of audit.orphans) {
+    const id = String(o.assetId);
+    if (keep.has(id)) {
+      kept.push(id);
+    } else {
+      deletable.push(id);
+      reclaimBytes += o.sizeBytes;
+    }
+  }
+  return {
+    ok: true,
+    dryRun: true,
+    deletableIds: deletable.sort(),
+    keptIds: kept.sort(),
+    referencedIds: audit.referenced.map((r) => String(r.assetId)).sort(),
+    reclaimBytes,
+    totalCount: audit.totalCount,
+  };
+}

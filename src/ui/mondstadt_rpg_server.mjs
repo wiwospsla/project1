@@ -132,7 +132,7 @@ import {
 import { buildCanonicalActorProjection } from '../core/canonical_projection.mjs';
 import { buildDispatchDraft } from '../core/material_dispatcher.mjs';
 import { sniffImageDimensions, validateImageDimensions } from '../core/render_arbiter.mjs';
-import { computeContentKey, findDuplicateAsset } from '../core/asset_pipeline.mjs';
+import { computeContentKey, findDuplicateAsset, buildAssetIndex, planOrphanGc } from '../core/asset_pipeline.mjs';
 import { callStructuredLlm } from '../infrastructure/llm_gateway.mjs';
 import { createDiagnostics } from '../infrastructure/diagnostics.mjs';
 import { parseAssetDataUrl, buildAssetAudit } from '../infrastructure/asset_storage.mjs';
@@ -414,6 +414,7 @@ export function createMondstadtRpgServer({
     INSERT INTO uploaded_assets (asset_id, slot, filename, mime, path, created_at)
     VALUES (?, ?, ?, ?, ?, ?)
   `);
+  const deleteAssetRow = db.prepare('DELETE FROM uploaded_assets WHERE asset_id = ?');
   const selectAssetMime = db.prepare('SELECT mime FROM uploaded_assets WHERE path = ?');
   const selectAssets = db.prepare(`
     SELECT asset_id AS assetId, slot, filename, mime, '/assets/' || path AS url, created_at AS createdAt
@@ -1868,7 +1869,50 @@ export function createMondstadtRpgServer({
           sizeBytes: metaMap[a.assetId]?.sizeBytes ?? 0,
         }));
         const studioSt = getKv('unified_studio_state', null) || createEmptyStudioState();
-        return sendJson(response, 200, buildAssetAudit(stored, studioSt, assetSlots));
+        return sendJson(response, 200, {
+          ...buildAssetAudit(stored, studioSt, assetSlots),
+          index: buildAssetIndex(stored, metaMap, studioSt, assetSlots),
+          gcPlan: planOrphanGc(stored, studioSt, assetSlots),
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/assets/gc') {
+        const body = await readBody(request, true);
+        const dryRun = body?.dryRun !== false;
+        const assetIds = Array.isArray(body?.assetIds) ? body.assetIds.map(String) : [];
+        const metaMap = getKv('asset_meta_map', {});
+        const stored = listAssets().map((a) => ({ ...a, sizeBytes: metaMap[a.assetId]?.sizeBytes ?? 0 }));
+        const studioSt = getKv('unified_studio_state', null) || createEmptyStudioState();
+        const plan = planOrphanGc(stored, studioSt, assetSlots);
+        if (dryRun) return sendJson(response, 200, plan);
+        const known = new Set(stored.map((a) => a.assetId));
+        const deletable = new Set(plan.deletableIds);
+        const referenced = assetIds.filter((id) => plan.referencedIds.includes(id));
+        if (referenced.length) {
+          return sendJson(response, 409, { ok: false, code: 'ASSET_REFERENCED', referencedIds: referenced });
+        }
+        const unknown = assetIds.filter((id) => !known.has(id) || !deletable.has(id));
+        if (unknown.length) return sendJson(response, 404, { ok: false, code: 'ASSET_NOT_DELETABLE', assetIds: unknown });
+        const targets = stored.filter((a) => assetIds.includes(a.assetId));
+        const files = [];
+        for (const a of targets) {
+          const safe = safeResolveAssetPath(assetRoot, a.url.slice('/assets/'.length));
+          if (!safe.ok) return sendJson(response, 400, { ok: false, code: 'INVALID_ASSET_PATH', assetId: a.assetId });
+          files.push(safe.path);
+        }
+        const nextMeta = { ...metaMap };
+        transaction(() => {
+          for (const a of targets) {
+            deleteAssetRow.run(a.assetId);
+            delete nextMeta[a.assetId];
+          }
+          setKv('asset_meta_map', nextMeta);
+        });
+        for (const p of files) {
+          try { unlinkSync(p); } catch { /* file already gone; DB row is removed */ }
+        }
+        const reclaimBytes = targets.reduce((n, a) => n + (a.sizeBytes || 0), 0);
+        return sendJson(response, 200, { ok: true, dryRun: false, deletedIds: targets.map((a) => a.assetId), reclaimBytes });
       }
 
       if (method === 'GET' && pathname === '/api/studio/state') {
