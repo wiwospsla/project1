@@ -72,6 +72,7 @@ function initStudioShell() {
   let pendingDraft = null;
   let dispatchMode = '';
   let lastCast = null;
+  let lastVmTrace = null; // persisted so re-renders keep the step trace until cleared / re-run
   let activeLegacyNodes = null;
   let dragState = null;
   // Standalone Iceberg engine results survive store re-renders (diagnosis / replay / per-node explain & evidence).
@@ -690,8 +691,47 @@ function initStudioShell() {
       addB.addEventListener('click', () => store.setSelected('rule_new', 'new'));
       const runB = el('button', { type: 'button', class: 'ss-btn primary' }, '试跑命中规矩');
       runB.addEventListener('click', () => runOp({ op: 'run_vm' }));
-      r.append(addB, runB); head.append(r);
+      r.append(addB, runB);
+      const dbgB = el('button', { type: 'button', class: 'ss-btn' }, '单步调试当前命中');
+      dbgB.addEventListener('click', async () => {
+        const d = await runOp({ op: 'run_vm' });
+        // runOp refreshes/re-renders; set the persisted trace after, then re-render once more.
+        if (d) {
+          lastVmTrace = Array.isArray(d.actionResult?.vmTrace) ? d.actionResult.vmTrace : [];
+          renderRight(store.getState());
+        }
+      });
+      r.append(dbgB); head.append(r);
       panel.append(head);
+
+      const lint = snap.lint;
+      const lintCard = el('div', { class: 'ss-card', style: 'cursor:default;margin-bottom:6px' });
+      lintCard.append(el('strong', { style: 'color:#93c5fd' }, '规矩体检（静态 Lint）'));
+      const issues = lint?.issues || [];
+      if (!issues.length) {
+        lintCard.append(el('div', { class: 'ss-note' }, '体检干净 · 无错误/警告'));
+      } else {
+        lintCard.append(el('div', { class: 'ss-note' }, `共 ${issues.length} 项问题（${lint.ok ? '无阻断错误' : '含错误'}）`));
+        issues.forEach((i) => lintCard.append(el('div', { class: `ss-note${i.level === 'error' ? ' high' : ''}` },
+          `${i.level === 'error' ? '错误' : '警告'} · ${i.code}${i.pageId ? ` · 页 ${i.pageId}` : ''}${i.detail ? ` · ${i.detail}` : ''}`)));
+      }
+      panel.append(lintCard);
+
+      if (lastVmTrace) {
+        const tc = el('div', { class: 'ss-card', style: 'cursor:default;margin-bottom:6px' });
+        tc.append(el('strong', { style: 'color:#fbbf24' }, `单步调试轨迹（${lastVmTrace.length} 步）`));
+        if (!lastVmTrace.length) tc.append(el('div', { class: 'ss-note' }, '本次没有命中规矩，无指令执行。'));
+        lastVmTrace.forEach((t, idx) => {
+          const { op, ok, ...rest } = t || {};
+          const extra = Object.entries(rest).map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' ');
+          tc.append(el('div', { class: `ss-note${ok === false ? ' high' : ''}` },
+            `${idx + 1}. ${op} ${ok === false ? '✗ 失败' : '✓'}${extra ? ` · ${extra}` : ''}`));
+        });
+        const clr = el('button', { type: 'button', class: 'ss-btn' }, '清除轨迹');
+        clr.addEventListener('click', () => { lastVmTrace = null; renderRight(store.getState()); });
+        tc.append(clr);
+        panel.append(tc);
+      }
       (snap.vmMatch?.evaluated || []).forEach((ev) => {
         const hit = snap.vmMatch.winner?.id === ev.id;
         const row = el('div', { class: `ss-note${hit ? ' high' : ''}`, style: 'display:flex;justify-content:space-between;align-items:center' });

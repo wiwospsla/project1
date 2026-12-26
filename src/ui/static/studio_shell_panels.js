@@ -547,6 +547,19 @@ function wmRenderCommit(box, c) {
   box.append(card);
 }
 
+function wmRenderStacked(box, steps) {
+  const card = el('div', { class: 'ss-card', style: 'cursor:default;margin-top:8px' });
+  card.append(el('strong', { style: 'color:#fbbf24' }, '叠加干预 · 逐条增量'));
+  steps.forEach((s) => {
+    const inc = s.incremental || {};
+    const cum = s.cumulative || {};
+    card.append(el('div', { class: 'ss-note' },
+      `第 ${s.step} 条「${String(s.text || '').slice(0, 20)}」（${s.kind === 'event' ? '事件' : '政策'}）增量：张力 ${wmSigned(inc.tension)} · 秩序 ${wmSigned(inc.order)} · 压力 ${wmSigned(inc.stress)} · 拐点 ${wmSigned(inc.flashpointCount)}`
+      + ` ｜ 累计：张力 ${wmSigned(cum.tension)} · 秩序 ${wmSigned(cum.order)}`));
+  });
+  box.append(card);
+}
+
 function wmRenderPrediction(box, d) {
   box.replaceChildren();
   const { baseline, candidate, diff, macroConstraintPreview: mc } = d;
@@ -663,6 +676,42 @@ function renderWorldModelPanel(panel, head, ctx) {
   const injRow = el('div', { class: 'ss-row', style: 'flex-wrap:wrap;align-items:flex-end' });
   injRow.append(fText, fKind, fTicks, previewBtn, commitBtn);
   inj.append(injRow);
+
+  // Stacked-intervention queue (1..5). Empty queue = legacy single-input preview.
+  const WM_QUEUE_MAX = 5;
+  let queue = [];
+  const addQBtn = el('button', { type: 'button', class: 'ss-btn plus', id: 'ss-wm-queue-add' }, '＋ 叠加干预');
+  const clearQBtn = el('button', { type: 'button', class: 'ss-btn', id: 'ss-wm-queue-clear' }, '清空');
+  const saveBranchBtn = el('button', { type: 'button', class: 'ss-btn', id: 'ss-wm-save-branch' }, '存为对照世界线');
+  const chipBox = el('div', { class: 'ss-row', id: 'ss-wm-queue', style: 'flex-wrap:wrap;gap:4px;margin-top:6px' });
+  const renderQueue = () => {
+    chipBox.replaceChildren();
+    queue.forEach((q, i) => {
+      const chip = el('span', { class: 'ss-pill', style: 'display:inline-flex;align-items:center;gap:4px' },
+        `${i + 1}. ${q.kind === 'event' ? '事件' : '政策'}：${q.text.length > 16 ? `${q.text.slice(0, 16)}…` : q.text}`);
+      const x = el('button', { type: 'button', class: 'ss-btn danger', style: 'padding:0 5px', title: '移除此条' }, '×');
+      x.addEventListener('click', () => { queue.splice(i, 1); renderQueue(); });
+      chip.append(x);
+      chipBox.append(chip);
+    });
+    clearQBtn.disabled = !queue.length;
+    addQBtn.textContent = `＋ 叠加干预（${queue.length}/${WM_QUEUE_MAX}）`;
+    previewBtn.textContent = queue.length
+      ? `预览叠加 ${queue.length} 条 · ${ticksSel.value} 拍` : `预览 ${ticksSel.value} 拍发/不发对比`;
+  };
+  ticksSel.addEventListener('change', renderQueue);
+  addQBtn.addEventListener('click', () => {
+    const text = textIn.value.trim();
+    if (!text) { store.setNotice('请先在“内容”里输入要叠加的干预。', 'warn'); return; }
+    if (queue.length >= WM_QUEUE_MAX) { store.setNotice(`最多叠加 ${WM_QUEUE_MAX} 条干预。`, 'warn'); return; }
+    queue.push({ text, kind: kindSel.value });
+    textIn.value = '';
+    renderQueue();
+  });
+  clearQBtn.addEventListener('click', () => { queue = []; renderQueue(); });
+  const qRow = el('div', { class: 'ss-row', style: 'flex-wrap:wrap;margin-top:6px' });
+  qRow.append(addQBtn, clearQBtn, saveBranchBtn);
+  inj.append(qRow, chipBox);
   panel.append(inj);
 
   const resultBox = el('div', { id: 'ss-wm-result', style: 'margin-top:8px' });
@@ -672,12 +721,85 @@ function renderWorldModelPanel(panel, head, ctx) {
 
   const injBody = () => ({ text: textIn.value.trim(), kind: kindSel.value, ticks: Number(ticksSel.value) });
 
+  renderQueue();
+
+  // Non-empty queue sends interventions[]; otherwise the single-input body.
+  const predictBody = () => (queue.length
+    ? { interventions: queue.map((q) => ({ text: q.text, kind: q.kind })), ticks: Number(ticksSel.value) }
+    : injBody());
+
+  // Saved world-model AU branches (compact cards).
+  const branchBox = el('div', { id: 'ss-wm-branches', style: 'margin-top:8px' });
+  const loadBranches = async () => {
+    branchBox.replaceChildren(el('div', { class: 'ss-note' }, '对照世界线加载中…'));
+    try {
+      const r = await wmFetch('GET', '/api/world-model/branches');
+      if (!r.ok) throw new Error(r.data.code || `HTTP_${r.status}`);
+      const list = r.data.branches || [];
+      branchBox.replaceChildren(el('strong', {}, `对照世界线（${list.length}）`));
+      if (!list.length) branchBox.append(el('div', { class: 'ss-note' }, '暂无已保存的对照世界线。'));
+      const grid = el('div', { class: 'ss-grid' });
+      list.forEach((b) => {
+        const c = el('div', { class: 'ss-card', style: 'cursor:default' });
+        c.append(el('strong', { style: 'color:#93c5fd' }, b.label || b.id));
+        c.append(el('div', { class: 'ss-note' }, `第 ${b.baseTick} 拍 → 推演 ${b.ticks} 拍 · 干预 ${(b.interventions || []).length} 条`));
+        const m = b.candidateMacro || {};
+        c.append(el('div', { class: 'ss-note' },
+          `干预后 张力 ${m.tension} · 秩序 ${m.order} · 拐点 ${(b.flashpoints || []).length} 个`));
+        const del = el('button', { type: 'button', class: 'ss-btn danger', style: 'padding:1px 6px' }, '删');
+        del.addEventListener('click', async () => {
+          del.disabled = true;
+          try {
+            const dr = await wmFetch('POST', '/api/world-model/branches/delete', { id: b.id });
+            if (!dr.ok) throw new Error(dr.data.code || `HTTP_${dr.status}`);
+            await loadBranches();
+          } catch (e) {
+            del.disabled = false;
+            store.setNotice(`删除对照世界线失败：${e.message}`, 'warn');
+          }
+        });
+        c.append(del);
+        grid.append(c);
+      });
+      branchBox.append(grid);
+    } catch (e) {
+      branchBox.replaceChildren(el('div', { class: 'ss-note high' }, `对照世界线加载失败：${e.message}`));
+    }
+  };
+  panel.append(branchBox);
+
+  saveBranchBtn.addEventListener('click', async () => {
+    const body = predictBody();
+    if (!queue.length && !body.text) { store.setNotice('请先输入内容或叠加干预再保存。', 'warn'); return; }
+    saveBranchBtn.disabled = true;
+    try {
+      if (hierTick === null) await loadHierarchy();
+      const sentTick = hierTick;
+      const r = await wmFetch('POST', '/api/world-model/branches', { ...body, expectedTick: sentTick });
+      if (r.status === 409) {
+        await loadHierarchy();
+        resultBox.replaceChildren(el('div', { class: 'ss-note high' },
+          `保存被拒绝（STALE_TICK）：本面板基于第 ${sentTick} 拍，世界已推进到第 ${r.data.currentTick} 拍。总览已刷新，请重新预览后再保存。`));
+        store.setNotice('保存失败：世界已推进（STALE_TICK），请重新预览。', 'warn');
+        return;
+      }
+      if (!r.ok) throw new Error(r.data.code || `HTTP_${r.status}`);
+      store.setNotice(`已保存对照世界线「${r.data.branch?.label || ''}」。`, 'ok');
+      await loadBranches();
+    } catch (e) {
+      store.setNotice(`保存对照世界线失败：${e.message}`, 'warn');
+    } finally {
+      saveBranchBtn.disabled = false;
+    }
+  });
+
   previewBtn.addEventListener('click', async () => {
     previewBtn.disabled = true;
     try {
-      const r = await wmFetch('POST', '/api/world-model/predict', injBody());
+      const r = await wmFetch('POST', '/api/world-model/predict', predictBody());
       if (!r.ok) throw new Error(r.data.code || `HTTP_${r.status}`);
       wmRenderPrediction(resultBox, r.data);
+      if (queue.length && Array.isArray(r.data.stackedSteps)) wmRenderStacked(resultBox, r.data.stackedSteps);
     } catch (e) {
       resultBox.replaceChildren(el('div', { class: 'ss-note high' }, `预览失败：${e.message}`));
     } finally {
@@ -773,6 +895,7 @@ function renderWorldModelPanel(panel, head, ctx) {
   decodeBtn.addEventListener('click', () => runPov(decodeBtn, '/api/world-model/decode', true));
 
   loadHierarchy();
+  loadBranches();
   return panel;
 }
 

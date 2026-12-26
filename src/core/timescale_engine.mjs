@@ -452,7 +452,10 @@ export function diffTimescaleStates(baseState, branchState) {
 const phClamp = (v) => Math.max(0, Math.min(100, v));
 const phRound = (v) => Math.round(v * 100) / 100;
 
+const phIsPolicy = (a) => (Array.isArray(a) ? a.some((x) => x?.kind === 'policy') : a?.kind === 'policy');
+
 function phImpulses(action) {
+  if (Array.isArray(action)) return action.flatMap((a) => phImpulses(a));
   if (!action || typeof action !== 'object') return [];
   const delay = Math.max(0, Math.trunc(Number(action.delayTicks) || 0));
   const dT = Number(action.deltaTension) || 0;
@@ -502,7 +505,7 @@ export function predictHierarchy(hier, { ticks = 30, action = null, residualThre
     }
     if (residual < thr) cold += 1;
     if (residual >= thr && prevRes < thr) {
-      run = { tick: t, kind: action?.kind === 'policy' ? 'backlash' : (action ? 'shock' : 'drift'), residual, tension: phRound(tension) };
+      run = { tick: t, kind: phIsPolicy(action) ? 'backlash' : (action ? 'shock' : 'drift'), residual, tension: phRound(tension) };
       flashpoints.push(run);
     } else if (residual >= thr && run && residual > run.residual) {
       run.residual = residual;

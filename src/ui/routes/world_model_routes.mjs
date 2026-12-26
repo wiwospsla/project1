@@ -6,6 +6,7 @@ import {
   encodeHierarchy,
   projectFunctionalProxy,
 } from '../../core/world_sim_plus.mjs';
+import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { predictHierarchy } from '../../core/timescale_engine.mjs';
 import { applyMacroConstraints } from '../../core/oc_mind_engine.mjs';
 import { routeResidualToWake } from '../../core/emergence_engine.mjs';
@@ -41,6 +42,71 @@ function wmAction(patch, body) {
     deltaOrder: num(body?.deltaOrder, 0),
     delayTicks: num(body?.delayTicks, 10),
   };
+}
+
+const WM_BRANCH_CAP = 16;
+const wmIsBranch = (br) => br?.kind === 'world_model';
+const wmBranches = (st) => (Array.isArray(st?.auBranches) ? st.auBranches : []).filter(wmIsBranch);
+
+// Replace only world_model entries in auBranches; other AU branches stay untouched. Bumps studioRev like studio_routes.
+function wmSaveBranches(ctx, st, wm) {
+  const others = (Array.isArray(st.auBranches) ? st.auBranches : []).filter((br) => !wmIsBranch(br));
+  const studioRev = Number(st.studioRev || 0) + 1;
+  ctx.setKv('unified_studio_state', { ...st, auBranches: [...others, ...wm], studioRev });
+}
+
+const r2 = (v) => Math.round(v * 100) / 100;
+const wmDiff = (c, b) => ({
+  tension: r2(c.finalMacro.tension - b.finalMacro.tension),
+  order: r2(c.finalMacro.order - b.finalMacro.order),
+  stress: r2(c.finalMacro.stress - b.finalMacro.stress),
+});
+
+// Shared predict pipeline: baseline vs cumulative interventions, plus per-step stackedSteps.
+function wmRun(body, simCur, ocGraph) {
+  const raw = Array.isArray(body?.interventions) && body.interventions.length
+    ? body.interventions.slice(0, 8).filter((it) => it && typeof it === 'object')
+    : [body || {}];
+  const items = [];
+  for (const it of raw) {
+    const text = typeof it.text === 'string' ? it.text.trim() : '';
+    const patch = text ? parseTextToCausalPatch(text, simCur) : null;
+    if (patch && !patch.ok) return { ok: false, status: 400, error: patch };
+    items.push({ text, patch, action: wmAction(patch, it) });
+  }
+  const ticks = Number(body?.ticks) || 30;
+  const residualThreshold = Number(body?.residualThreshold) || 14;
+  const hier = encodeHierarchy(simCur, ocGraph);
+  const baseline = predictHierarchy(hier, { ticks, action: null, residualThreshold });
+  if (!baseline.ok) return { ok: false, status: 400, error: baseline };
+  const actions = items.map((it) => it.action);
+  const candidate = predictHierarchy(hier, { ticks, action: actions.length === 1 ? actions[0] : actions, residualThreshold });
+  const horizon = wmHorizon(body?.ticks, 30, actions[actions.length - 1], candidate);
+  const diff = {
+    ...wmDiff(candidate, baseline),
+    flashpoints: candidate.flashpoints,
+    baselineFlashpointCount: baseline.flashpoints.length,
+    unfoldRequests: candidate.unfoldRequests,
+    skippedColdRatio: candidate.skippedColdRatio,
+    skippedColdRatioDelta: r2(candidate.skippedColdRatio - baseline.skippedColdRatio),
+  };
+  let prev = { tension: 0, order: 0, stress: 0, flashpointCount: baseline.flashpoints.length };
+  const stackedSteps = [];
+  for (let i = 0; i < items.length; i++) {
+    const pred = i === items.length - 1 ? candidate : predictHierarchy(hier, { ticks, action: actions.slice(0, i + 1), residualThreshold });
+    const cum = { ...wmDiff(pred, baseline), flashpointCount: pred.flashpoints.length };
+    stackedSteps.push({
+      step: i + 1, text: items[i].text, kind: items[i].action.kind,
+      cumulative: cum,
+      incremental: {
+        tension: r2(cum.tension - prev.tension), order: r2(cum.order - prev.order),
+        stress: r2(cum.stress - prev.stress), flashpointCount: cum.flashpointCount - prev.flashpointCount,
+      },
+    });
+    prev = cum;
+  }
+  const interventions = items.map((it) => ({ text: it.text, ...it.action }));
+  return { ok: true, patch: items[0].patch, baseline, candidate, diff, stackedSteps, horizon, interventions };
 }
 
 // Honest horizon report: the engine clamps ticks to 1..100 and silently ignores impulses that land past the horizon.
@@ -130,36 +196,60 @@ export async function handleWorldModelRoute({ method, pathname, request, respons
   if (method === 'POST' && pathname === '/api/world-model/predict') {
     const body = await readBody(request, true);
     const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-    const ocGraph = getOcGraph();
-    const rawText = typeof body?.text === 'string' ? body.text.trim() : '';
-    const patch = rawText ? parseTextToCausalPatch(rawText, simCur) : null;
-    if (patch && !patch.ok) { sendJson(response, 400, patch); return true; }
-    const ticks = Number(body?.ticks) || 30;
-    const residualThreshold = Number(body?.residualThreshold) || 14;
-    const hier = encodeHierarchy(simCur, ocGraph);
-    const baseline = predictHierarchy(hier, { ticks, action: null, residualThreshold });
-    if (!baseline.ok) { sendJson(response, 400, baseline); return true; }
-    const action = wmAction(patch, body);
-    const candidate = predictHierarchy(hier, { ticks, action, residualThreshold });
-    const horizon = wmHorizon(body?.ticks, 30, action, candidate);
-    const r2 = (v) => Math.round(v * 100) / 100;
-    const diff = {
-      tension: r2(candidate.finalMacro.tension - baseline.finalMacro.tension),
-      order: r2(candidate.finalMacro.order - baseline.finalMacro.order),
-      stress: r2(candidate.finalMacro.stress - baseline.finalMacro.stress),
-      flashpoints: candidate.flashpoints,
-      baselineFlashpointCount: baseline.flashpoints.length,
-      unfoldRequests: candidate.unfoldRequests,
-      skippedColdRatio: candidate.skippedColdRatio,
-      skippedColdRatioDelta: r2(candidate.skippedColdRatio - baseline.skippedColdRatio),
-    };
-    const mc = applyMacroConstraints(ocGraph, wmMacroState(candidate), { dryRun: true });
+    const run = wmRun(body, simCur, getOcGraph());
+    if (!run.ok) { sendJson(response, run.status, run.error); return true; }
+    const { patch, baseline, candidate, diff, stackedSteps, horizon } = run;
+    const mc = applyMacroConstraints(getOcGraph(), wmMacroState(candidate), { dryRun: true });
     const { graph: dryGraph, ...macroConstraintPreview } = mc;
     void dryGraph;
     sendJson(response, 200, {
-      ok: true, patch, baseline, candidate, diff, macroConstraintPreview,
+      ok: true, patch, baseline, candidate, diff, stackedSteps, macroConstraintPreview,
       horizon, delayExceedsHorizon: horizon.delayExceedsHorizon,
     });
+    return true;
+  }
+
+  if (pathname === '/api/world-model/branches' && method === 'GET') {
+    const st = getKv('unified_studio_state', null) || createEmptyStudioState();
+    sendJson(response, 200, { ok: true, branches: wmBranches(st) });
+    return true;
+  }
+
+  if (pathname === '/api/world-model/branches' && method === 'POST') {
+    const body = await readBody(request, true);
+    const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
+    if (body?.expectedTick !== undefined && Number(body.expectedTick) !== simCur.tick) {
+      sendJson(response, 409, { ok: false, code: 'STALE_TICK', currentTick: simCur.tick });
+      return true;
+    }
+    const run = wmRun(body, simCur, getOcGraph());
+    if (!run.ok) { sendJson(response, run.status, run.error); return true; }
+    const st = getKv('unified_studio_state', null) || createEmptyStudioState();
+    const old = wmBranches(st);
+    const id = `wm_${simCur.tick}_${Date.now().toString(36)}${old.length}`;
+    const label = String(body?.label || '').trim().slice(0, 48) || `世界模型分支_${old.length + 1}`;
+    const branch = {
+      id, kind: 'world_model', label, baseTick: simCur.tick, ticks: run.horizon.ticks, interventions: run.interventions,
+      baselineMacro: run.baseline.finalMacro, candidateMacro: run.candidate.finalMacro, diff: run.diff,
+      flashpoints: run.candidate.flashpoints, coldSkipRate: run.candidate.skippedColdRatio,
+    };
+    const wm = [...old, branch].slice(-WM_BRANCH_CAP);
+    wmSaveBranches(ctx, st, wm);
+    sendJson(response, 200, { ok: true, branch, branches: wm });
+    return true;
+  }
+
+  const wmDeleteId = (method === 'DELETE' && pathname === '/api/world-model/branches')
+    ? String(new URL(request.url, 'http://localhost').searchParams.get('id') || '')
+    : null;
+  if (wmDeleteId !== null || (method === 'POST' && pathname === '/api/world-model/branches/delete')) {
+    const id = wmDeleteId !== null ? wmDeleteId : String((await readBody(request, true))?.id || '');
+    const st = getKv('unified_studio_state', null) || createEmptyStudioState();
+    const old = wmBranches(st);
+    if (!id || !old.some((br) => br.id === id)) { sendJson(response, 404, { ok: false, code: 'BRANCH_NOT_FOUND' }); return true; }
+    const wm = old.filter((br) => br.id !== id);
+    wmSaveBranches(ctx, st, wm);
+    sendJson(response, 200, { ok: true, deleted: id, branches: wm });
     return true;
   }
 
