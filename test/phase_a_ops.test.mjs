@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  checkpointSqlite, backupSqlite, listSqliteBackups, verifySqliteBackup, restoreSqliteBackup,
+  checkpointSqlite, maybeAutoCheckpoint, backupSqlite, listSqliteBackups, verifySqliteBackup, restoreSqliteBackup,
 } from '../src/infrastructure/sqlite_ops.mjs';
 import { createMondstadtRpgServer } from '../src/ui/mondstadt_rpg_server.mjs';
 
@@ -31,6 +31,28 @@ test('checkpointSqlite truncates WAL and rejects bad mode', () => {
   assert.equal(checkpointSqlite(db, 'BOGUS; DROP').ok, false);
   const mem = new DatabaseSync(':memory:');
   assert.doesNotThrow(() => checkpointSqlite(mem));
+  mem.close();
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('maybeAutoCheckpoint skips below threshold, truncates WAL at/above it, and skips :memory:', () => {
+  const dir = tmp();
+  const { db, path } = makeDb(dir, 200);
+  db.exec('PRAGMA wal_autocheckpoint = 0;');
+  for (let i = 0; i < 200; i += 1) db.prepare('INSERT INTO t (v) VALUES (?)').run('x'.repeat(400));
+  const walBytes = statSync(`${path}-wal`).size;
+  assert.ok(walBytes > 0);
+  const skipped = maybeAutoCheckpoint(db, path, { thresholdBytes: walBytes + 1024 * 1024 });
+  assert.equal(skipped.ran, false);
+  assert.equal(statSync(`${path}-wal`).size, walBytes);
+  const ran = maybeAutoCheckpoint(db, path, { thresholdBytes: walBytes, mode: 'TRUNCATE' });
+  assert.equal(ran.ran, true);
+  assert.equal(ran.ok, true);
+  assert.ok(ran.walBytesAfter < walBytes);
+  const mem = new DatabaseSync(':memory:');
+  const m = maybeAutoCheckpoint(mem, ':memory:', { thresholdBytes: 0 });
+  assert.equal(m.ran, false);
   mem.close();
   db.close();
   rmSync(dir, { recursive: true, force: true });

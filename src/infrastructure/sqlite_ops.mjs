@@ -39,6 +39,24 @@ export function checkpointSqlite(db, mode = 'TRUNCATE') {
   }
 }
 
+function walSize(dbPath) {
+  if (!dbPath || dbPath === ':memory:') return 0;
+  try {
+    return statSync(`${dbPath}-wal`).size;
+  } catch {
+    return 0;
+  }
+}
+
+export function maybeAutoCheckpoint(db, dbPath, { thresholdBytes = 1024 * 1024, mode = 'TRUNCATE' } = {}) {
+  const walBytesBefore = walSize(dbPath);
+  if (walBytesBefore < thresholdBytes || walBytesBefore === 0) {
+    return { ok: true, ran: false, walBytesBefore, walBytesAfter: walBytesBefore, checkpoint: null };
+  }
+  const checkpoint = checkpointSqlite(db, mode);
+  return { ok: checkpoint.ok, ran: true, walBytesBefore, walBytesAfter: walSize(dbPath), checkpoint };
+}
+
 function removeIfExists(path) {
   try {
     unlinkSync(path);

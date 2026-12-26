@@ -151,16 +151,15 @@ function initStudioShell() {
     const spec = findLegacyPanelById(cat);
     const wantIds = new Set();
     if (spec) wantIds.add(spec.id);
-    if (cat === 'deduce') wantIds.add('oc_lab');
-    if (cat === 'rules') wantIds.add('story_process');
     for (const ps of LEGACY_DOM_PANELS) {
       const node = L.panels[ps.id];
       if (!node) continue;
       if (wantIds.has(ps.id)) {
         if (node.parentNode !== legacySlot) legacySlot.append(node);
         node.hidden = false;
-      } else if (node.parentNode !== legacyHome) {
-        legacyHome.append(node);
+      } else {
+        if (node.parentNode !== legacyHome) legacyHome.append(node);
+        node.hidden = true;
       }
     }
     legacySlot.hidden = wantIds.size === 0;

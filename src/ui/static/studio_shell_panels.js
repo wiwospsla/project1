@@ -528,6 +528,10 @@ function wmSummaryCard(title, fin, fp, extra) {
 
 // Last committed summary lives at module level so the panel rebuilt by store.refresh() can still show what changed.
 let wmLastCommit = null;
+// Queued stacked interventions and the last prediction also live at module level, so store.refresh()
+// (e.g. after saving a comparison branch) keeps the queue chips and the baseline-vs-candidate cards.
+let wmQueue = [];
+let wmLastPredict = null; // { data, stacked }
 
 function wmHorizonWarn(d) {
   if (!d?.delayExceedsHorizon) return null;
@@ -679,7 +683,7 @@ function renderWorldModelPanel(panel, head, ctx) {
 
   // Stacked-intervention queue (1..5). Empty queue = legacy single-input preview.
   const WM_QUEUE_MAX = 5;
-  let queue = [];
+  const queue = wmQueue; // shared module-level array: mutate in place, never reassign
   const addQBtn = el('button', { type: 'button', class: 'ss-btn plus', id: 'ss-wm-queue-add' }, '＋ 叠加干预');
   const clearQBtn = el('button', { type: 'button', class: 'ss-btn', id: 'ss-wm-queue-clear' }, '清空');
   const saveBranchBtn = el('button', { type: 'button', class: 'ss-btn', id: 'ss-wm-save-branch' }, '存为对照世界线');
@@ -708,7 +712,7 @@ function renderWorldModelPanel(panel, head, ctx) {
     textIn.value = '';
     renderQueue();
   });
-  clearQBtn.addEventListener('click', () => { queue = []; renderQueue(); });
+  clearQBtn.addEventListener('click', () => { queue.length = 0; renderQueue(); });
   const qRow = el('div', { class: 'ss-row', style: 'flex-wrap:wrap;margin-top:6px' });
   qRow.append(addQBtn, clearQBtn, saveBranchBtn);
   inj.append(qRow, chipBox);
@@ -716,7 +720,10 @@ function renderWorldModelPanel(panel, head, ctx) {
 
   const resultBox = el('div', { id: 'ss-wm-result', style: 'margin-top:8px' });
   if (wmLastCommit) wmRenderCommit(resultBox, wmLastCommit);
-  else resultBox.append(el('div', { class: 'ss-note' }, '输入内容后点击预览，这里显示不发/发的对比。'));
+  else if (wmLastPredict) {
+    wmRenderPrediction(resultBox, wmLastPredict.data);
+    if (Array.isArray(wmLastPredict.stacked)) wmRenderStacked(resultBox, wmLastPredict.stacked);
+  } else resultBox.append(el('div', { class: 'ss-note' }, '输入内容后点击预览，这里显示不发/发的对比。'));
   panel.append(resultBox);
 
   const injBody = () => ({ text: textIn.value.trim(), kind: kindSel.value, ticks: Number(ticksSel.value) });
@@ -798,8 +805,11 @@ function renderWorldModelPanel(panel, head, ctx) {
     try {
       const r = await wmFetch('POST', '/api/world-model/predict', predictBody());
       if (!r.ok) throw new Error(r.data.code || `HTTP_${r.status}`);
+      const stacked = queue.length && Array.isArray(r.data.stackedSteps) ? r.data.stackedSteps : null;
+      wmLastCommit = null;
+      wmLastPredict = { data: r.data, stacked };
       wmRenderPrediction(resultBox, r.data);
-      if (queue.length && Array.isArray(r.data.stackedSteps)) wmRenderStacked(resultBox, r.data.stackedSteps);
+      if (stacked) wmRenderStacked(resultBox, stacked);
     } catch (e) {
       resultBox.replaceChildren(el('div', { class: 'ss-note high' }, `预览失败：${e.message}`));
     } finally {
@@ -827,6 +837,7 @@ function renderWorldModelPanel(panel, head, ctx) {
       if (!r.ok) throw new Error(r.data.code || `HTTP_${r.status}`);
       const d = r.data;
       // Save BEFORE refresh: store.refresh() rebuilds this panel, and the new panel reads wmLastCommit.
+      wmLastPredict = null;
       wmLastCommit = {
         tick: d.sim?.tick,
         text: injBody().text.slice(0, 24),

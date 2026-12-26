@@ -125,7 +125,7 @@ import {
 } from '../core/studio_rp_bridge.mjs';
 import { callStructuredLlm } from '../infrastructure/llm_gateway.mjs';
 import { createDiagnostics } from '../infrastructure/diagnostics.mjs';
-import { listSqliteBackups } from '../infrastructure/sqlite_ops.mjs';
+import { checkpointSqlite, listSqliteBackups, maybeAutoCheckpoint } from '../infrastructure/sqlite_ops.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -283,6 +283,13 @@ export function createMondstadtRpgServer({
   const assetRoot = resolve(assetsDir);
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA wal_autocheckpoint = 200;');
+  let autoCpRes = null;
+  try {
+    autoCpRes = maybeAutoCheckpoint(db, dbPath, { thresholdBytes: 1024 * 1024, mode: 'TRUNCATE' });
+  } catch {
+    autoCpRes = null;
+  }
   db.exec('CREATE TABLE IF NOT EXISTS rp_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);');
   db.exec(`
     CREATE TABLE IF NOT EXISTS uploaded_assets (
@@ -537,7 +544,7 @@ export function createMondstadtRpgServer({
       uptimeSec: Math.round((Date.now() - startedAt) / 1000),
       nodeVersion: process.version,
       pid: process.pid,
-      db: { path: dbPath, integrity, walBytes, tables },
+      db: { path: dbPath, integrity, walBytes, tables, walAutocheckpoint: 200, autoCheckpointRan: Boolean(autoCpRes?.ran) },
       llm: { configured: Boolean(key && base), baseUrlPresent: Boolean(base), model: process.env.P1_LLM_MODEL || '' },
       routes: { safeMode: process.env.P1_SAFE_MODE === '1' },
       backupsCount: listSqliteBackups(backupDir).length
@@ -1310,6 +1317,11 @@ export function createMondstadtRpgServer({
       stopPromise = new Promise((resolveStop, reject) => {
         function finish(error) {
           try {
+            try {
+              checkpointSqlite(db, 'TRUNCATE');
+            } catch {
+              // Best effort: a failed checkpoint must not block close.
+            }
             db.close();
           } catch (closeError) {
             return reject(error ?? closeError);
