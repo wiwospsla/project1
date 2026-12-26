@@ -19,6 +19,13 @@ export function createStageAudio() {
   let muted = false;
   let volume = 0.35;
   let activeVoices = []; // Array<{ stopAt, node }>
+  const buses = { master: 0.7, bgm: 0.6, sfx: 0.8, ambience: 0.5 };
+  const busMuted = { master: false, bgm: false, sfx: false, ambience: false };
+  const ducking = { active: false, depth: 0.35, holdMs: 320 };
+  let duckTimer = null;
+  let bgmBus = null;
+  let sfxBus = null;
+  let ambienceBus = null;
   const lastCueTs = new Map();
 
   function ensureCtx() {
@@ -28,8 +35,13 @@ export function createStageAudio() {
     if (!ctx) {
       ctx = new AudioCtx();
       master = ctx.createGain();
-      master.gain.value = muted ? 0 : volume;
+      master.gain.value = muted || busMuted.master ? 0 : volume * buses.master;
       master.connect(ctx.destination);
+      bgmBus = ctx.createGain();
+      sfxBus = ctx.createGain();
+      ambienceBus = ctx.createGain();
+      for (const b of [bgmBus, sfxBus, ambienceBus]) b.connect(master);
+      applyBusGains();
       const len = ctx.sampleRate * 2;
       noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
       const data = noiseBuf.getChannelData(0);
@@ -39,6 +51,60 @@ export function createStageAudio() {
       ctx.resume().catch(() => {});
     }
     return ctx;
+  }
+
+  // bgmBus feeds master (which already applies volume * buses.master).
+  function bgmBusGain() {
+    if (muted || busMuted.master || busMuted.bgm) return 0;
+    return buses.bgm * (ducking.active ? ducking.depth : 1);
+  }
+
+  // bgmEl bypasses the Web Audio graph, so apply volume and master explicitly.
+  function effectiveBgmGain() {
+    return bgmBusGain() * volume * buses.master;
+  }
+
+  function applyBusGains() {
+    if (master) master.gain.value = muted || busMuted.master ? 0 : volume * buses.master;
+    if (bgmBus) bgmBus.gain.value = bgmBusGain();
+    if (sfxBus) sfxBus.gain.value = busMuted.sfx ? 0 : buses.sfx;
+    if (ambienceBus) ambienceBus.gain.value = busMuted.ambience ? 0 : buses.ambience;
+    if (bgmEl) bgmEl.volume = effectiveBgmGain();
+  }
+
+  function setBusGain(busName, value) {
+    if (!Object.prototype.hasOwnProperty.call(buses, busName)) return;
+    const v = Number(value);
+    if (!Number.isFinite(v)) return;
+    buses[busName] = Math.max(0, Math.min(1, v));
+    applyBusGains();
+  }
+
+  function setBusMuted(busName, flag) {
+    if (!Object.prototype.hasOwnProperty.call(busMuted, busName)) return;
+    busMuted[busName] = Boolean(flag);
+    applyBusGains();
+  }
+
+  function clearDuckTimer() {
+    if (duckTimer) { clearTimeout(duckTimer); duckTimer = null; }
+  }
+
+  function triggerDuck(depth = 0.35, holdMs = 320) {
+    if (muted || busMuted.master) return;
+    const d = Number(depth);
+    const h = Number(holdMs);
+    ducking.depth = Number.isFinite(d) ? Math.max(0, Math.min(1, d)) : 0.35;
+    ducking.holdMs = Number.isFinite(h) ? Math.max(0, h) : 320;
+    ducking.active = true;
+    applyBusGains();
+    clearDuckTimer();
+    duckTimer = setTimeout(() => {
+      duckTimer = null;
+      ducking.active = false;
+      applyBusGains();
+    }, ducking.holdMs);
+    if (duckTimer && typeof duckTimer.unref === 'function') duckTimer.unref();
   }
 
   function canPlayCue(key) {
@@ -68,9 +134,8 @@ export function createStageAudio() {
   function setConfig({ muted: m, volume: v } = {}) {
     if (m !== undefined) muted = Boolean(m);
     if (Number.isFinite(Number(v))) volume = Math.max(0, Math.min(1, Number(v)));
-    if (master) master.gain.value = muted ? 0 : volume;
+    applyBusGains();
     if (muted && ambienceGain) ambienceGain.gain.value = 0;
-    if (bgmEl) bgmEl.volume = muted ? 0 : volume;
   }
 
   function updateAmbience(mode = 'dust', intensity = 0.3) {
@@ -92,7 +157,7 @@ export function createStageAudio() {
       ambienceGain.gain.value = 0;
       src.connect(filter);
       filter.connect(ambienceGain);
-      ambienceGain.connect(master);
+      ambienceGain.connect(ambienceBus || master);
       src.start();
       ambienceNode = { src, filter };
     } else {
@@ -115,7 +180,7 @@ export function createStageAudio() {
       if (bgmEl) bgmEl.pause();
       bgmEl = new Audio(clean);
       bgmEl.loop = true;
-      bgmEl.volume = muted ? 0 : volume;
+      bgmEl.volume = effectiveBgmGain();
       bgmUrl = clean;
     }
     if (playing && !muted) bgmEl.play().catch(() => {});
@@ -124,6 +189,7 @@ export function createStageAudio() {
 
   function playDoorCreak() {
     if (!canPlayCue('door')) return;
+    triggerDuck(0.35, 360);
     const c = ensureCtx();
     if (!c) return;
     const osc = c.createOscillator();
@@ -140,7 +206,7 @@ export function createStageAudio() {
     g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + 0.62);
     osc.connect(flt);
     flt.connect(g);
-    g.connect(master);
+    g.connect(sfxBus || master);
     registerVoice(osc, 0.65);
     osc.start();
     osc.stop(c.currentTime + 0.65);
@@ -148,6 +214,7 @@ export function createStageAudio() {
 
   function playPulse() {
     if (!canPlayCue('pulse')) return;
+    triggerDuck(0.4, 300);
     const c = ensureCtx();
     if (!c) return;
     const osc = c.createOscillator();
@@ -159,7 +226,7 @@ export function createStageAudio() {
     g.gain.linearRampToValueAtTime(0.32, c.currentTime + 0.03);
     g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + 0.45);
     osc.connect(g);
-    g.connect(master);
+    g.connect(sfxBus || master);
     registerVoice(osc, 0.48);
     osc.start();
     osc.stop(c.currentTime + 0.48);
@@ -167,6 +234,7 @@ export function createStageAudio() {
 
   function playTickClick() {
     if (!canPlayCue('click')) return;
+    triggerDuck(0.8, 120);
     const c = ensureCtx();
     if (!c) return;
     const osc = c.createOscillator();
@@ -177,13 +245,15 @@ export function createStageAudio() {
     g.gain.setValueAtTime(0.14, c.currentTime);
     g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + 0.055);
     osc.connect(g);
-    g.connect(master);
+    g.connect(sfxBus || master);
     registerVoice(osc, 0.06);
     osc.start();
     osc.stop(c.currentTime + 0.06);
   }
 
   function dispose() {
+    clearDuckTimer();
+    ducking.active = false;
     if (bgmEl) { bgmEl.pause(); bgmEl = null; }
     for (const v of activeVoices) { try { v.node.stop(); } catch {} }
     activeVoices = [];
@@ -191,6 +261,10 @@ export function createStageAudio() {
     ambienceNode = null;
     if (ctx) { try { ctx.close(); } catch {} }
     ctx = null;
+    master = null;
+    bgmBus = null;
+    sfxBus = null;
+    ambienceBus = null;
   }
 
   function getStats() {
@@ -199,7 +273,18 @@ export function createStageAudio() {
     return { activeVoices: live, maxVoices: MAX_ACTIVE_VOICES, cooldownMs: MIN_CUE_COOLDOWN_MS, hasBgm: Boolean(bgmUrl) };
   }
 
+  function getAudioStatus() {
+    const t = ctx ? ctx.currentTime : 0;
+    const live = activeVoices.filter((v) => v.stopAt > t).length;
+    return {
+      ready: Boolean(ctx), clockSec: getClockSeconds(), activeVoices: live, maxVoices: MAX_ACTIVE_VOICES,
+      muted, bgmPlaying: Boolean(bgmEl && !bgmEl.paused), buses: { ...buses }, busMuted: { ...busMuted },
+      duckingActive: ducking.active,
+    };
+  }
+
   return {
+    setBusGain, setBusMuted, triggerDuck, getAudioStatus,
     setConfig, updateAmbience, setBgmUrl, getClockSeconds,
     playDoorCreak, playPulse, playTickClick, getStats, dispose,
   };

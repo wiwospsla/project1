@@ -362,6 +362,46 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
     bgmRow.append(bgmIn, bgmPlay, bgmStop);
     panel.append(bgmRow);
 
+    // Multi-bus mixer desk
+    const mixCard = el('div', { class: 'ss-card', style: 'cursor:default;margin-bottom:8px' });
+    mixCard.append(el('strong', {}, '独立音频多总线混音台（Master / BGM / SFX / 环境 · 闪避）'));
+    const mixRow = el('div', { class: 'ss-row', style: 'flex-wrap:wrap;margin-top:6px' });
+    const mixStatus = el('div', { class: 'ss-note', style: 'margin-top:6px' });
+    const refreshMix = () => {
+      const st = audio.getAudioStatus();
+      const bs = Object.keys(st.buses)
+        .map((k) => `${k}=${st.buses[k].toFixed(2)}${st.busMuted[k] ? '(静音)' : ''}`).join(' ');
+      mixStatus.textContent = `ready=${st.ready} ｜ voices=${st.activeVoices}/${st.maxVoices} ｜ ` +
+        `ducking=${st.duckingActive} ｜ ${bs}`;
+    };
+    [['master', 'Master'], ['bgm', 'BGM'], ['sfx', 'SFX'], ['ambience', '环境']].forEach(([bus, label]) => {
+      const cell = el('span', { style: 'display:inline-flex;gap:4px;align-items:center;margin-right:10px' });
+      const num = el('input', {
+        class: 'ss-input', type: 'number', min: '0', max: '1', step: '0.05',
+        value: String(audio.getAudioStatus().buses[bus]), style: 'width:64px',
+      });
+      num.addEventListener('input', () => { audio.setBusGain(bus, Number(num.value)); refreshMix(); });
+      const mute = el('button', { type: 'button', class: 'ss-btn' }, '静音');
+      mute.addEventListener('click', () => {
+        const next = !audio.getAudioStatus().busMuted[bus];
+        audio.setBusMuted(bus, next);
+        mute.textContent = next ? '取消静音' : '静音';
+        refreshMix();
+      });
+      cell.append(el('span', {}, label), num, mute);
+      mixRow.append(cell);
+    });
+    const duckBtn = el('button', { type: 'button', class: 'ss-btn primary' }, '测试门声闪避');
+    duckBtn.addEventListener('click', () => {
+      audio.playDoorCreak();
+      refreshMix();
+      setTimeout(refreshMix, 420);
+    });
+    mixRow.append(duckBtn);
+    refreshMix();
+    mixCard.append(mixRow, mixStatus);
+    panel.append(mixCard);
+
     const aud = getAssetAudit();
     if (aud) {
       const kb = ((aud.gcPlan?.reclaimBytes ?? aud.orphanBytes ?? 0) / 1024).toFixed(1);
