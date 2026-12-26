@@ -169,22 +169,72 @@ export function createStageAudio() {
   }
 
   // Local uploaded audio file rail (BGM / custom SFX URLs)
-  function setBgmUrl(url = '', playing = false) {
+  let crossfading = false;
+  let fadeTimers = [];
+
+  function clearFadeTimer(t) {
+    clearInterval(t);
+    fadeTimers = fadeTimers.filter((x) => x !== t);
+  }
+
+  // Step an <audio> element's volume from its current value to targetFn() over ms; onDone runs at the end.
+  function fadeEl(el, targetFn, ms, onDone) {
+    const steps = Math.max(1, Math.round(ms / 30));
+    const from = Number(el.volume) || 0;
+    let i = 0;
+    const t = setInterval(() => {
+      i += 1;
+      const k = Math.min(1, i / steps);
+      try { el.volume = Math.max(0, Math.min(1, from + (targetFn() - from) * k)); } catch { /* ignore */ }
+      if (k >= 1) { clearFadeTimer(t); if (onDone) onDone(); }
+    }, 30);
+    t.unref?.();
+    fadeTimers.push(t);
+    return t;
+  }
+
+  function fadeOutAndPause(el, ms) {
+    if (!el) return;
+    if (ms <= 0) { try { el.pause(); } catch { /* ignore */ } return; }
+    fadeEl(el, () => 0, ms, () => {
+      try { el.pause(); } catch { /* ignore */ }
+      if (fadeTimers.length === 0) crossfading = false;
+    });
+  }
+
+  function setBgmUrl(url = '', playing = false, { fadeMs = 600 } = {}) {
     if (typeof Audio === 'undefined') return;
     const clean = String(url || '').trim();
+    const ms = Math.max(0, Number(fadeMs) || 0);
     if (!clean) {
-      if (bgmEl) { bgmEl.pause(); bgmEl = null; bgmUrl = ''; }
+      if (bgmEl) { crossfading = ms > 0; fadeOutAndPause(bgmEl, ms); bgmEl = null; bgmUrl = ''; }
       return;
     }
     if (clean !== bgmUrl) {
-      if (bgmEl) bgmEl.pause();
+      const old = bgmEl;
+      if (old) { crossfading = ms > 0; fadeOutAndPause(old, ms); }
       bgmEl = new Audio(clean);
       bgmEl.loop = true;
-      bgmEl.volume = effectiveBgmGain();
+      bgmEl.volume = ms > 0 ? 0 : effectiveBgmGain();
       bgmUrl = clean;
+      if (playing && !muted) {
+        bgmEl.play().catch(() => {});
+        if (ms > 0) {
+          const cur = bgmEl;
+          fadeEl(cur, () => effectiveBgmGain(), ms, () => { if (fadeTimers.length === 0) crossfading = false; });
+        }
+      } else bgmEl.pause();
+      return;
     }
     if (playing && !muted) bgmEl.play().catch(() => {});
     else bgmEl.pause();
+  }
+
+  // Smooth scene-exit fade of the current BGM (keeps the element so it can resume).
+  function playFadeOut(ms = 400) {
+    if (!bgmEl) return;
+    crossfading = true;
+    fadeOutAndPause(bgmEl, Math.max(0, Number(ms) || 0));
   }
 
   function playDoorCreak() {
@@ -254,6 +304,9 @@ export function createStageAudio() {
   function dispose() {
     clearDuckTimer();
     ducking.active = false;
+    for (const t of fadeTimers) clearInterval(t);
+    fadeTimers = [];
+    crossfading = false;
     if (bgmEl) { bgmEl.pause(); bgmEl = null; }
     for (const v of activeVoices) { try { v.node.stop(); } catch {} }
     activeVoices = [];
@@ -279,13 +332,13 @@ export function createStageAudio() {
     return {
       ready: Boolean(ctx), clockSec: getClockSeconds(), activeVoices: live, maxVoices: MAX_ACTIVE_VOICES,
       muted, bgmPlaying: Boolean(bgmEl && !bgmEl.paused), buses: { ...buses }, busMuted: { ...busMuted },
-      duckingActive: ducking.active,
+      duckingActive: ducking.active, crossfading,
     };
   }
 
   return {
     setBusGain, setBusMuted, triggerDuck, getAudioStatus,
-    setConfig, updateAmbience, setBgmUrl, getClockSeconds,
+    setConfig, updateAmbience, setBgmUrl, playFadeOut, getClockSeconds,
     playDoorCreak, playPulse, playTickClick, getStats, dispose,
   };
 }

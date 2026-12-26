@@ -210,6 +210,62 @@ export function buildStudioSnapshot(state) {
   };
 }
 
+const STARTER_ACTORS = [
+  ['oc_wendy', '温迪', '吟游诗人', '以歌谣与玩笑回避正面回答'],
+  ['oc_jean', '琴', '代理团长', '先公务后私情，以条文自持'],
+  ['oc_diluc', '迪卢克', '酒馆主', '冷面寡言，用行动代替解释'],
+];
+const STARTER_SCENES = [['sc_square', '风花广场'], ['sc_angel', '天使的馈赠'], ['sc_pier', '果酒湖栈桥']];
+const STARTER_ICE = [
+  { id: 'ice_famine', label: '北境粮荒', domain: '民生', emergence: 48, surfaceAt: 40, emergeAt: 75, ratePerTick: 2 },
+  { id: 'ice_poem', label: '无名诗签旧约', domain: '旧约', emergence: 35, surfaceAt: 45, emergeAt: 80, ratePerTick: 1 },
+  { id: 'ice_tax', label: '暗巷酒税风声', domain: '暗线', emergence: 62, surfaceAt: 40, emergeAt: 85, ratePerTick: 2 },
+];
+const STARTER_BUNDLES = [
+  ['bnd_open', '风花开幕', '风花广场彩带升起，温迪在人群中试音。'],
+  ['bnd_tavern', '酒馆密谈', '天使的馈赠后厅，迪卢克压低声音谈起酒税。'],
+  ['bnd_pier', '栈桥之约', '果酒湖栈桥，琴带来一份未署名的诗签。'],
+];
+const STARTER_CLIPS = [
+  ['bnd_open', 'trk_visual', 0], ['bnd_tavern', 'trk_event', 3], ['bnd_pier', 'trk_cast', 6],
+];
+
+function loadStarterWindblume(cur) {
+  const actors = {};
+  for (const [id, name, archetype, defense] of STARTER_ACTORS) actors[id] = createActorCard({ id, name, archetype, defense });
+  const scenes = {};
+  STARTER_SCENES.forEach(([id, name], i) => {
+    scenes[id] = createSceneCard({ id, name, occupants: [STARTER_ACTORS[i][0]] });
+  });
+  const keepA = Object.fromEntries(Object.entries(cur.actors || {}).filter(([, a]) => a.name !== '未命名角色'));
+  const keepS = Object.fromEntries(Object.entries(cur.scenes || {}).filter(([, x]) => x.name !== '未命名场景'));
+  let st = {
+    ...cur, actors: { ...keepA, ...actors }, scenes: { ...keepS, ...scenes },
+    activeActorId: 'oc_wendy', activeSceneId: 'sc_square',
+  };
+  const steps = [
+    ...STARTER_ICE.map((node) => ({ op: 'cube_upsert_iceberg', node })),
+    ...STARTER_BUNDLES.map(([id, label, summary]) => ({
+      op: 'cube_upsert_bundle',
+      bundle: {
+        id, label, category: '剧情', form: 'dialogue',
+        triggerFacet: { mode: 'action', summary },
+        artFacet: { label, intro: '淡入', outro: '留痕定格', frames: [], maskFilter: '' },
+      },
+    })),
+    ...STARTER_CLIPS.map(([refId, trackId, startTick]) => ({
+      op: 'cube_place_timeline',
+      placement: { id: `pl_${refId}`, refKind: 'bundle', refId, trackId, startTick, duration: 3 },
+    })),
+  ];
+  for (const stp of steps) {
+    const r = applyCubeOp(st, stp.op, stp);
+    if (!r.ok) return r;
+    st = r.state;
+  }
+  return { ok: true, state: { ...st, lastResult: { kind: 'starter_loaded', preset: 'windblume' } } };
+}
+
 export function applyStudioAction(state, body = {}) {
   const cur = state && state.schema === 'p1.studio_state.v1' ? state : createEmptyStudioState();
   const op = String(body.op || '').trim();
@@ -219,6 +275,7 @@ export function applyStudioAction(state, body = {}) {
   if (op === 'reset_empty') {
     return { ok: true, state: createEmptyStudioState() };
   }
+  if (op === 'load_starter_windblume') return loadStarterWindblume(cur);
   if (op === 'create_actor') {
     const id = String(body.id || `oc_${Object.keys(cur.actors).length + 1}`).replace(/[^a-z0-9_]/gi, '_');
     const card = createActorCard({

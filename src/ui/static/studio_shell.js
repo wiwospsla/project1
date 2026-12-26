@@ -109,6 +109,21 @@ function initStudioShell() {
   const noticeBar = el('div', { class: 'ss-notice', id: 'ss-notice', hidden: '' });
   const body = el('div', { class: 'ss-body' });
   const left = el('aside', { class: 'ss-left', id: 'ss-left', 'aria-label': '功能分类树' });
+  const navSearch = el('input', {
+    type: 'search', class: 'ss-input ss-nav-search', id: 'ss-nav-search',
+    placeholder: '搜索功能… (Ctrl+K)', 'aria-label': '搜索功能',
+  });
+  navSearch.addEventListener('input', applyNavFilter);
+  navSearch.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { navSearch.value = ''; applyNavFilter(); navSearch.blur(); }
+  });
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
+      e.preventDefault();
+      navSearch.focus();
+      navSearch.select();
+    }
+  });
   const center = el('main', { class: 'ss-center', id: 'ss-center' });
   const right = el('aside', { class: 'ss-right', id: 'ss-right', 'aria-label': '属性检查器' });
   const timeline = el('section', { class: 'ss-timeline', id: 'ss-timeline', 'aria-label': '纯摆放剪辑轴' });
@@ -133,7 +148,7 @@ function initStudioShell() {
   transport.append(trLeft, trRight);
   monBox.append(canvas, transport);
 
-  const stageSlot = el('div', { id: 'ss-stage-slot', hidden: '' });
+  const stageSlot = el('div', { class: 'ss-stage-slot', id: 'ss-stage-slot', hidden: '' });
   const cardHost = el('div', { id: 'ss-card-host' });
   center.append(monBox, stageSlot, legacySlot, cardHost);
   center.append(legacyHome);
@@ -402,8 +417,20 @@ function initStudioShell() {
     return '';
   }
 
+  function applyNavFilter() {
+    const q = navSearch.value.trim().toLowerCase();
+    left.querySelectorAll('.ss-tree-group').forEach((grp) => {
+      let shown = 0;
+      grp.querySelectorAll('.ss-tree-item').forEach((item) => {
+        const hit = !q || (item.dataset.label || '').toLowerCase().includes(q);
+        item.hidden = !hit;
+        if (hit) shown += 1;
+      });
+      grp.hidden = shown === 0;
+    });
+  }
   function renderLeft(st) {
-    left.replaceChildren();
+    left.replaceChildren(navSearch);
     NAV_GROUPS.forEach(([title, items]) => {
       const grp = el('div', { class: 'ss-tree-group' });
       grp.append(el('div', { class: 'ss-tree-title' }, title));
@@ -413,12 +440,14 @@ function initStudioShell() {
           class: `ss-tree-item${st.activeCat === id ? ' is-active' : ''}`,
           'data-ss-cat': id,
         });
+        b.dataset.label = lbl;
         b.append(el('span', {}, lbl), el('span', { class: 'ss-tree-badge' }, badgeFor(id, st.snap)));
         b.addEventListener('click', () => store.setCat(id));
         grp.append(b);
       });
       left.append(grp);
     });
+    applyNavFilter();
   }
 
   function renderCenterCards(st) {
@@ -436,6 +465,17 @@ function initStudioShell() {
     if (cat === 'monitor') {
       head.append(el('strong', {}, '快捷操作 · 总览'));
       const r = el('div', { class: 'ss-row' });
+      if ((cube.timelinePlacements || []).length === 0 && Object.keys(cube.icebergNodes || {}).length === 0) {
+        const starter = el('button', {
+          type: 'button', class: 'ss-btn primary', id: 'ss-btn-load-starter', style: 'width:100%;margin-bottom:8px',
+        }, '一键载入风花节可玩示例（3角色 · 3冰山 · 3段剧情轴）');
+        starter.addEventListener('click', async () => {
+          store.setTimelineOpen(true); // open first so the dispatch re-render already shows the clips
+          await runOp({ op: 'load_starter_windblume' });
+          store.setTimelineOpen(true);
+        });
+        r.append(starter);
+      }
       const b1 = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 扔TXT/图');
       b1.addEventListener('click', () => { pendingDraft = null; openDispatchModal(); });
       const b2 = el('button', { type: 'button', class: 'ss-btn' }, '冰山暗线');
@@ -1366,6 +1406,7 @@ function initStudioShell() {
   // Subscribe ONCE to the unified store — zero duplicate state!
   store.subscribe((st) => {
     syncLegacyVisibility(st.activeCat);
+    app.classList.toggle('play-mode-wide', st.activeCat === 'play');
     syncAudio(st.snap);
     const comp = ensureCompositor();
     comp.setStudio(st.snap);
@@ -1377,6 +1418,13 @@ function initStudioShell() {
     guardPanel('右侧属性面板', right, () => renderRight(st));
     if (!dragState) renderTimeline(st);
   });
+
+  // Hero entry buttons route into the real playable stage (play) or the director/monitor (monitor).
+  document.getElementById('btn-enter-stage')?.addEventListener('click', () => {
+    store.setTimelineOpen(false);
+    store.setCat('play');
+  });
+  document.getElementById('btn-enter-director')?.addEventListener('click', () => store.setCat('monitor'));
 
   store.refresh();
 }

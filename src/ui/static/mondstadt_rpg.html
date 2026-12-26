@@ -72,6 +72,11 @@
 </div>
 </div>
 </section>
+<section id="vn-shortcuts" class="vn-shortcuts" hidden aria-label="快捷键说明">
+<div class="vn-shortcuts-card"><strong>快捷键</strong>
+<p>Enter 发送 · 1/2/3 选分支 · Space/点击 翻页 · 滚轮上 回看 · A 自动 · Ctrl 快进 · F8 调试监视 · F9 数据库 · Ctrl+K 搜功能 · Ctrl+S 快存 · Ctrl+Z 撤回</p>
+<button type="button" id="btn-close-shortcuts">关闭</button></div>
+</section>
 <section id="log-drawer" class="vn-drawer" hidden aria-label="剧情回看记录">
 <div class="vn-drawer-card">
 <div class="vn-speaker-row">
@@ -114,6 +119,7 @@
 <div class="vn-viewport">
 <img id="orange-bg" class="vn-bg" alt="当前场景背景" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
 <div class="vn-shade"></div>
+<div id="vn-transition-veil" class="vn-transition-veil" aria-hidden="true"></div>
 <div class="vn-corner-dock" aria-label="固定功能图标坞（可一键直达）">
 <button type="button" id="dock-db" class="dock-btn" title="数据库 (F9)">
 <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
@@ -167,14 +173,19 @@
 <div class="rm-msg-content">
 <div class="vn-speaker-row">
 <span id="orange-mode-badge" class="vn-badge">待启动</span>
-<button type="button" id="sg-mini-hud" class="sg-mini-pill" title="展开/收起 Story Grid 五诫与价值反转">Story Grid · 价值反转</button>
-<button type="button" id="gear-mini-hud" class="sg-mini-pill" title="展开/收起本回合真实齿轮流向与 RPG Maker 开关/事件页">齿轮流向</button>
+<button type="button" id="sg-mini-hud" class="sg-mini-pill" title="展开/收起 Story Grid 五诫与价值反转（Story Grid）">剧作</button>
+<button type="button" id="gear-mini-hud" class="sg-mini-pill" title="展开/收起本回合真实齿轮流向与 RPG Maker 开关/事件页 (F8)">调试(F8)</button>
 <div class="vn-quick-tools" aria-label="RPG 快捷操作">
-<button type="button" id="btn-vn-log" title="回看历史对话">回看</button>
+<button type="button" id="btn-vn-auto" title="自动播放 (A)" aria-pressed="false">自动</button>
+<button type="button" id="btn-vn-skip" title="快进（按住 Ctrl 也可）" aria-pressed="false">快进</button>
+<button type="button" id="btn-vn-speed" title="切换文字速度">语速</button>
+<button type="button" id="btn-vn-log" title="回看历史对话（滚轮上也可）">回看</button>
 <button type="button" id="btn-vn-undo" title="撤销上一回合">撤回</button>
 <button type="button" id="btn-vn-save" title="快存到槽位 1">存1</button>
 <button type="button" id="btn-vn-load" title="读取槽位 1">读1</button>
 <button type="button" id="btn-vn-db" title="打开可视化数据库 (F9)">F9库</button>
+<button type="button" id="btn-vn-help" title="快捷键 (?)">?</button>
+<button type="button" id="btn-vn-offline" title="切换本地秒回（<150ms）与 AI 实时推演">本地秒回</button>
 <span id="vn-toast" class="vn-toast" aria-live="polite"></span>
 </div>
 </div>

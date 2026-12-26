@@ -1,7 +1,7 @@
 // Contract verification: syntax, schema owners, route hygiene, static import routes. Zero deps.
 import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
 import { join, resolve, dirname, relative, posix } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -25,15 +25,41 @@ function walk(dir, exts, out = []) {
 }
 const read = (p) => readFileSync(p, 'utf8').replace(/^\uFEFF/, '');
 
-// 1. syntax (fail fast)
+// 1. syntax (bounded async pool, fail fast on first error)
 const files = ['src', 'scripts', 'test'].flatMap((d) => walk(join(ROOT, d), ['.mjs', '.js']));
-let syntaxOk = 0;
-for (const f of files) {
-  const r = spawnSync(process.execPath, ['--check', f], { encoding: 'utf8' });
-  if (r.status === 0) { syntaxOk++; continue; }
-  fail(`syntax: ${rel(f)}\n${(r.stderr || '').trim()}`);
-  break;
+const SYNTAX_CONCURRENCY = 4;
+function checkSyntax(f) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--check', f], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => resolve({ ok: false, stderr: String(e?.message ?? e) }));
+    child.on('close', (code) => resolve({ ok: code === 0, stderr: err }));
+  });
 }
+let syntaxOk = 0;
+let syntaxFail = null;
+let cursor = 0;
+await new Promise((resolve) => {
+  let active = 0;
+  const pump = () => {
+    if (syntaxFail || cursor >= files.length) { if (active === 0) resolve(); return; }
+    while (active < SYNTAX_CONCURRENCY && !syntaxFail && cursor < files.length) {
+      const f = files[cursor++];
+      active++;
+      checkSyntax(f).then((r) => {
+        active--;
+        if (r.ok) syntaxOk++;
+        else if (!syntaxFail) syntaxFail = { file: f, stderr: r.stderr };
+        pump();
+      });
+    }
+    if (active === 0) resolve();
+  };
+  pump();
+});
+if (syntaxFail) fail(`syntax: ${rel(syntaxFail.file)}\n${(syntaxFail.stderr || '').trim()}`);
 counts.syntax = `${syntaxOk}/${files.length}`;
 
 if (!failures.length) {

@@ -919,6 +919,85 @@ function updateBeatPager() {
     arr.classList.toggle('is-done', !more);
     arr.textContent = typing ? '»' : (twState.idx < total - 1 ? '▼' : '●');
   }
+  scheduleVnAuto();
+}
+
+// Typewriter speed (ms/char), Auto-advance and Skip state for the VN stage.
+const VN_SPEEDS = [[42, '慢'], [22, '中'], [8, '快'], [0, '即时']];
+const VN_SPEED_KEY = 'p1_rp_speed_v1';
+const vnPlay = { speedIdx: 1, auto: false, skip: false, autoTimer: null, skipTimer: null, lastScene: null, veilT: null };
+try {
+  const saved = Number(localStorage.getItem(VN_SPEED_KEY));
+  if (Number.isInteger(saved) && saved >= 0 && saved < VN_SPEEDS.length) vnPlay.speedIdx = saved;
+} catch { /* ignore */ }
+
+const vnHasChoices = () => document.querySelectorAll('#orange-choices button').length > 0;
+
+function scheduleVnAuto() {
+  clearTimeout(vnPlay.autoTimer);
+  vnPlay.autoTimer = null;
+  if (!vnPlay.auto || vnPlay.skip) return;
+  const curBeat = twState.beats[twState.idx] || '';
+  if (twState.shown < curBeat.length || twState.idx >= twState.beats.length - 1 || vnHasChoices()) return;
+  vnPlay.autoTimer = setTimeout(() => {
+    vnPlay.autoTimer = null;
+    if (vnPlay.auto && !vnHasChoices()) advanceVnDialogue();
+  }, 1600);
+}
+
+function setVnToggle(id, on, label) {
+  const b = $(id);
+  if (!b) return;
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  b.classList.toggle('is-on', Boolean(on));
+  if (label) b.textContent = label;
+}
+
+function stopVnSkip() {
+  clearInterval(vnPlay.skipTimer);
+  vnPlay.skipTimer = null;
+  vnPlay.skip = false;
+  setVnToggle('btn-vn-skip', false);
+}
+
+function setVnSkip(on) {
+  if (!on) { stopVnSkip(); scheduleVnAuto(); return; }
+  vnPlay.skip = true;
+  clearTimeout(vnPlay.autoTimer);
+  setVnToggle('btn-vn-skip', true);
+  clearInterval(vnPlay.skipTimer);
+  vnPlay.skipTimer = setInterval(() => {
+    const last = twState.idx >= twState.beats.length - 1;
+    const typing = twState.shown < (twState.beats[twState.idx] || '').length;
+    if (vnHasChoices() || (last && !typing)) { stopVnSkip(); scheduleVnAuto(); return; }
+    advanceVnDialogue();
+  }, 180);
+}
+
+function setVnAuto(on) {
+  vnPlay.auto = Boolean(on);
+  setVnToggle('btn-vn-auto', vnPlay.auto);
+  if (vnPlay.auto && vnPlay.skip) stopVnSkip();
+  scheduleVnAuto();
+}
+
+function cycleVnSpeed() {
+  vnPlay.speedIdx = (vnPlay.speedIdx + 1) % VN_SPEEDS.length;
+  try { localStorage.setItem(VN_SPEED_KEY, String(vnPlay.speedIdx)); } catch { /* ignore */ }
+  syncVnSpeedLabel();
+}
+
+function syncVnSpeedLabel() {
+  const [ms, name] = VN_SPEEDS[vnPlay.speedIdx];
+  setVnToggle('btn-vn-speed', false, `语速 ${ms}ms (${name})`);
+}
+
+function flashVnVeil() {
+  const veil = $('vn-transition-veil');
+  if (!veil) return;
+  veil.classList.add('is-active');
+  clearTimeout(vnPlay.veilT);
+  vnPlay.veilT = setTimeout(() => veil.classList.remove('is-active'), 240);
 }
 
 function startBeatTypewriter() {
@@ -929,6 +1008,14 @@ function startBeatTypewriter() {
   twState.shown = 0;
   box.textContent = '';
   box.scrollTop = 0;
+  const stepMs = VN_SPEEDS[vnPlay.speedIdx][0];
+  if (curBeat && (stepMs === 0 || vnPlay.skip)) {
+    twState.shown = curBeat.length;
+    box.textContent = curBeat;
+    twState.timer = null;
+    updateBeatPager();
+    return;
+  }
   updateBeatPager();
   if (!curBeat) return;
   twState.timer = setInterval(() => {
@@ -939,7 +1026,7 @@ function startBeatTypewriter() {
       twState.timer = null;
       updateBeatPager();
     }
-  }, 26);
+  }, stepMs);
 }
 
 function setVnDialogue(rawText, forceRestart = false) {
@@ -1005,6 +1092,10 @@ function renderLiveOrangeStage(payload) {
   if (vis.playerAvatar && $('player-avatar')) $('player-avatar').src = vis.playerAvatar;
   const locMap = Object.fromEntries((payload?.locations || []).map((l) => [l.id, l.name]));
   const locName = locMap[st.scene] || st.scene || '风花广场';
+  if (st.scene) {
+    if (vnPlay.lastScene !== null && vnPlay.lastScene !== st.scene) flashVnVeil();
+    vnPlay.lastScene = st.scene;
+  }
   if ($('orange-speaker')) {
     $('orange-speaker').textContent = `${turn?.speaker || live.companion || st.companion || '温迪'} · ${locName}`;
   }
@@ -1286,6 +1377,28 @@ function renderRpState(payload) {
     }
   }
 }
+function isRpOffline() {
+  try { return localStorage.getItem('p1_rp_offline_v1') === '1'; } catch { return false; }
+}
+function syncOfflineBtn() {
+  const b = $('btn-vn-offline');
+  if (!b) return;
+  const on = isRpOffline();
+  b.textContent = on ? '本地秒回:开' : 'AI实时';
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  b.style.background = on ? 'var(--gold)' : '';
+  b.style.color = on ? 'var(--bg-void)' : '';
+  b.style.borderColor = on ? 'var(--gold)' : '';
+}
+function initOfflineToggle() {
+  const b = $('btn-vn-offline');
+  if (!b) return;
+  onClick(b, () => {
+    try { localStorage.setItem('p1_rp_offline_v1', isRpOffline() ? '0' : '1'); } catch { /* ignore */ }
+    syncOfflineBtn();
+  });
+  syncOfflineBtn();
+}
 async function sendRpTurn(action = '', delta = {}) {
   const btn = $('btn-rp-send');
   const vnBtn = $('btn-orange-send');
@@ -1301,7 +1414,10 @@ async function sendRpTurn(action = '', delta = {}) {
     if (key) hdrs.Authorization = `Bearer ${key}`;
     const res = await fetch('/api/rp/turn', {
       method: 'POST', headers: hdrs,
-      body: JSON.stringify({ action, delta, llmBaseUrl: key ? llmBaseUrl : '', model }),
+      body: JSON.stringify({
+        action, delta, llmBaseUrl: key ? llmBaseUrl : '', model,
+        offline: delta?.offline !== undefined ? !!delta.offline : isRpOffline(),
+      }),
     });
     const r = await res.json();
     if (!res.ok || !r.ok) throw new Error(r.code || `HTTP ${res.status}`);
@@ -1331,6 +1447,7 @@ function initRpMainline() {
     }));
   }
   initRpgQualityOfLife();
+  initOfflineToggle();
   initProjectHub();
   initWindowSkinAndDrag();
   initVisualDatabase();
@@ -1515,6 +1632,40 @@ function initRpgQualityOfLife() {
       if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); advanceVnDialogue(); }
     });
   }
+  // VN controls: speed / auto / skip / help toggles.
+  syncVnSpeedLabel();
+  if ($('btn-vn-speed')) onClick($('btn-vn-speed'), cycleVnSpeed);
+  if ($('btn-vn-auto')) onClick($('btn-vn-auto'), () => setVnAuto(!vnPlay.auto));
+  if ($('btn-vn-skip')) onClick($('btn-vn-skip'), () => setVnSkip(!vnPlay.skip));
+  const shortcutCard = $('vn-shortcuts');
+  const toggleShortcuts = (force) => {
+    if (!shortcutCard) return;
+    shortcutCard.hidden = typeof force === 'boolean' ? !force : !shortcutCard.hidden;
+  };
+  if ($('btn-vn-help')) onClick($('btn-vn-help'), () => toggleShortcuts());
+  if ($('btn-close-shortcuts')) onClick($('btn-close-shortcuts'), () => toggleShortcuts(false));
+  // Wheel-up on the dialogue box (when already at the top of the text) opens the backlog.
+  const wheelTargets = [$('orange-text'), $('vn-msg-window')].filter(Boolean);
+  for (const node of wheelTargets) {
+    node.addEventListener('wheel', (ev) => {
+      if (ev.deltaY < -20 && node.scrollTop <= 0) { ev.preventDefault(); openLog(); }
+    }, { passive: false });
+  }
+  // Global VN keys: A auto, ? help, F8 gear/variable debug HUD, hold Ctrl = fast-forward while held.
+  document.addEventListener('keydown', (ev) => {
+    const tag = String(ev.target?.tagName || '').toLowerCase();
+    const inField = tag === 'input' || tag === 'textarea' || tag === 'select' || ev.target?.isContentEditable;
+    if (ev.key === 'F8') { ev.preventDefault(); $('gear-mini-hud')?.click(); return; }
+    if (inField || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.key === '?') { ev.preventDefault(); toggleShortcuts(); }
+    else if (ev.key.toLowerCase() === 'a') { ev.preventDefault(); setVnAuto(!vnPlay.auto); }
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Control' && !vnPlay.skip && !ev.repeat) { vnPlay.ctrlHold = true; setVnSkip(true); }
+  });
+  document.addEventListener('keyup', (ev) => {
+    if (ev.key === 'Control' && vnPlay.ctrlHold) { vnPlay.ctrlHold = false; setVnSkip(false); }
+  });
   if ($('btn-close-log')) onClick($('btn-close-log'), () => { if (logDrawer) logDrawer.hidden = true; });
   if ($('btn-vn-undo')) {
     onClick($('btn-vn-undo'), () => post('/api/rp/undo', {}).then((r) => {

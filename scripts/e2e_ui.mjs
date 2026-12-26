@@ -161,6 +161,51 @@ const VIEWS = {
     if (st.hidden !== false) throw new Error(`oc-lab hidden=${st.hidden}`);
     if (!(st.h > 50)) throw new Error(`oc-lab height=${st.h}`);
   },
+  async play_1024() {
+    await send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 640, deviceScaleFactor: 1, mobile: false });
+    try {
+      await sleep(300);
+      await click('#btn-enter-stage');
+      await waitFor('document.querySelector(".ss-tree-item")', 'studio shell tree');
+      const ok = await ev(`(() => { const b = [...document.querySelectorAll('button')]
+        .find((n) => n.textContent.trim() === '开演舞台'); if (b) b.click(); return !!b; })()`);
+      if (!ok) throw new Error('开演舞台 button not found');
+      await waitFor('document.querySelector("#ss-stage-slot #orange-input")', 'stage input in slot');
+      await waitFor('document.querySelector("#orange-choices button")', 'stage choice buttons');
+      await sleep(500);
+      const m = await ev(`(() => { const r = (s) => { const e = document.querySelector(s);
+        return e ? e.getBoundingClientRect().bottom : 99999; };
+        const app = document.querySelector('#ss-app');
+        const wide = !!app && app.classList.contains('play-mode-wide');
+        const hit = (e) => { const b = e.getBoundingClientRect();
+          if (!(b.width > 0 && b.height > 0)) return { ok: false, why: 'zero-size' };
+          const x = b.left + b.width * 0.25; const y = b.top + b.height / 2;
+          const top = document.elementFromPoint(x, y);
+          const by = top ? (top.id || String(top.className || '') || top.tagName) : null;
+          return { ok: !!top && (top === e || e.contains(top)), by, x: Math.round(x), y: Math.round(y),
+            id: e.id || (e.textContent || '').trim().slice(0, 20) };
+        };
+        const targets = [['choicesBtn', document.querySelector('#orange-choices button')],
+          ['input', document.querySelector('#orange-input')], ['send', document.querySelector('#btn-orange-send')]];
+        const occl = targets.map(([k, e]) => [k, e ? hit(e) : { ok: false, why: 'missing' }])
+          .filter(([, v]) => !v.ok);
+        const clipped = [];
+        document.querySelectorAll('.vn-speaker-row').forEach((row) => { const rr = row.getBoundingClientRect();
+          if (!(rr.width > 0 && rr.height > 0)) return;
+          row.querySelectorAll('button').forEach((b) => { const br = b.getBoundingClientRect();
+            if (br.width > 0 && br.right > rr.right + 2) {
+              clipped.push({ id: b.id, right: Math.round(br.right), rowRight: Math.round(rr.right) });
+            } }); });
+        return { vh: window.innerHeight, choices: r('#orange-choices'), input: r('#orange-input'), wide,
+          occl, clipped }; })()`);
+      if (!(m.choices <= m.vh && m.input <= m.vh)) throw new Error(`clipped: ${JSON.stringify(m)}`);
+      if (m.wide !== true) throw new Error(`#ss-app not play-mode-wide: ${JSON.stringify(m)}`);
+      if (m.occl.length) throw new Error(`occluded: ${JSON.stringify(m.occl)}`);
+      if (m.clipped.length) throw new Error(`speaker-row clipped: ${JSON.stringify(m.clipped)}`);
+    } finally {
+      await send('Emulation.clearDeviceMetricsOverride');
+    }
+  },
 };
 
 const tmp = mkdtempSync(join(tmpdir(), 'p1-e2e-ui-'));
@@ -225,5 +270,5 @@ try {
   await sleep(300);
   try { rmSync(tmp, { recursive: true, force: true }); } catch { /* profile may be locked */ }
 }
-console.log(`E2E_UI ${passed}/6 passed`);
-process.exit(passed === 6 && errors.length === 0 ? 0 : 1);
+console.log(`E2E_UI ${passed}/7 passed`);
+process.exit(passed === 7 && errors.length === 0 ? 0 : 1);

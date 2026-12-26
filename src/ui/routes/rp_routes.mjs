@@ -241,7 +241,9 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       : (llmKey ? `Bearer ${llmKey}` : '');
     const targetBase = typeof body?.llmBaseUrl === 'string' && /^https?:\/\//.test(body.llmBaseUrl)
       ? body.llmBaseUrl.replace(/\/+$/, '') : llmBase;
-    if (targetBase && authHdr) {
+    const llmTimeout = Math.min(30000, Math.max(1000,
+      Number(body?.timeoutMs) || Number(process.env.P1_RP_LLM_TIMEOUT_MS) || 4500));
+    if (targetBase && authHdr && body?.offline !== true) {
       const extraHeaders = { Authorization: authHdr };
       if (targetBase.includes(':18911')) extraHeaders['x-nt-project'] = String(body?.projectId || 'p1-rp');
       const llmRes = await callStructuredLlm({
@@ -251,7 +253,7 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
         messages: prompt,
         maxTokens: 900,
         temperature: 0.8,
-        timeoutMs: 25000,
+        timeoutMs: llmTimeout,
         extraHeaders,
       });
       if (llmRes.ok || llmRes.errorCode === 'EMPTY_CONTENT') {
