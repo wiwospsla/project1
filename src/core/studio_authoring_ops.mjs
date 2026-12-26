@@ -210,6 +210,8 @@ export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
       baseline: Number.isFinite(Number(body.baseline)) ? Number(body.baseline) : val,
       value: val,
       tau: Math.max(1, Number(body.tau) || (layer === 'L0' ? 3 : (layer === 'L3' ? 80 : 18))),
+      decayMode: body.decayMode,
+      stepDecay: body.stepDecay,
     });
     if (!res.ok) return res;
     const nextDict = { ...dict, [tid]: { ...ent, dynamics: res.state } };

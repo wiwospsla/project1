@@ -180,6 +180,7 @@ export function buildStudioSnapshot(state) {
       sceneCount: Object.keys(b.scenes || {}).length,
     })),
     switches: { ...(st.switches || {}) },
+    recipes: RPG_RECIPES,
     commonEvents: st.commonEvents || {},
     slots: listAllSlots(st),
     cube: st.cube && st.cube.schema === 'p1.story_cube.v1' ? st.cube : createEmptyCube(),
@@ -264,6 +265,218 @@ function loadStarterWindblume(cur) {
     st = r.state;
   }
   return { ok: true, state: { ...st, lastResult: { kind: 'starter_loaded', preset: 'windblume' } } };
+}
+
+// ---- Composable RPG recipes (Lego builder): pure data templates, applied ONLY through existing ops ----
+// Stocks attach to the active actor (VM pulse/stockCmp resolve `<actorId>.<key>`); icebergs/bundles/clips go via
+// applyCubeOp; stocks via applyAuthoringOp('add_custom_axis'); pages via applyAuthoringOp('upsert_page').
+const pulse = (aid, key, delta, reason) => ({ op: 'pulse_stock', scope: 'actor', targetId: aid, key, delta, reason });
+const setSw = (key, value) => ({ op: 'set_switch', key, value });
+const stockCmp = (aid, key, op, value) => ({ stockCmp: { scope: 'actor', targetId: aid, key, op, value } });
+const RECIPE_TEMPLATES = [
+  {
+    id: 'shop_item',
+    label: '金币与道具经济',
+    desc: '金币买止血药剂，药剂回体力；酒馆柜台可随时开关。',
+    tags: ['经济', '道具', '商店'],
+    stocks: [
+      { key: 'gold', label: '金币', value: 120, min: 0, max: 9999 },
+      { key: 'hp', label: '体力', value: 80, min: 0, max: 100 },
+      { key: 'potion', label: '止血药剂', value: 2, min: 0, max: 99 },
+    ],
+    switches: { shop_open: true },
+    icebergs: [],
+    bundles: [{
+      id: 'bnd_recipe_counter', label: '酒馆柜台', category: '经济', form: 'dialogue',
+      triggerFacet: { mode: 'action', summary: '玩家走到柜台前' },
+      artFacet: { label: '酒馆柜台', intro: '淡入', outro: '留痕定格', frames: [], maskFilter: '' },
+    }],
+    clips: [],
+    pages: (aid) => [
+      {
+        id: 'pg_recipe_shop_buy', label: '买药剂：金币-30，药剂+1', priority: 20, trigger: 'action',
+        condition: { switchTrue: 'shop_open' },
+        commands: [pulse(aid, 'gold', -30, '买药剂'), pulse(aid, 'potion', 1, '买药剂')],
+      },
+      {
+        id: 'pg_recipe_shop_drink', label: '喝药剂：药剂-1，体力+25', priority: 20, trigger: 'action',
+        condition: stockCmp(aid, 'potion', '>=', 1),
+        commands: [pulse(aid, 'potion', -1, '喝药剂'), pulse(aid, 'hp', 25, '喝药剂')],
+      },
+    ],
+  },
+  {
+    id: 'quest_hidden',
+    label: '任务与隐藏支线',
+    desc: '交付旧信涨声望，并解锁一条由冰山承载的暗线。',
+    tags: ['任务', '支线', '冰山'],
+    stocks: [{ key: 'reputation', label: '声望', value: 0, min: 0, max: 100 }],
+    switches: { quest_letter_open: true, quest_letter_done: false, quest_secret_clue: false },
+    icebergs: [{
+      id: 'ice_recipe_old_letter', label: '旧信暗线', domain: '暗线', emergence: 42, surfaceAt: 40, emergeAt: 75,
+      ratePerTick: 2, waterLevel: 'surfacing',
+    }],
+    bundles: [],
+    clips: [{
+      id: 'pl_recipe_old_letter', refKind: 'iceberg', refId: 'ice_recipe_old_letter', trackId: 'trk_event',
+      startTick: 2, duration: 3,
+    }],
+    pages: (aid) => [
+      {
+        id: 'pg_recipe_quest_deliver', label: '交付旧信：声望+10', priority: 30, trigger: 'action',
+        condition: { switchTrue: 'quest_letter_open' },
+        commands: [setSw('quest_letter_done', true), setSw('quest_letter_open', false), pulse(aid, 'reputation', 10, '交付旧信')],
+      },
+      {
+        id: 'pg_recipe_quest_secret', label: '隐藏支线：暗线已现', priority: 25, trigger: 'autorun',
+        condition: { switchTrue: 'quest_letter_done' },
+        commands: [setSw('quest_secret_clue', true)],
+      },
+    ],
+  },
+  {
+    id: 'day_night_cycle',
+    label: '昼夜天气与音乐过渡',
+    desc: '时刻推进到入夜即切暗调与雨声开关；破晓恢复晴日；BGM 淡入淡出原语待接线。',
+    tags: ['昼夜', '天气', '氛围'],
+    stocks: [{ key: 'clock_hour', label: '时刻', value: 18, min: 0, max: 24 }],
+    switches: { is_night: false, is_raining: false },
+    icebergs: [{
+      id: 'ice_recipe_night_fog', label: '夜雾将起', domain: '天象', emergence: 30, surfaceAt: 40, emergeAt: 75,
+      ratePerTick: 2,
+    }],
+    bundles: [],
+    clips: [],
+    pages: (aid) => [
+      {
+        id: 'pg_recipe_night_fall', label: '入夜切换：暗调与雨声', priority: 20, trigger: 'autorun',
+        condition: stockCmp(aid, 'clock_hour', '>=', 18),
+        commands: [setSw('is_night', true), setSw('is_raining', true)],
+      },
+      {
+        id: 'pg_recipe_dawn', label: '破晓恢复：晴日', priority: 20, trigger: 'autorun',
+        condition: stockCmp(aid, 'clock_hour', '<', 6),
+        commands: [setSw('is_night', false), setSw('is_raining', false)],
+      },
+    ],
+  },
+  {
+    id: 'dice_check',
+    label: '跑团检定与博弈',
+    desc: '勇气够高可强行通过；受挫则张力反噬。（确定性规则，无随机骰。）',
+    tags: ['跑团', '检定', '博弈'],
+    stocks: [
+      { key: 'courage', label: '勇气', value: 50, min: 0, max: 100 },
+      { key: 'tension', label: '张力', value: 20, min: 0, max: 100 },
+    ],
+    switches: { check_passed: false, check_fumbled: false },
+    icebergs: [],
+    bundles: [{
+      id: 'bnd_recipe_check', label: '检定结果', category: '博弈', form: 'dialogue',
+      triggerFacet: { mode: 'action', summary: '发起一次检定' },
+      artFacet: { label: '检定结果', intro: '淡入', outro: '留痕定格', frames: [], maskFilter: '' },
+    }],
+    clips: [{ id: 'pl_recipe_check', refKind: 'bundle', refId: 'bnd_recipe_check', trackId: 'trk_event', startTick: 4, duration: 2 }],
+    pages: (aid) => [
+      {
+        id: 'pg_recipe_check_push', label: '高勇气强行通过', priority: 30, trigger: 'action',
+        condition: stockCmp(aid, 'courage', '>=', 60),
+        commands: [setSw('check_passed', true), pulse(aid, 'courage', -10, '强行通过')],
+      },
+      {
+        id: 'pg_recipe_check_backlash', label: '受挫引发反噬', priority: 20, trigger: 'action',
+        condition: stockCmp(aid, 'courage', '<', 40),
+        commands: [setSw('check_fumbled', true), pulse(aid, 'tension', 15, '受挫反噬')],
+      },
+    ],
+  },
+  {
+    id: 'custom_stat_decay',
+    label: '自定义状态与理智衰减',
+    desc: '理智随时间向基线衰减；跌破阈值触发失衡。',
+    tags: ['状态', '衰减', '理智'],
+    // decayPerTick=-2 maps to the engine's step decay: every 2 ticks pull 2 points toward baseline 60.
+    stocks: [{ key: 'sanity', label: '理智', value: 90, min: 0, max: 100, baseline: 60, tau: 2, decayMode: 'step', stepDecay: 2 }],
+    switches: { sanity_low: false },
+    icebergs: [{
+      id: 'ice_recipe_mind_crack', label: '心绪裂隙', domain: '心理', emergence: 28, surfaceAt: 40, emergeAt: 75,
+      ratePerTick: 4,
+    }],
+    bundles: [],
+    clips: [],
+    pages: (aid) => [
+      {
+        id: 'pg_recipe_sanity_low', label: '理智告急触发失衡', priority: 30, trigger: 'autorun',
+        condition: stockCmp(aid, 'sanity', '<=', 30),
+        commands: [setSw('sanity_low', true)],
+      },
+    ],
+  },
+];
+
+export const RPG_RECIPES = RECIPE_TEMPLATES.map((t) => ({
+  id: t.id,
+  label: t.label,
+  desc: t.desc,
+  tags: t.tags,
+  wires: {
+    stocks: t.stocks.map((s) => s.label),
+    switches: Object.keys(t.switches),
+    pages: t.pages('_').map((p) => p.label),
+    icebergs: t.icebergs.map((n) => n.label),
+    bundles: t.bundles.map((b) => b.label),
+    clips: t.clips.length,
+  },
+}));
+
+function applyRecipeTemplate(cur, recipeId, aid) {
+  const tpl = RECIPE_TEMPLATES.find((t) => t.id === recipeId);
+  if (!tpl) return { ok: false, code: 'UNKNOWN_RECIPE' };
+  if (!cur.actors[aid]) return { ok: false, code: 'UNKNOWN_ACTOR' };
+  const added = { stocks: 0, switches: 0, pages: 0, icebergs: 0, bundles: 0, clips: 0 };
+  let st = cur;
+  for (const s of tpl.stocks) {
+    if (st.actors[aid].dynamics.stocks[`${aid}.${s.key}`]) continue;
+    const r = applyAuthoringOp(st, 'add_custom_axis', { scope: 'actor', ...s }, { actorId: aid, sceneId: st.activeSceneId });
+    if (!r.ok) return r;
+    st = r.state;
+    added.stocks += 1;
+  }
+  for (const [key, value] of Object.entries(tpl.switches)) {
+    if (st.switches?.[key] !== undefined) continue;
+    st = { ...st, switches: { ...(st.switches || {}), [key]: value } };
+    added.switches += 1;
+  }
+  for (const pg of tpl.pages(aid)) {
+    if ((st.pages || []).some((p) => p.id === pg.id)) continue;
+    const r = applyAuthoringOp(st, 'upsert_page', pg, { actorId: aid, sceneId: st.activeSceneId });
+    if (!r.ok) return r;
+    st = r.state;
+    added.pages += 1;
+  }
+  for (const node of tpl.icebergs) {
+    if (st.cube?.icebergNodes?.[node.id]) continue;
+    const r = applyCubeOp(st, 'cube_upsert_iceberg', { node });
+    if (!r.ok) return r;
+    st = r.state;
+    added.icebergs += 1;
+  }
+  for (const bundle of tpl.bundles) {
+    if (st.cube?.facetBundles?.[bundle.id]) continue;
+    const r = applyCubeOp(st, 'cube_upsert_bundle', { bundle });
+    if (!r.ok) return r;
+    st = r.state;
+    added.bundles += 1;
+  }
+  for (const placement of tpl.clips) {
+    if ((st.cube?.timelinePlacements || []).some((p) => p.id === placement.id)) continue;
+    const r = applyCubeOp(st, 'cube_place_timeline', { placement });
+    if (!r.ok) return r;
+    st = r.state;
+    added.clips += 1;
+  }
+  st = { ...st, lastResult: { kind: 'recipe_applied', recipeId, label: tpl.label, added } };
+  return { ok: true, state: st, added };
 }
 
 export function applyStudioAction(state, body = {}) {
@@ -523,6 +736,7 @@ export function applyStudioAction(state, body = {}) {
     if (!actor) return { ok: false, code: 'UNKNOWN_ACTOR' };
     return { ok: true, scrub: scrubToTick(actor.dynamics, body.tick ?? 0), state: cur };
   }
+  if (op === 'apply_recipe') return applyRecipeTemplate(cur, String(body.recipeId || '').trim(), actorId);
   const authored = applyAuthoringOp(cur, op, body, { actorId, sceneId });
   if (authored) return authored;
   const slotted = applySlotOp(cur, op, body, { actorId, sceneId });

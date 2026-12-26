@@ -809,6 +809,49 @@ function initStudioShell() {
       r.append(dbgB); head.append(r);
       panel.append(head);
 
+      const boxCard = el('details', { class: 'ss-card', open: 'true', style: 'cursor:default;margin-bottom:8px' });
+      boxCard.append(el('summary', { style: 'cursor:pointer;color:#f9a8d4;font-weight:600' },
+        '机制配方积木箱（5 套可拆可改 · 点开/收起）'));
+      const rgrid = el('div', {
+        style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:6px;margin-top:6px',
+      });
+      (snap.recipes || []).forEach((r) => {
+        const w = r.wires || {};
+        const parts = [
+          (w.stocks || []).length ? `数值格：${w.stocks.join('、')}` : '',
+          (w.switches || []).length ? `小开关：${w.switches.join('、')}` : '',
+          (w.pages || []).length ? `规矩 ${w.pages.length} 条` : '',
+          (w.icebergs || []).length ? `冰山：${w.icebergs.join('、')}` : '',
+          w.clips ? `时间轴 ${w.clips} 块` : '',
+        ].filter(Boolean).join(' · ');
+        const card = el('div', {
+          style: 'padding:6px 8px;border:1px solid rgba(148,163,184,0.18);border-radius:8px;background:rgba(30,41,59,0.55)',
+        });
+        const top = el('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:6px' });
+        top.append(el('strong', { style: 'font-size:0.8rem' }, r.label));
+        const ins = el('button', { type: 'button', class: 'ss-btn primary',
+          style: 'padding:2px 8px;width:auto;flex:0 0 auto' }, '插入积木');
+        ins.addEventListener('click', async () => {
+          const d = await runOp({ op: 'apply_recipe', recipeId: r.id });
+          if (!d) return;
+          const a = d.lastResult?.added || {};
+          const total = Object.values(a).reduce((s, n) => s + (Number(n) || 0), 0);
+          const msg = total
+            ? `已插入「${r.label}」：新增 数值格 ${a.stocks || 0} · 小开关 ${a.switches || 0} · 规矩 ${a.pages || 0} · `
+              + `冰山 ${a.icebergs || 0} · 时间轴块 ${a.clips || 0}。可在 数值格 / 小开关 / 规矩 / 冰山 中查看编辑，`
+              + '或点「单步调试当前命中」试跑。'
+            : `「${r.label}」已在当前工程中，未重复添加。`;
+          store.setNotice(msg, total ? 'ok' : 'warn');
+        });
+        top.append(ins);
+        card.append(top);
+        const summary = [r.desc, parts].filter(Boolean).join(' · ');
+        card.append(el('div', { style: 'font-size:0.72rem;color:#94a3b8;margin-top:3px;line-height:1.35' }, summary));
+        rgrid.append(card);
+      });
+      boxCard.append(rgrid);
+      panel.append(boxCard);
+
       const lint = snap.lint;
       const lintCard = el('div', { class: 'ss-card', style: 'cursor:default;margin-bottom:6px' });
       lintCard.append(el('strong', { style: 'color:#93c5fd' }, '规矩体检（静态 Lint）'));
