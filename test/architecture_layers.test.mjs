@@ -95,9 +95,9 @@ test('arch h: route modules stay <= 140 cols, no raw newline split, no static im
   }
 });
 
-test('arch i: mondstadt_rpg_server.mjs stays <= 1850 lines (anti re-bloat ratchet)', () => {
+test('arch i: mondstadt_rpg_server.mjs stays <= 1450 lines (anti re-bloat ratchet)', () => {
   const n = read('src/ui/mondstadt_rpg_server.mjs').split(LINE_SPLIT).length;
-  assert.ok(n <= 1850, `server has ${n} lines, limit 1850`);
+  assert.ok(n <= 1450, `server has ${n} lines, limit 1450`);
 });
 
 test('arch f: new infrastructure modules respect 140 cols', () => {
