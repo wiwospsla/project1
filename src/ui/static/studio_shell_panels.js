@@ -680,6 +680,13 @@ function renderWorldModelPanel(panel, head, ctx) {
   const injRow = el('div', { class: 'ss-row', style: 'flex-wrap:wrap;align-items:flex-end' });
   injRow.append(fText, fKind, fTicks, previewBtn, commitBtn);
   inj.append(injRow);
+  const exampleRow = el('div', { class: 'ss-row', id: 'ss-wm-examples', style: 'flex-wrap:wrap;gap:4px;margin-top:6px' });
+  ['全面禁酒令', '北境粮车断供', '骑士团夜巡戒严'].forEach((t) => {
+    exampleRow.append(el('button', {
+      type: 'button', class: 'ss-btn', 'data-fill': t, title: '点击填入并立即预览', style: 'padding:1px 8px',
+    }, `示例：${t}`));
+  });
+  inj.append(exampleRow);
 
   // Stacked-intervention queue (1..5). Empty queue = legacy single-input preview.
   const WM_QUEUE_MAX = 5;
@@ -800,12 +807,18 @@ function renderWorldModelPanel(panel, head, ctx) {
     }
   });
 
-  previewBtn.addEventListener('click', async () => {
+  const runPreview = async () => {
+    if (!queue.length && !textIn.value.trim()) {
+      store.setNotice('请先输入政策或事件内容，或点下面示例快速填入！', 'warn');
+      textIn.focus();
+      return;
+    }
     previewBtn.disabled = true;
     try {
       const r = await wmFetch('POST', '/api/world-model/predict', predictBody());
       if (!r.ok) throw new Error(r.data.code || `HTTP_${r.status}`);
       const stacked = queue.length && Array.isArray(r.data.stackedSteps) ? r.data.stackedSteps : null;
+      store.setNotice('');
       wmLastCommit = null;
       wmLastPredict = { data: r.data, stacked };
       wmRenderPrediction(resultBox, r.data);
@@ -814,8 +827,14 @@ function renderWorldModelPanel(panel, head, ctx) {
       resultBox.replaceChildren(el('div', { class: 'ss-note high' }, `预览失败：${e.message}`));
     } finally {
       previewBtn.disabled = false;
+      resultBox.scrollIntoView({ block: 'nearest' });
     }
-  });
+  };
+  previewBtn.addEventListener('click', runPreview);
+  exampleRow.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+    textIn.value = b.dataset.fill || '';
+    runPreview();
+  }));
 
   commitBtn.addEventListener('click', async () => {
     if (!textIn.value.trim()) {

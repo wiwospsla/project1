@@ -138,8 +138,64 @@ function initStudioShell() {
   center.append(monBox, stageSlot, legacySlot, cardHost);
   center.append(legacyHome);
 
-  body.append(left, center, right);
-  app.append(topbar, noticeBar, body, timeline);
+  const mkSplit = (cls, id, orient, title) => el('div', {
+    class: cls, id, role: 'separator', 'aria-orientation': orient, title,
+  });
+  const splitL = mkSplit('ss-split-v', 'ss-split-left', 'vertical', '拖拉调整左栏宽度');
+  const splitR = mkSplit('ss-split-v', 'ss-split-right', 'vertical', '拖拉调整右栏宽度');
+  const splitT = mkSplit('ss-split-h', 'ss-split-tl', 'horizontal', '拖拉调整时间轴高度');
+  body.append(left, splitL, center, splitR, right);
+  app.append(topbar, noticeBar, body, splitT, timeline);
+
+  // Draggable splitters + pane collapse, persisted in localStorage ('p1_ss_layout_v1').
+  const LAYOUT_KEY = 'p1_ss_layout_v1';
+  const layout = { leftW: null, rightW: null, tlH: null, hideLeft: false, hideRight: false };
+  try { Object.assign(layout, JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}')); } catch { /* ignore */ }
+  const clampN = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const saveLayout = () => { try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch { /* ignore */ } };
+  function applyLayout() {
+    const set = (k, v, lo, hi) => {
+      if (v !== null && v !== undefined && Number.isFinite(Number(v))) {
+        app.style.setProperty(k, `${clampN(Number(v), lo, hi)}px`);
+      } else app.style.removeProperty(k);
+    };
+    set('--ss-left-w', layout.leftW, 130, 380);
+    set('--ss-right-w', layout.rightW, 180, 480);
+    set('--ss-tl-h', layout.tlH, 40, 420);
+    app.classList.toggle('no-left', Boolean(layout.hideLeft));
+    app.classList.toggle('no-right', Boolean(layout.hideRight));
+  }
+  function bindSplit(node, axis, sign, key, lo, hi, startSize) {
+    node.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      const start = axis === 'x' ? e.clientX : e.clientY;
+      const base = startSize();
+      node.classList.add('is-drag');
+      try { node.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      const move = (ev) => {
+        const d = (axis === 'x' ? ev.clientX : ev.clientY) - start;
+        layout[key] = clampN(Math.round(base + sign * d), lo, hi);
+        applyLayout();
+      };
+      const up = () => {
+        node.classList.remove('is-drag');
+        node.removeEventListener('pointermove', move);
+        node.removeEventListener('pointerup', up);
+        node.removeEventListener('pointercancel', up);
+        saveLayout();
+      };
+      node.addEventListener('pointermove', move);
+      node.addEventListener('pointerup', up);
+      node.addEventListener('pointercancel', up);
+    });
+    node.addEventListener('dblclick', () => { layout[key] = null; applyLayout(); saveLayout(); });
+  }
+  bindSplit(splitL, 'x', 1, 'leftW', 130, 380, () => left.getBoundingClientRect().width);
+  bindSplit(splitR, 'x', -1, 'rightW', 180, 480, () => right.getBoundingClientRect().width);
+  bindSplit(splitT, 'y', -1, 'tlH', 40, 420, () => timeline.getBoundingClientRect().height);
+  splitT.addEventListener('pointerdown', () => { if (!store.getState().timelineOpen) store.setTimelineOpen(true); });
+  const togglePane = (key) => { layout[key] = !layout[key]; applyLayout(); saveLayout(); renderTopbar(store.getState()); };
+  applyLayout();
   theater.prepend(app);
   document.body.append(modalHost);
 
@@ -303,7 +359,17 @@ function initStudioShell() {
       else dr.hidden = !dr.hidden;
       if (dr.hidden && !opener) dr.hidden = false;
     });
-    rt.append(bUndo, bRedo, bDisp, bDb);
+    const mkTog = (label, off, title, fn) => {
+      const b = el('button', { type: 'button', class: `ss-btn${off ? ' is-off' : ''}`, title, 'aria-pressed': String(!off) }, label);
+      b.addEventListener('click', fn);
+      return b;
+    };
+    rt.append(
+      mkTog('左栏', layout.hideLeft, '显示/隐藏左栏', () => togglePane('hideLeft')),
+      mkTog('右栏', layout.hideRight, '显示/隐藏右栏', () => togglePane('hideRight')),
+      mkTog('时间轴', !st.timelineOpen, '展开/收起时间轴', () => store.setTimelineOpen(!store.getState().timelineOpen)),
+      bUndo, bRedo, bDisp, bDb,
+    );
 
     topbar.append(el('span', { class: 'ss-brand' }, 'P1 故事工作台'), mid, rt);
   }
@@ -978,6 +1044,8 @@ function initStudioShell() {
   // Non-fixed collapsible PURE Timeline with real Pointer Events (drag, edge resize, ruler scrub)
   function renderTimeline(st) {
     timeline.replaceChildren();
+    timeline.classList.toggle('is-collapsed', !st.timelineOpen);
+    app.classList.toggle('no-tl', !st.timelineOpen);
     const cube = st.snap?.cube || { timelineTracks: [], timelinePlacements: [] };
     const hd = el('div', { class: 'ss-tl-head' });
     const l = el('div', { class: 'ss-row' });
