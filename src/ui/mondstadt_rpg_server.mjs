@@ -243,6 +243,51 @@ function wmAction(patch, body) {
   };
 }
 
+// Honest horizon report: the engine clamps ticks to 1..100 and silently ignores impulses that land past the horizon.
+function wmHorizon(rawTicks, defaultTicks, action, pred) {
+  const requested = Number(rawTicks) || defaultTicks;
+  const ticks = Number.isFinite(Number(pred?.ticks)) ? pred.ticks : Math.max(1, Math.min(100, Math.trunc(requested)));
+  const delayTicks = Math.max(0, Math.trunc(Number(action?.delayTicks) || 0));
+  const isPolicy = action?.kind === 'policy';
+  const firstImpulseTick = delayTicks + 1;
+  const reboundTick = isPolicy ? firstImpulseTick + 10 : null;
+  const delayExceedsHorizon = delayTicks >= ticks;
+  const reboundBeyondHorizon = isPolicy && !delayExceedsHorizon && reboundTick > ticks;
+  const notes = [];
+  if (Math.trunc(requested) !== ticks) notes.push(`requested ticks ${Math.trunc(requested)} clamped to horizon ${ticks}`);
+  if (delayExceedsHorizon) {
+    notes.push(`delayTicks ${delayTicks} >= horizon ${ticks}: the action never fires inside this preview; no effect is shown`);
+  } else if (reboundBeyondHorizon) {
+    notes.push(`policy backlash is scheduled at tick ${reboundTick} > horizon ${ticks}: the rebound is not visible in this preview`);
+  }
+  return {
+    requestedTicks: Math.trunc(requested), ticks, delayTicks, firstImpulseTick, reboundTick,
+    delayExceedsHorizon, reboundBeyondHorizon, note: notes.join('; '),
+  };
+}
+
+// Honest wake mapping: separates residual hot ids that matched emergence hotNodes from ids woken through fallback.
+function wmWakeMapping(state, residuals, wake, threshold, fallbackNodeIds) {
+  const hotNodes = state?.hotNodes;
+  if (!hotNodes) return { matchedIds: [], fallbackIds: [], note: 'no emergence hotNodes state; nothing was woken' };
+  const peak = new Map();
+  for (const r of Array.isArray(residuals) ? residuals : []) {
+    const id = typeof r?.nodeId === 'string' && r.nodeId.length ? r.nodeId : '*';
+    const v = Number(r?.residual);
+    if (Number.isFinite(v)) peak.set(id, Math.max(peak.get(id) ?? 0, v));
+  }
+  const hot = [...peak.keys()].filter((id) => peak.get(id) >= threshold);
+  const matched = hot.filter((id) => id !== '*' && Object.hasOwn(hotNodes, id));
+  const unmatched = hot.filter((id) => !matched.includes(id));
+  const woken = Array.isArray(wake?.wokenNodeIds) ? wake.wokenNodeIds : [];
+  const fallbackIds = unmatched.length ? woken.filter((id) => !matched.includes(id)) : [];
+  const note = !unmatched.length
+    ? 'all hot residual ids matched emergence hotNodes directly'
+    : `${unmatched.length} hot residual id(s) [${unmatched.join(',')}] are not emergence hotNodes ids; `
+      + `woke fallback ids [${fallbackIds.join(',')}] from [${fallbackNodeIds.join(',')}] instead, not the sim nodes themselves`;
+  return { matchedIds: matched.sort(), fallbackIds, note };
+}
+
 function wmMacroState(pred) {
   const f = pred?.finalMacro || {};
   return { macroTension: f.tension, macroOrder: f.order, macroStress: f.stress };
@@ -1621,7 +1666,9 @@ export function createMondstadtRpgServer({
         const hier = encodeHierarchy(simCur, ocGraph);
         const baseline = predictHierarchy(hier, { ticks, action: null, residualThreshold });
         if (!baseline.ok) return sendJson(response, 400, baseline);
-        const candidate = predictHierarchy(hier, { ticks, action: wmAction(patch, body), residualThreshold });
+        const action = wmAction(patch, body);
+        const candidate = predictHierarchy(hier, { ticks, action, residualThreshold });
+        const horizon = wmHorizon(body?.ticks, 30, action, candidate);
         const r2 = (v) => Math.round(v * 100) / 100;
         const diff = {
           tension: r2(candidate.finalMacro.tension - baseline.finalMacro.tension),
@@ -1636,7 +1683,10 @@ export function createMondstadtRpgServer({
         const mc = applyMacroConstraints(ocGraph, wmMacroState(candidate), { dryRun: true });
         const { graph: dryGraph, ...macroConstraintPreview } = mc;
         void dryGraph;
-        return sendJson(response, 200, { ok: true, patch, baseline, candidate, diff, macroConstraintPreview });
+        return sendJson(response, 200, {
+          ok: true, patch, baseline, candidate, diff, macroConstraintPreview,
+          horizon, delayExceedsHorizon: horizon.delayExceedsHorizon,
+        });
       }
 
       if (method === 'POST' && pathname === '/api/world-model/proxy') {
@@ -1657,8 +1707,9 @@ export function createMondstadtRpgServer({
         const ocGraph = getOcGraph();
         const residualThreshold = Number(body?.residualThreshold) || 14;
         const hier = encodeHierarchy(out.sim, ocGraph);
+        const commitAction = wmAction(out.patch, body);
         const pred = predictHierarchy(hier, {
-          ticks: Number(body?.ticks) || 10, action: wmAction(out.patch, body), residualThreshold,
+          ticks: Number(body?.ticks) || 10, action: commitAction, residualThreshold,
         });
         if (!pred.ok) return sendJson(response, 400, pred);
         const fallbackNodeIds = Object.keys(emergenceState?.hotNodes || {}).slice(0, 3);
@@ -1682,9 +1733,12 @@ export function createMondstadtRpgServer({
           level: 'info', scope: 'world-model', traceId: `srv-${++traceCounter}`, code: 'COMMIT_OK',
           message: `commit tick=${out.sim?.tick} woken=${wake.wokenNodeIds?.length ?? 0}`,
         });
+        const horizon = wmHorizon(body?.ticks, 10, commitAction, pred);
+        const wakeMapping = wmWakeMapping(emergenceState, pred.residuals, wake, residualThreshold, fallbackNodeIds);
         return sendJson(response, 200, {
           ok: true, sim: out.sim, hierarchy: encodeHierarchy(out.sim, nextOc),
           wokenNodeIds: wake.wokenNodeIds, coldSkipRate: wake.coldSkipRate, thresholdFlips,
+          horizon, delayExceedsHorizon: horizon.delayExceedsHorizon, wakeMapping,
         });
       }
 
@@ -1914,6 +1968,11 @@ export function createMondstadtRpgServer({
             addedCount: res.addedCount ?? null,
             diceResult: res.diceResult || null,
             projectBundle: res.projectBundle || null,
+            icebergDiagnosis: res.icebergDiagnosis || null,
+            icebergExplanation: res.icebergExplanation || null,
+            icebergReplay: res.icebergReplay || null,
+            nleOverlaps: res.nleOverlaps || null,
+            shootingScript: res.shootingScript || null,
           },
         });
       }

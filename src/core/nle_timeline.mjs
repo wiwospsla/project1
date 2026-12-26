@@ -422,10 +422,19 @@ export function exportShootingScript(proj, { format = 'json' } = {}) {
   return { ok: true, format, data, text: lines.join('\n') };
 }
 
+function cubeLabelOf(cube, id) {
+  return cube?.facetBundles?.[id]?.label || cube?.icebergNodes?.[id]?.label || cube?.composites?.[id]?.label || id;
+}
+
 // Contract adapter. Placements stay pure; NLE-only fields live in cube.nleMeta keyed by clip id.
 export function fromCubeTimeline(cube) {
   const meta = cube?.nleMeta && typeof cube.nleMeta === 'object' ? cube.nleMeta : {};
-  const clips = (cube?.timelinePlacements || []).map((p) => ({ ...clone(p), ...clone(meta[p.id] || {}) }));
+  const labelOf = (id) => cubeLabelOf(cube, id);
+  const clips = (cube?.timelinePlacements || []).map((p) => {
+    const m = clone(meta[p.id] || {});
+    const label = m.label || labelOf(p.refId);
+    return { ...clone(p), ...m, label };
+  });
   const tracks = Array.isArray(cube?.timelineTracks) && cube.timelineTracks.length
     ? clone(cube.timelineTracks)
     : clone(DEFAULT_TRACKS);
@@ -448,6 +457,7 @@ export function toCubeTimeline(proj, cube) {
     const placement = {};
     const extra = {};
     for (const [k, v] of Object.entries(clone(c))) {
+      if (k === 'label' && v === cubeLabelOf(base, c.refId)) continue;
       if (NLE_KEYS.includes(k)) extra[k] = v;
       else placement[k] = v;
     }

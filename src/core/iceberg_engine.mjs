@@ -152,6 +152,7 @@ export function recordEvidence(store, factorId, input = {}) {
   const note = String(input.note || '').slice(0, 120);
   const inCooldown = node.waterLevel === 'aftermath' && tick < num(node.cooldownUntil, 0);
   let nextNode = node;
+  const transitions = [];
   let applied = 0;
   let status = 'applied';
   if (inCooldown) {
@@ -168,6 +169,10 @@ export function recordEvidence(store, factorId, input = {}) {
     entry.count += 1;
     entry.lastTick = Math.max(entry.lastTick, tick);
     nextNode = { ...node, emergence: clamp(node.emergence + applied), evidence };
+    if (node.waterLevel !== 'aftermath') {
+      const lvl = levelFor(nextNode.emergence, nextNode.surfaceAt, nextNode.emergeAt, nextNode.waterLevel);
+      if (lvl !== nextNode.waterLevel) moveLevel(nextNode, lvl, tick, 'evidence', transitions);
+    }
   }
   const entryLog = {
     seq: store.evidenceLog.length + 1, factorId, source, delta, applied, note, tick, status,
@@ -177,8 +182,9 @@ export function recordEvidence(store, factorId, input = {}) {
     ...store,
     nodes: { ...store.nodes, [factorId]: nextNode },
     evidenceLog: [...store.evidenceLog, entryLog],
+    transitionLog: [...store.transitionLog, ...transitions.map((t, i) => ({ seq: store.transitionLog.length + i + 1, ...t }))],
   }, { type: 'evidence', factorId, source, delta, note, tick });
-  return { ok: true, status, applied, store: next, entry: entryLog };
+  return { ok: true, status, applied, store: next, entry: entryLog, transitions };
 }
 
 function moveLevel(node, to, tick, reason, out) {
@@ -240,9 +246,12 @@ export function explainFactor(store, factorId) {
   const toSurface = r2(node.surfaceAt - node.emergence);
   const toEmerge = r2(node.emergeAt - node.emergence);
   const top = [...(node.evidence || [])].sort((a, b) => b.total - a.total || (a.source < b.source ? -1 : 1)).slice(0, 3);
-  const parts = [`「${node.label}」当前处于【${ICEBERG_WATER_ZH[level]}】，浮现度 ${node.emergence}（冒尖线 ${node.surfaceAt}，出水线 ${node.emergeAt}）。`];
+  const head = `「${node.label}」当前处于【${ICEBERG_WATER_ZH[level]}】，浮现度 ${node.emergence}`;
+  const parts = [`${head}（冒尖线 ${node.surfaceAt}，出水线 ${node.emergeAt}）。`];
   if (level === 'submerged') {
-    parts.push(`浮现度低于冒尖线，还差 ${Math.max(0, toSurface)} 才会冒尖。`);
+    parts.push(toSurface > 0
+      ? `浮现度低于冒尖线，还差 ${toSurface} 才会冒尖。`
+      : '浮现度已达到冒尖线，将在下一次刻度推进或证据结算时冒尖。');
   } else if (level === 'surfacing') {
     parts.push(toSurface > 0
       ? `浮现度已回落到冒尖线以下，但仍在 ${HYSTERESIS} 点缓冲带内，所以保持冒尖不闪烁；距出水还差 ${Math.max(0, toEmerge)}。`

@@ -74,6 +74,8 @@ function initStudioShell() {
   let lastCast = null;
   let activeLegacyNodes = null;
   let dragState = null;
+  // Standalone Iceberg engine results survive store re-renders (diagnosis / replay / per-node explain & evidence).
+  let icebergReport = { diagnosis: null, replay: null, explain: {}, evidence: {} };
   let assetAudit = null;
   let lastDice = null;
   let lastExport = '';
@@ -257,6 +259,17 @@ function initStudioShell() {
       }
       return null;
     }
+  }
+
+  // Read-only engine ops: no undo entry; returns the server actionResult (or null on error, notice already shown by store).
+  async function readOp(body) {
+    try {
+      const d = await store.dispatch(body, { skipUndo: true });
+      return d.actionResult || {};
+    } catch { return null; }
+  }
+  function rerenderCenter() {
+    guardPanel('中央面板', cardHost, () => renderCenterCards(store.getState()));
   }
 
   function renderTopbar(st) {
@@ -504,7 +517,36 @@ function initStudioShell() {
         if (!inL.value.trim()) return;
         runOp({ op: 'cube_upsert_iceberg', label: inL.value.trim(), emergence: 20, ratePerTick: 12, passiveFactors: [{ target: 'scene.rumor', delta: 3 }] });
       });
-      const r = el('div', { class: 'ss-row' }); r.append(inL, bAdd); head.append(r);
+      const bDiag = el('button', { type: 'button', class: 'ss-btn', id: 'ss-ice-diagnose', title: '检查死因子 / 卡住 / 缺目标 / 拥挤冒尖' }, '体检诊断');
+      bDiag.addEventListener('click', async () => {
+        const ar = await readOp({ op: 'iceberg_diagnose' });
+        if (ar?.icebergDiagnosis) { icebergReport.diagnosis = ar.icebergDiagnosis; rerenderCenter(); }
+      });
+      const bRep = el('button', { type: 'button', class: 'ss-btn', id: 'ss-ice-replay', title: '用事件日志从当前节点重放并比对哈希' }, '确定性回放校验');
+      bRep.addEventListener('click', async () => {
+        const ar = await readOp({ op: 'iceberg_replay' });
+        if (ar?.icebergReplay) { icebergReport.replay = ar.icebergReplay; rerenderCenter(); }
+      });
+      const r = el('div', { class: 'ss-row', style: 'flex-wrap:wrap' }); r.append(inL, bAdd, bDiag, bRep); head.append(r);
+      panel.append(head);
+      const dg = icebergReport.diagnosis;
+      if (dg) {
+        const dc = el('div', { class: 'ss-card', style: 'cursor:default;margin-bottom:6px' });
+        dc.append(el('strong', { style: 'color:#93c5fd' }, dg.ok === false ? `体检失败：${dg.code || '未知'}` : `体检诊断 · ${dg.healthy ? '健康' : '有问题'}（${dg.count ?? (dg.findings || []).length} 条发现）`));
+        (dg.findings || []).slice(0, 10).forEach((f) => dc.append(el('div', { class: f.severity === 'info' ? 'ss-note' : 'ss-note high' }, `[${f.severity}] ${f.message}`)));
+        if ((dg.findings || []).length > 10) dc.append(el('div', { class: 'ss-note' }, `…另有 ${dg.findings.length - 10} 条未显示`));
+        if (!(dg.findings || []).length && dg.ok !== false) dc.append(el('div', { class: 'ss-note' }, '没有发现问题。'));
+        panel.append(dc);
+      }
+      const rp = icebergReport.replay;
+      if (rp) {
+        const rc = el('div', { class: 'ss-card', style: 'cursor:default;margin-bottom:6px' });
+        rc.append(el('strong', { style: 'color:#93c5fd' }, rp.ok ? `确定性回放 · 重放 ${rp.applied} 条事件` : `回放在第 ${rp.index} 条事件失败：${rp.code}`));
+        rc.append(el('div', { class: rp.matchesCurrent ? 'ss-note' : 'ss-note high' },
+          `回放哈希 ${rp.hash} ｜ 当前哈希 ${rp.currentHash} ｜ ${rp.matchesCurrent ? '一致' : '不一致'}`));
+        rc.append(el('div', { class: 'ss-note' }, '注意：未存档日志前的初始态，回放以当前节点为基线，仅校验日志可重放，不证明与历史全程一致。'));
+        panel.append(rc);
+      }
       const grid = el('div', { class: 'ss-grid' });
       Object.values(cube.icebergNodes || {}).forEach((node) => {
         const c = el('div', { class: `ss-card${st.selected.id === node.id && st.selected.kind === 'iceberg' ? ' is-selected' : ''}` });
@@ -514,9 +556,42 @@ function initStudioShell() {
         meter.append(el('div', { class: 'ss-meter-fill', style: `width:${Math.round(node.emergence)}%` }));
         c.append(hd, meter, el('div', { style: 'color:#94a3b8;font-size:0.72rem' }, `浮出度 ${Math.round(node.emergence)}（每拍 +${node.ratePerTick}）`));
         c.addEventListener('click', () => store.setSelected('iceberg', node.id));
+
+        const ctl = el('div', { class: 'ss-row', style: 'flex-wrap:wrap;margin-top:6px' });
+        const srcIn = el('input', { class: 'ss-input', placeholder: '来源', style: 'flex:1 1 70px;min-width:0;width:70px' });
+        const dIn = el('input', { class: 'ss-input', type: 'number', placeholder: '增量', value: '5', style: 'flex:0 1 56px;min-width:0;width:56px' });
+        const bEv = el('button', { type: 'button', class: 'ss-btn plus' }, '录一条证据');
+        const bEx = el('button', { type: 'button', class: 'ss-btn' }, '因果解释');
+        [srcIn, dIn, bEv, bEx].forEach((x) => x.addEventListener('click', (e) => e.stopPropagation()));
+        bEv.addEventListener('click', async () => {
+          const source = srcIn.value.trim();
+          if (!source) { store.setNotice('请先填证据来源。', 'warn'); return; }
+          const delta = Number(dIn.value);
+          if (!Number.isFinite(delta)) { store.setNotice('增量必须是数字。', 'warn'); return; }
+          const d = await runOp({ op: 'iceberg_record_evidence', id: node.id, source, delta });
+          const lr = d?.lastResult;
+          if (lr?.kind === 'iceberg_evidence') {
+            icebergReport.evidence[node.id] = lr.status === 'applied'
+              ? `已记录证据：${source} ${delta > 0 ? '+' : ''}${delta}（实际生效 ${lr.applied}）`
+              : `证据未计入（状态：${lr.status}，余波冷却期内新证据不生效）`;
+            rerenderCenter();
+          }
+        });
+        bEx.addEventListener('click', async () => {
+          const ar = await readOp({ op: 'iceberg_explain', id: node.id });
+          if (ar?.icebergExplanation) { icebergReport.explain[node.id] = ar.icebergExplanation; rerenderCenter(); }
+        });
+        ctl.append(srcIn, dIn, bEv, bEx);
+        c.append(ctl);
+        if (icebergReport.evidence[node.id]) c.append(el('div', { class: 'ss-note' }, icebergReport.evidence[node.id]));
+        const ex = icebergReport.explain[node.id];
+        if (ex) {
+          c.append(el('div', { class: 'ss-note', style: 'white-space:pre-wrap;word-break:break-word' }, ex.text));
+          c.append(el('div', { class: 'ss-note' }, `距冒尖 ${ex.distanceToSurface} · 距出水 ${ex.distanceToEmerge}${(ex.topSources || []).length ? ` · 主来源 ${ex.topSources.map((s) => `${s.source}(${s.total})`).join('、')}` : ''}`));
+        }
         grid.append(c);
       });
-      panel.append(head, grid);
+      panel.append(grid);
       cardHost.append(panel);
       return;
     }
@@ -870,7 +945,35 @@ function initStudioShell() {
     const tg = el('button', { type: 'button', class: 'ss-btn', id: 'ss-tl-toggle' }, st.timelineOpen ? '▾ 收起剪辑轴' : '▴ 展开剪辑轴（可拖拽）');
     tg.addEventListener('click', () => store.setTimelineOpen(!st.timelineOpen));
     l.append(tg, el('span', { class: 'ss-pill', id: 'ss-tl-playhead-lbl' }, `播放头 ${st.playheadTick.toFixed(1)} / ${AXIS_TICKS} 拍`));
-    hd.append(l, el('span', { style: 'font-size:0.7rem;color:#94a3b8' }, `摆放块 ${(cube.timelinePlacements || []).length}（拖块移拍 · 拖右缘调时长 · 撤下不删冰山）`));
+    // Real NLE engine actions (standalone nle_* ops on the selected clip / whole timeline).
+    const selClipId = st.selected.kind === 'clip' ? st.selected.id : '';
+    const nleAct = el('div', { class: 'ss-row', style: 'flex-wrap:wrap' });
+    const bSplit = el('button', { type: 'button', class: 'ss-btn', id: 'ss-nle-split', title: '在播放头处把选中块一分为二' }, '✂ 在播放头分割');
+    bSplit.addEventListener('click', () => {
+      if (!selClipId) { store.setNotice('请先点选时间轴上的一个块再分割。', 'warn'); return; }
+      runOp({ op: 'nle_split', clipId: selClipId, atTick: st.playheadTick });
+    });
+    const bRip = el('button', { type: 'button', class: 'ss-btn danger', id: 'ss-nle-ripple', title: '删除选中块并让其后的块前移补位' }, '⟸ 波纹删除');
+    bRip.addEventListener('click', () => {
+      if (!selClipId) { store.setNotice('请先点选时间轴上的一个块再波纹删除。', 'warn'); return; }
+      runOp({ op: 'nle_ripple_delete', clipId: selClipId });
+    });
+    const bOv = el('button', { type: 'button', class: 'ss-btn', id: 'ss-nle-overlaps', title: '检查同轨同层的重叠' }, '⬒ 检重叠');
+    bOv.addEventListener('click', async () => {
+      const ar = await readOp({ op: 'nle_overlaps' });
+      if (!ar) return;
+      const list = Array.isArray(ar.nleOverlaps) ? ar.nleOverlaps : [];
+      if (!list.length) { store.setNotice('检重叠完成：没有发现同轨重叠。', 'ok'); return; }
+      const show = list.slice(0, 5).map((o) => `${o.a} ↔ ${o.b}（${o.trackId}，${o.overlapStart}-${o.overlapEnd} 拍）`).join('；');
+      store.setNotice(`发现 ${list.length} 处重叠：${show}${list.length > 5 ? '…' : ''}`, 'warn');
+    });
+    const bScript = el('button', { type: 'button', class: 'ss-btn', id: 'ss-nle-script', title: '导出 Markdown 分镜脚本' }, '▤ 导出分镜脚本');
+    bScript.addEventListener('click', async () => {
+      const ar = await readOp({ op: 'nle_export_script', format: 'markdown' });
+      if (ar?.shootingScript?.text !== undefined) openScriptPreview(ar.shootingScript.text);
+    });
+    nleAct.append(bSplit, bRip, bOv, bScript);
+    hd.append(l, nleAct, el('span', { style: 'font-size:0.7rem;color:#94a3b8' }, `摆放块 ${(cube.timelinePlacements || []).length}（拖块移拍 · 拖右缘调时长 · 撤下不删冰山）`));
     timeline.append(hd);
     if (!st.timelineOpen) return;
 
@@ -993,6 +1096,31 @@ function initStudioShell() {
       row.append(lane);
       timeline.append(row);
     });
+  }
+
+  function openScriptPreview(text) {
+    modalHost.replaceChildren();
+    const bg = el('div', { class: 'ss-modal-bg' });
+    const box = el('div', { class: 'ss-modal', style: 'width:min(720px,100%)' });
+    box.append(el('strong', { style: 'color:#93c5fd;display:block;margin-bottom:8px' }, '分镜脚本预览（Markdown）'));
+    const ta = el('textarea', { class: 'ss-input', readonly: 'readonly', rows: '14', style: 'width:100%;box-sizing:border-box;font-family:monospace;font-size:0.72rem;white-space:pre' });
+    ta.value = text;
+    const row = el('div', { class: 'ss-row', style: 'margin-top:10px;justify-content:flex-end' });
+    const cp = el('button', { type: 'button', class: 'ss-btn primary' }, '复制');
+    cp.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(ta.value); store.setNotice('分镜脚本已复制到剪贴板。', 'ok'); }
+      catch {
+        ta.focus(); ta.select();
+        store.setNotice('浏览器不允许自动复制，已选中全文，请按 Ctrl+C。', 'warn');
+      }
+    });
+    const cl = el('button', { type: 'button', class: 'ss-btn' }, '关闭');
+    cl.addEventListener('click', () => modalHost.replaceChildren());
+    row.append(cp, cl);
+    box.append(ta, row);
+    bg.addEventListener('click', (e) => { if (e.target === bg) modalHost.replaceChildren(); });
+    bg.append(box);
+    modalHost.append(bg);
   }
 
   function openQuickAdd(kind) {

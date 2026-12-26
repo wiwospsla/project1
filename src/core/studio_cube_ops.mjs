@@ -16,6 +16,13 @@ import {
   upsertComposite,
   resolveCastingSlots,
 } from './cube_architecture.mjs';
+import {
+  recordEvidence, explainFactor, diagnoseIceberg, replayIceberg, hashIceberg, fromCubeIcebergs, toCubeIcebergs,
+} from './iceberg_engine.mjs';
+import {
+  splitClip, trimClip, rippleDeleteClip, rippleInsertClip, nestSelection, addKeyframe,
+  detectOverlaps, exportShootingScript, fromCubeTimeline, toCubeTimeline,
+} from './nle_timeline.mjs';
 import { buildDispatchDraft, applyDispatchDraft } from './material_dispatcher.mjs';
 
 const ensureCube = (st) => (st?.cube && st.cube.schema === 'p1.story_cube.v1' ? st.cube : createEmptyCube());
@@ -123,5 +130,98 @@ export function applyCubeOp(cur, op, body = {}) {
     if (!r.ok) return r;
     return { ok: true, addedCount: r.addedCount, state: r.state };
   }
+  if (typeof op === 'string' && (op.startsWith('iceberg_') || op.startsWith('nle_'))) {
+    return applyStandaloneOp(cur, cube, op, body);
+  }
   return null;
+}
+
+const asArray = (v) => (Array.isArray(v) ? v : []);
+
+// Standalone closed-loop engines. They only read and write the existing cube through lossless adapters.
+function saveCube(cur, cube, kind, extra = {}) {
+  return { ok: true, state: { ...cur, cube, lastResult: { kind, ...extra } } };
+}
+
+function applyIcebergOp(cur, cube, op, body) {
+  const store = fromCubeIcebergs(cube);
+  if (op === 'iceberg_record_evidence') {
+    const id = String(body.id || '');
+    const r = recordEvidence(store, id, { source: body.source, delta: body.delta, note: body.note, tick: body.tick });
+    if (!r.ok) return { ok: false, code: r.code };
+    const w = toCubeIcebergs(r.store, cube);
+    if (!w.ok) return { ok: false, code: w.code };
+    return saveCube(cur, w.cube, 'iceberg_evidence', { id, status: r.status, applied: r.applied });
+  }
+  if (op === 'iceberg_diagnose') {
+    const icebergDiagnosis = diagnoseIceberg(store);
+    return { ok: true, icebergDiagnosis, state: cur };
+  }
+  if (op === 'iceberg_explain') {
+    const icebergExplanation = explainFactor(store, String(body.id || ''));
+    if (!icebergExplanation.ok) return { ok: false, code: icebergExplanation.code };
+    return { ok: true, icebergExplanation, state: cur };
+  }
+  // The pre-log baseline is not stored, so replay starts from the current nodes and reports whether it matches.
+  const log = cube.icebergLog;
+  const events = Array.isArray(log) ? log : asArray(log?.eventLog);
+  const rep = replayIceberg(cube.icebergNodes, events);
+  const icebergReplay = {
+    ok: rep.ok,
+    code: rep.code || null,
+    index: rep.index ?? null,
+    applied: rep.applied ?? 0,
+    hash: rep.hash,
+    currentHash: hashIceberg(store),
+    matchesCurrent: rep.hash === hashIceberg(store),
+    baseline: 'current_nodes',
+  };
+  return { ok: true, icebergReplay, state: cur };
+}
+
+function applyNleOp(cur, cube, op, body) {
+  const proj = fromCubeTimeline(cube);
+  let r = null;
+  if (op === 'nle_split') r = splitClip(proj, String(body.clipId || ''), body.atTick);
+  else if (op === 'nle_trim') {
+    const patch = {};
+    for (const k of ['startTick', 'duration', 'inPoint']) if (body[k] !== undefined) patch[k] = body[k];
+    r = trimClip(proj, String(body.clipId || ''), patch);
+  } else if (op === 'nle_ripple_delete') r = rippleDeleteClip(proj, String(body.clipId || ''));
+  else if (op === 'nle_ripple_insert') {
+    const spec = {};
+    for (const k of ['refKind', 'refId', 'label', 'trackId', 'startTick', 'duration']) if (body[k] !== undefined) spec[k] = body[k];
+    r = rippleInsertClip(proj, spec);
+  } else if (op === 'nle_nest') {
+    const opts = body.trackId === undefined ? { label: body.label } : { label: body.label, trackId: body.trackId };
+    r = nestSelection(proj, body.clipIds, opts);
+  } else if (op === 'nle_add_keyframe') {
+    const kf = { prop: body.prop, tick: body.tick, value: body.value };
+    if (body.easing !== undefined) kf.easing = body.easing;
+    r = addKeyframe(proj, String(body.clipId || ''), kf);
+  } else if (op === 'nle_overlaps') {
+    return { ok: true, nleOverlaps: detectOverlaps(proj), state: cur };
+  } else if (op === 'nle_export_script') {
+    const format = body.format === 'markdown' ? 'markdown' : (body.format === undefined ? 'json' : body.format);
+    const s = exportShootingScript(proj, { format });
+    if (!s.ok) return { ok: false, code: s.code };
+    return { ok: true, shootingScript: s, format: s.format, state: cur };
+  }
+  if (!r) return null;
+  if (!r.ok) return { ok: false, code: r.code };
+  const w = toCubeTimeline(r.proj, cube);
+  if (!w.ok) return { ok: false, code: w.code };
+  return saveCube(cur, w.cube, op, { id: r.id || r.leftId || body.clipId || null });
+}
+
+function applyStandaloneOp(cur, cube, op, body) {
+  if (op.startsWith('iceberg_')) {
+    const known = ['iceberg_record_evidence', 'iceberg_diagnose', 'iceberg_explain', 'iceberg_replay'];
+    return known.includes(op) ? applyIcebergOp(cur, cube, op, body || {}) : null;
+  }
+  const known = [
+    'nle_split', 'nle_trim', 'nle_ripple_delete', 'nle_ripple_insert', 'nle_nest', 'nle_add_keyframe',
+    'nle_overlaps', 'nle_export_script',
+  ];
+  return known.includes(op) ? applyNleOp(cur, cube, op, body || {}) : null;
 }

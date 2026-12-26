@@ -440,9 +440,32 @@ function wmSummaryCard(title, fin, fp, extra) {
   return c;
 }
 
+// Last committed summary lives at module level so the panel rebuilt by store.refresh() can still show what changed.
+let wmLastCommit = null;
+
+function wmHorizonWarn(d) {
+  if (!d?.delayExceedsHorizon) return null;
+  return el('div', { class: 'ss-note high' },
+    `⚠ 延迟超出推演范围：该内容的延迟反噬发生在所选拍数之后，这一段推演里看不到它的后果，下面的“不发/发”差值不代表长期影响。${d.horizon?.note ? `（${d.horizon.note}）` : ''}建议加大推演拍数后重新预览。`);
+}
+
+function wmRenderCommit(box, c) {
+  const card = el('div', { class: 'ss-card', style: 'cursor:default' });
+  card.append(el('strong', { style: 'color:#34d399' }, `已合入正史（第 ${c.tick ?? '?'} 拍${c.text ? ` · ${c.text}` : ''}）`));
+  card.append(el('div', { class: 'ss-note' },
+    `唤醒节点 ${c.woken.length} 个${c.woken.length ? `：${c.woken.join('、')}` : ''} · 冷态跳过率 ${c.coldSkipRate} · OC 阈值翻转 ${c.flips.length} 项`));
+  c.flips.slice(0, 6).forEach((f) => card.append(el('div', { class: 'ss-note' }, `${f.nodeId} ${f.key}：${f.from} → ${f.to}`)));
+  if (c.wakeNote) card.append(el('div', { class: 'ss-note' }, `唤醒映射：${c.wakeNote}`));
+  const warn = wmHorizonWarn(c);
+  if (warn) card.append(warn);
+  box.append(card);
+}
+
 function wmRenderPrediction(box, d) {
   box.replaceChildren();
   const { baseline, candidate, diff, macroConstraintPreview: mc } = d;
+  const hw = wmHorizonWarn(d);
+  if (hw) box.append(hw);
   const grid = el('div', { class: 'ss-grid' });
   grid.append(
     wmSummaryCard('不发（基线）', baseline.finalMacro, baseline.flashpoints, `冷态跳过率 ${baseline.skippedColdRatio}`),
@@ -543,14 +566,22 @@ function renderWorldModelPanel(panel, head, ctx) {
   const syncPreviewLabel = () => { previewBtn.textContent = `预览 ${ticksSel.value} 拍发/不发对比`; };
   ticksSel.addEventListener('change', syncPreviewLabel);
   syncPreviewLabel();
-  inj.append(mkField('内容', textIn), mkField('类型', kindSel), mkField('推演拍数', ticksSel));
-  const injRow = el('div', { class: 'ss-row' });
-  injRow.append(previewBtn, commitBtn);
+  // One compact horizontal row (wraps instead of overflowing) so the comparison below stays on screen.
+  const fText = mkField('内容', textIn);
+  fText.style.cssText = 'flex:1 1 200px;min-width:0';
+  textIn.style.cssText = 'width:100%;box-sizing:border-box';
+  const fKind = mkField('类型', kindSel);
+  fKind.style.cssText = 'flex:0 1 auto;min-width:0';
+  const fTicks = mkField('推演拍数', ticksSel);
+  fTicks.style.cssText = 'flex:0 1 auto;min-width:0';
+  const injRow = el('div', { class: 'ss-row', style: 'flex-wrap:wrap;align-items:flex-end' });
+  injRow.append(fText, fKind, fTicks, previewBtn, commitBtn);
   inj.append(injRow);
   panel.append(inj);
 
   const resultBox = el('div', { id: 'ss-wm-result', style: 'margin-top:8px' });
-  resultBox.append(el('div', { class: 'ss-note' }, '输入内容后点击预览，这里显示不发/发的对比。'));
+  if (wmLastCommit) wmRenderCommit(resultBox, wmLastCommit);
+  else resultBox.append(el('div', { class: 'ss-note' }, '输入内容后点击预览，这里显示不发/发的对比。'));
   panel.append(resultBox);
 
   const injBody = () => ({ text: textIn.value.trim(), kind: kindSel.value, ticks: Number(ticksSel.value) });
@@ -587,10 +618,26 @@ function renderWorldModelPanel(panel, head, ctx) {
       }
       if (!r.ok) throw new Error(r.data.code || `HTTP_${r.status}`);
       const d = r.data;
-      resultBox.replaceChildren(el('div', { class: 'ss-note' },
-        `已合入正史。唤醒节点 ${(d.wokenNodeIds || []).length} 个 · 冷态跳过率 ${d.coldSkipRate} · OC 阈值翻转 ${(d.thresholdFlips || []).length} 项。`));
+      // Save BEFORE refresh: store.refresh() rebuilds this panel, and the new panel reads wmLastCommit.
+      wmLastCommit = {
+        tick: d.sim?.tick,
+        text: injBody().text.slice(0, 24),
+        woken: d.wokenNodeIds || [],
+        coldSkipRate: d.coldSkipRate,
+        flips: d.thresholdFlips || [],
+        wakeNote: d.wakeMapping?.note || '',
+        delayExceedsHorizon: !!d.delayExceedsHorizon,
+        horizon: d.horizon,
+      };
+      resultBox.replaceChildren();
+      wmRenderCommit(resultBox, wmLastCommit);
       await store.refresh();
-      store.setNotice('已合入正史，Ego / OC / 世界面板已刷新。', 'ok');
+      const c = wmLastCommit;
+      store.setNotice(
+        `已合入正史：唤醒 ${c.woken.length} 个节点 · 冷态跳过率 ${c.coldSkipRate} · OC 阈值翻转 ${c.flips.length} 项`
+        + `${c.delayExceedsHorizon ? ' · ⚠ 延迟反噬超出推演范围' : ''}。详情见推演台结果区。`,
+        c.delayExceedsHorizon ? 'warn' : 'ok',
+      );
     } catch (e) {
       resultBox.replaceChildren(el('div', { class: 'ss-note high' }, `合入失败：${e.message}`));
     } finally {

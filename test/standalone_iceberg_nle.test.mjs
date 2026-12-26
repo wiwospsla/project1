@@ -36,12 +36,13 @@ test('ICE-1 full lifecycle with multi-source evidence and hysteresis', () => {
   assert.deepEqual(store.nodes.ice_door.evidence.map((e) => e.source).sort(), ['rumor', 'witness']);
 
   let step = must(stepIcebergStore(store, 1));
-  assert.deepEqual(step.transitions.map((t) => `${t.from}>${t.to}`), ['submerged>surfacing']);
-  assert.equal(step.passiveApplied.length, 1);
-  store = must(recordEvidence(step.store, 'ice_door', { source: 'ledger', delta: 30 })).store;
-  step = must(stepIcebergStore(store, 1));
-  assert.deepEqual(step.transitions.map((t) => `${t.from}>${t.to}`), ['surfacing>emerged']);
+  assert.deepEqual(step.transitions, [], 'evidence already moved the level to surfacing');
+  assert.deepEqual(store.transitionLog.map((t) => `${t.from}>${t.to}`), ['submerged>surfacing']);
   assert.equal(step.passiveApplied.length, 1, 'passive effects still apply while surfacing');
+  const ledger = must(recordEvidence(step.store, 'ice_door', { source: 'ledger', delta: 30 }));
+  assert.deepEqual(ledger.transitions.map((t) => `${t.from}>${t.to}`), ['surfacing>emerged']);
+  step = must(stepIcebergStore(ledger.store, 1));
+  assert.deepEqual(step.transitions, []);
   step = must(stepIcebergStore(step.store, 3));
   assert.deepEqual(step.transitions.map((t) => `${t.from}>${t.to}`), ['emerged>aftermath']);
   store = step.store;
@@ -70,8 +71,24 @@ test('ICE-1 full lifecycle with multi-source evidence and hysteresis', () => {
     h = r.store;
   }
   assert.equal(seen.length, 0);
-  h = must(recordEvidence(h, 'wob', { source: 'big', delta: -30 })).store;
-  assert.deepEqual(must(stepIcebergStore(h, 1)).transitions.map((t) => t.to), ['submerged']);
+  const big = must(recordEvidence(h, 'wob', { source: 'big', delta: -30 }));
+  assert.deepEqual(big.transitions.map((t) => t.to), ['submerged']);
+  h = big.store;
+  assert.deepEqual(must(stepIcebergStore(h, 1)).transitions, []);
+
+  // Regression: crossing surfaceAt / emergeAt via evidence flips the level at once and explain never contradicts it.
+  let r = must(upsertFactor(createIcebergStore(), { id: 'famine', label: '北境粮荒', emergence: 30, surfaceAt: 40, emergeAt: 75 })).store;
+  assert.equal(r.nodes.famine.waterLevel, 'submerged');
+  r = must(recordEvidence(r, 'famine', { source: 'scout', delta: 18 })).store;
+  assert.equal(r.nodes.famine.emergence, 48);
+  assert.equal(r.nodes.famine.waterLevel, 'surfacing');
+  assert.equal(r.transitionLog.at(-1).to, 'surfacing');
+  assert.ok(!explainFactor(r, 'famine').text.includes('低于冒尖线，还差 0'));
+  r = must(recordEvidence(r, 'famine', { source: 'granary', delta: 30 })).store;
+  assert.equal(r.nodes.famine.waterLevel, 'emerged');
+  assert.deepEqual(r.transitionLog.map((t) => t.to), ['surfacing', 'emerged']);
+  const odd = { ...r, nodes: { famine: { ...r.nodes.famine, waterLevel: 'submerged' } } };
+  assert.ok(!explainFactor(odd, 'famine').text.includes('低于冒尖线，还差 0'));
   assert.equal(recordEvidence(h, 'nope', { source: 'a', delta: 1 }).code, 'UNKNOWN_FACTOR');
   assert.equal(recordEvidence(h, 'wob', { source: '', delta: 1 }).code, 'EMPTY_SOURCE');
   assert.equal(recordEvidence(h, 'wob', { source: 'a', delta: 'x' }).code, 'BAD_DELTA');
@@ -296,6 +313,8 @@ test('NLE-4 lossless cube timeline round-trip keeps icebergs and bundles', () =>
   cube = placeOnTimeline(cube, { id: 'pl_c', refId: 'bnd_a', trackId: 'trk_visual', startTick: 4, duration: 2 }).cube;
   const frozen = clone(cube);
   assert.deepEqual(toCubeTimeline(fromCubeTimeline(cube), cube).cube, cube, 'unedited round trip is identical');
+  const script = must(exportShootingScript(fromCubeTimeline(cube), { format: 'markdown' }));
+  assert.ok(script.text.includes('对峙'), 'shooting script shows the bundle label, not the raw id');
 
   let proj = fromCubeTimeline(cube);
   proj = must(splitClip(proj, 'pl_a', 2)).proj;
