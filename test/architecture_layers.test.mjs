@@ -81,6 +81,25 @@ test('arch g: every relative JS import of static modules has a server static rou
   assert.ok(checked > 0, 'no relative imports scanned');
 });
 
+test('arch h: route modules stay <= 140 cols, no raw newline split, no static imports', () => {
+  const dir = join(ROOT, 'src/ui/routes');
+  const files = readdirSync(dir).filter((f) => f.endsWith('.mjs'));
+  assert.ok(files.length >= 4);
+  const rawSplit = new RegExp('\\.split\\(\\s*([\'"`])\\\\n\\1\\s*\\)');
+  for (const f of files) {
+    const src = readFileSync(join(dir, f), 'utf8');
+    src.split(LINE_SPLIT).forEach((l, i) => assert.ok(l.length <= 140, `${f}:${i + 1} exceeds 140 cols`));
+    assert.ok(!rawSplit.test(src), `${f} uses raw newline split`);
+    assert.ok(!/(from\s+|import\s*\(\s*)['"][^'"]*\/ui\/static\//.test(src), `${f} imports from ui/static`);
+    assert.ok(!/(from\s+|import\s*\(\s*)['"][^'"]*\/static\//.test(src), `${f} imports from static`);
+  }
+});
+
+test('arch i: mondstadt_rpg_server.mjs stays <= 1850 lines (anti re-bloat ratchet)', () => {
+  const n = read('src/ui/mondstadt_rpg_server.mjs').split(LINE_SPLIT).length;
+  assert.ok(n <= 1850, `server has ${n} lines, limit 1850`);
+});
+
 test('arch f: new infrastructure modules respect 140 cols', () => {
   for (const f of ['src/infrastructure/llm_gateway.mjs', 'src/infrastructure/asset_storage.mjs']) {
     read(f).split(LINE_SPLIT).forEach((l, i) => assert.ok(l.replace(/\r$/, '').length <= 140, `${f}:${i + 1}`));

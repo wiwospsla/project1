@@ -1,0 +1,269 @@
+import { callStructuredLlm } from '../../infrastructure/llm_gateway.mjs';
+import { redactSecrets } from '../../infrastructure/security_guards.mjs';
+import { buildDispatchDraft } from '../../core/material_dispatcher.mjs';
+import { createEmptyStudioState, buildStudioSnapshot, applyStudioAction } from '../../core/unified_studio_store.mjs';
+import { createStoryProcessState } from '../../core/story_process.mjs';
+import { buildCanonicalActorProjection } from '../../core/canonical_projection.mjs';
+import { createHistory, normalizeHistory, recordHistoryStep, stepUndo, stepRedo } from '../../core/sharded_history.mjs';
+
+const withRev = (state, rev) => (rev > 0 ? { ...state, studioRev: rev } : state);
+const stripRev = ({ studioRev: _rev, ...rest }) => rest;
+
+// Studio routes. ctx: { sendJson, readBody, getKv, setKv, getOcGraph }.
+export async function handleStudioRoute({ method, pathname, request, response, ctx }) {
+  const { readBody, getKv, setKv, getOcGraph } = ctx;
+  const send = (...args) => { ctx.sendJson(...args); return true; };
+
+  if (method === 'GET' && pathname === '/api/studio/state') {
+    const saved = getKv('unified_studio_state', null) || createEmptyStudioState();
+    const rpSaved = getKv('rp_mainline_state');
+    const isDsmp = rpSaved?.preset === 'dsmp_s2';
+    const spCur = getKv('story_process_state') || createStoryProcessState(isDsmp ? 'dsmp_s2' : 'windblume');
+    const withCtx = { ...saved, storyProcess: spCur, preset: isDsmp ? 'dsmp_s2' : 'windblume' };
+    const hist = normalizeHistory(getKv('unified_studio_history', createHistory()));
+    return send(response, 200, {
+      ...buildStudioSnapshot(withCtx),
+      studioRev: Number(saved.studioRev || 0),
+      canonical: buildCanonicalActorProjection({ ocGraph: getOcGraph(), studioActors: withCtx.actors, storyProcess: spCur }),
+      undoCount: hist.undo.length,
+      redoCount: hist.redo.length,
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/studio/action') {
+    const body = await readBody(request);
+    const rawCur = getKv('unified_studio_state', null) || createEmptyStudioState();
+    const rpSaved = getKv('rp_mainline_state');
+    const isDsmp = rpSaved?.preset === 'dsmp_s2';
+    const spCur = getKv('story_process_state') || createStoryProcessState(isDsmp ? 'dsmp_s2' : 'windblume');
+    const cur = { ...rawCur, storyProcess: spCur, preset: isDsmp ? 'dsmp_s2' : 'windblume' };
+    const opName = String(body?.op || '').trim();
+    // Optional optimistic lock: callers that omit expectedRev keep the old last-write-wins behavior.
+    const curRev = Number(rawCur.studioRev || 0);
+    if (body?.expectedRev !== undefined && Number(body.expectedRev) !== curRev) {
+      return send(response, 409, { ok: false, code: 'STALE_STUDIO_REV', currentRev: curRev });
+    }
+    // Server-side sharded incremental Undo/Redo stack (stores only changed top-level slices).
+    const HIST_SKIP = new Set([
+      'select_focus', 'why', 'scrub', 'fork_compare', 'slot_refs',
+      'cube_sample_tick', 'cube_resolve_cast', 'dispatch_preview', 'export_capsule',
+      'export_project_bundle', 'studio_undo', 'studio_redo',
+    ]);
+    const hist = normalizeHistory(getKv('unified_studio_history', createHistory()));
+    if (opName === 'studio_undo') {
+      const u = stepUndo(hist, cur);
+      if (u.ok) {
+        setKv('unified_studio_state', withRev(u.state, curRev));
+        setKv('unified_studio_history', u.history);
+      }
+      return send(response, 200, {
+        ...buildStudioSnapshot(u.state),
+        canonical: buildCanonicalActorProjection({
+          ocGraph: getOcGraph(), studioActors: u.state.actors, storyProcess: spCur,
+        }),
+        undoCount: u.history.undo.length,
+        redoCount: u.history.redo.length,
+        actionResult: { undone: u.ok, restoredSlices: u.restoredSlices, label: u.label || '' },
+      });
+    }
+    if (opName === 'studio_redo') {
+      const rd = stepRedo(hist, cur);
+      if (rd.ok) {
+        setKv('unified_studio_state', withRev(rd.state, curRev));
+        setKv('unified_studio_history', rd.history);
+      }
+      return send(response, 200, {
+        ...buildStudioSnapshot(rd.state),
+        canonical: buildCanonicalActorProjection({
+          ocGraph: getOcGraph(), studioActors: rd.state.actors, storyProcess: spCur,
+        }),
+        undoCount: rd.history.undo.length,
+        redoCount: rd.history.redo.length,
+        actionResult: { redone: rd.ok, restoredSlices: rd.restoredSlices, label: rd.label || '' },
+      });
+    }
+    const res = applyStudioAction(cur, body || {});
+    if (!res.ok) return send(response, 400, res);
+    // Read-only ops keep the revision; committed mutations bump it by one.
+    const nextRev = HIST_SKIP.has(opName) ? curRev : curRev + 1;
+    setKv('unified_studio_state', withRev(res.state, nextRev));
+    let nextHist = hist;
+    let changedSlices = [];
+    if (opName && !HIST_SKIP.has(opName)) {
+      const rec = recordHistoryStep(hist, stripRev(cur), stripRev(res.state), { label: opName, maxSteps: 40 });
+      nextHist = rec.history;
+      changedSlices = rec.changedSlices;
+      if (rec.recorded) setKv('unified_studio_history', nextHist);
+    }
+    return send(response, 200, {
+      ...buildStudioSnapshot(res.state),
+      studioRev: nextRev,
+      canonical: buildCanonicalActorProjection({ ocGraph: getOcGraph(), studioActors: res.state.actors, storyProcess: spCur }),
+      undoCount: nextHist.undo.length,
+      redoCount: nextHist.redo.length,
+      actionResult: {
+        changedSlices,
+        patch: res.patch || null,
+        step: res.step || null,
+        vmTrace: res.vmTrace || null,
+        compare: res.compare || null,
+        why: res.why || null,
+        scrub: res.scrub || null,
+        capsule: res.capsule || null,
+        refs: res.refs || null,
+        dispatchDraft: res.dispatchDraft || null,
+        cubeSample: res.cubeSample || null,
+        cubeTransitions: res.cubeTransitions || null,
+        passiveWarnings: res.passiveWarnings || null,
+        emergedExecutions: res.emergedExecutions || null,
+        castAssignments: res.castAssignments || null,
+        addedCount: res.addedCount ?? null,
+        diceResult: res.diceResult || null,
+        projectBundle: res.projectBundle || null,
+        icebergDiagnosis: res.icebergDiagnosis || null,
+        icebergExplanation: res.icebergExplanation || null,
+        icebergReplay: res.icebergReplay || null,
+        nleOverlaps: res.nleOverlaps || null,
+        shootingScript: res.shootingScript || null,
+      },
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/studio/dispatch-llm') {
+    const body = await readBody(request);
+    const text = String(body?.text || '').trim();
+    const assets = body?.assets || '';
+    const baseDraft = buildDispatchDraft({ text, assets });
+    if (!baseDraft.ok) return send(response, 400, baseDraft);
+    const llmBase = String(process.env.P1_LLM_BASE_URL || '').trim();
+    const llmKey = String(process.env.P1_LLM_API_KEY || '').trim();
+    const llmModel = String(process.env.P1_LLM_MODEL || '').trim();
+    if (!llmBase || !llmKey || !llmModel) {
+      return send(response, 200, { ...baseDraft, dispatchMode: 'offline_rule' });
+    }
+    try {
+      const sys = '你是 OC 故事素材分拣助手。把输入的 TXT 与素材文件名拆成 JSON，只输出合法 JSON 对象。'
+        + '格式：{"actors":[{"name":"","defense":""}],"scenes":[{"name":""}],'
+        + '"icebergs":[{"label":"","domain":""}],"bundles":[{"label":"","form":"dialogue|cutscene|wits_duel|beat_tension"}]}';
+      const resp = await callStructuredLlm({
+        baseUrl: llmBase, apiKey: llmKey, model: llmModel,
+        messages: [
+          { role: 'system', content: sys },
+          { role: 'user', content: `TXT:\n${text}\n\n素材:\n${Array.isArray(assets) ? assets.join(', ') : assets}` },
+        ],
+        maxTokens: 900, temperature: 0.2, timeoutMs: 12000,
+      });
+      if (!resp.ok) throw new Error(`LLM_${resp.errorCode || 'FAILED'}`);
+      const raw = String(resp.content || '');
+      const match = raw.match(/\{[\s\S]*\}/);
+      if (!match) throw new Error('LLM_NO_JSON');
+      const parsed = JSON.parse(match[0]);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('LLM_BAD_OBJECT');
+      }
+      const warnings = [];
+      const validForms = new Set([
+        'dialogue', 'cutscene', 'explore', 'progress_clocks', 'wits_duel',
+        'beat_tension', 'tactical_duel', 'montage', 'summary',
+      ]);
+      if (Array.isArray(parsed.actors)) {
+        const cleanActors = parsed.actors.filter((a) => a && String(a.name || '').trim()).slice(0, 6);
+        if (cleanActors.length > 0) {
+          baseDraft.columns.actors = cleanActors.map((a, i) => ({
+            id: `oc_l_${i + 1}`,
+            name: String(a.name).trim().slice(0, 24),
+            defense: String(a.defense || '先观察再回应').trim().slice(0, 80),
+            selected: true,
+          }));
+        }
+      }
+      if (Array.isArray(parsed.scenes)) {
+        const cleanScenes = parsed.scenes.filter((s) => s && String(s.name || '').trim()).slice(0, 4);
+        if (cleanScenes.length > 0) {
+          baseDraft.columns.scenes = cleanScenes.map((s, i) => ({
+            id: `sc_l_${i + 1}`,
+            name: String(s.name).trim().slice(0, 24),
+            selected: true,
+          }));
+        }
+      }
+      if (Array.isArray(parsed.icebergs)) {
+        const cleanIce = parsed.icebergs.filter((ic) => ic && String(ic.label || '').trim()).slice(0, 4);
+        if (cleanIce.length > 0) {
+          baseDraft.columns.icebergs = cleanIce.map((ic, i) => ({
+            id: `ice_l_${i + 1}`,
+            label: String(ic.label).trim().slice(0, 32),
+            domain: String(ic.domain || '暗线').trim().slice(0, 20),
+            emergence: 20, ratePerTick: 8, surfaceAt: 40, emergeAt: 75,
+            passiveFactors: [{ target: 'scene.rumor', delta: 2 }],
+            selected: true,
+          }));
+        }
+      }
+      if (Array.isArray(parsed.bundles)) {
+        const cleanBnd = parsed.bundles.filter((b) => b && String(b.label || '').trim()).slice(0, 6);
+        if (cleanBnd.length > 0) {
+          const oldFrames = baseDraft.columns.bundles.flatMap((x) => x.artFacet?.frames || []);
+          baseDraft.columns.bundles = cleanBnd.map((b, i) => {
+            const rawForm = String(b.form || '').trim();
+            const form = validForms.has(rawForm) ? rawForm : 'dialogue';
+            if (rawForm && !validForms.has(rawForm)) warnings.push(`bundle[${i}].form invalid: ${rawForm}`);
+            const iceRef = baseDraft.columns.icebergs[Math.min(i, baseDraft.columns.icebergs.length - 1)]?.id || null;
+            const frames = form === 'cutscene' ? oldFrames : (oldFrames[i] ? [oldFrames[i]] : []);
+            return {
+              id: `bnd_l_${i + 1}`,
+              label: String(b.label).trim().slice(0, 32),
+              category: form === 'cutscene' ? '过场' : (form === 'dialogue' ? '对话' : '冲突'),
+              triggerFacet: { mode: form === 'cutscene' ? 'touch' : 'action', summary: '由 LLM 分拣建议' },
+              artFacet: {
+                label: frames[0]?.label ? `${frames[0].label}序列` : '待补画面',
+                intro: '淡入', outro: '留痕定格', frames, maskFilter: '',
+              },
+              effectFacet: {
+                summary: '按多维向量记录变化',
+                commands: [{ op: 'add_trace', text: String(b.label).trim().slice(0, 14), kind: 'clue' }],
+              },
+              icebergRef: iceRef,
+              form,
+              selected: true,
+            };
+          });
+          baseDraft.columns.timeline = baseDraft.columns.bundles.map((b, i) => ({
+            id: `pl_l_${i + 1}`,
+            refKind: 'bundle',
+            refId: b.id,
+            trackId: b.form === 'cutscene' ? 'trk_visual' : 'trk_event',
+            startTick: i * 2,
+            duration: b.form === 'cutscene' ? 3 : 2,
+            lane: 0,
+            selected: true,
+          }));
+        }
+      }
+      // Keep icebergRef pointers coherent even if LLM replaced icebergs without replacing bundles.
+      const iceIds = new Set(baseDraft.columns.icebergs.map((x) => x.id));
+      baseDraft.columns.bundles = baseDraft.columns.bundles.map((b, i) => {
+        if (b.icebergRef && !iceIds.has(b.icebergRef)) {
+          const fallbackId = baseDraft.columns.icebergs[Math.min(i, baseDraft.columns.icebergs.length - 1)]?.id || null;
+          return { ...b, icebergRef: fallbackId };
+        }
+        return b;
+      });
+      // Recompute summary accurately after LLM merge.
+      baseDraft.summary = `识别 ${baseDraft.columns.actors.length} 个角色、`
+        + `${baseDraft.columns.scenes.length} 个地方、`
+        + `${baseDraft.columns.icebergs.length} 条冰山暗线、`
+        + `${baseDraft.columns.bundles.length} 个多侧面结合体、`
+        + `${baseDraft.assetCount} 张素材图`;
+      return send(response, 200, { ...baseDraft, dispatchMode: 'llm_enhanced', validationWarnings: warnings });
+    } catch (err) {
+      return send(response, 200, {
+        ...baseDraft,
+        dispatchMode: 'offline_rule_fallback',
+        fallbackReason: redactSecrets(String(err?.message || 'LLM_FAILED')).slice(0, 64),
+      });
+    }
+  }
+
+  return false;
+}

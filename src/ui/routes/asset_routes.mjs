@@ -1,0 +1,213 @@
+import crypto from 'node:crypto';
+import { basename } from 'node:path';
+import { statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { safeResolveAssetPath } from '../../infrastructure/security_guards.mjs';
+import { sniffImageDimensions, validateImageDimensions } from '../../core/render_arbiter.mjs';
+import { computeContentKey, findDuplicateAsset, buildAssetIndex, planOrphanGc } from '../../core/asset_pipeline.mjs';
+import { buildAssetAudit } from '../../infrastructure/asset_storage.mjs';
+import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
+
+// Asset routes. ctx: { sendJson, readBody, getKv, setKv, transaction, listAssets, assetRoot, allowedSlots,
+//   assetExtensions, maxAssetBytes, insertAsset, deleteAssetRow, getAssetSlots, setAssetSlots }.
+
+// Real on-disk size for assets whose meta has no sizeBytes. Never throws; missing or unsafe files give 0.
+function diskAssetSize(assetRoot, asset) {
+  try {
+    const storedName = String(asset?.url || '').slice('/assets/'.length);
+    const safe = safeResolveAssetPath(assetRoot, storedName);
+    if (!safe.ok) return 0;
+    const size = statSync(safe.path).size;
+    return Number.isFinite(size) && size > 0 ? size : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function uploadAsset(ctx, response, body) {
+  const { sendJson, getKv, setKv, transaction, listAssets, assetRoot, allowedSlots } = ctx;
+  const { assetExtensions, insertAsset } = ctx;
+  let assetSlots = ctx.getAssetSlots();
+  let { slot, filename, mime, dataBase64, dataUrl } = body;
+  // Support unified dataUrl payloads (e.g. from FileReader.readAsDataURL) as well as raw mime/dataBase64.
+  if (typeof dataUrl === 'string' && dataUrl.startsWith('data:')) {
+    const m = dataUrl.match(/^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/);
+    if (!m) return sendJson(response, 400, { ok: false, code: 'INVALID_DATA_URL' });
+    mime = m[1].trim().toLowerCase();
+    dataBase64 = m[2];
+  }
+  const ext = assetExtensions.get(mime);
+  if (!ext) {
+    return sendJson(response, 400, { ok: false, code: 'INVALID_MIME' });
+  }
+  // Allow dynamic cube frame slots ("frame_<safeId>") so uploaded bundle frames do not overwrite 'bg'.
+  const isDynamicFrameSlot = typeof slot === 'string' && /^frame_[a-zA-Z0-9_-]{1,64}$/.test(slot);
+  if (!allowedSlots.has(slot) && !isDynamicFrameSlot) {
+    return sendJson(response, 400, { ok: false, code: 'INVALID_SLOT' });
+  }
+  if (typeof dataBase64 !== 'string' || !dataBase64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)) {
+    return sendJson(response, 400, { ok: false, code: 'INVALID_BASE64' });
+  }
+
+  const bytes = Buffer.from(dataBase64, 'base64');
+  if (!bytes.length || bytes.toString('base64') !== dataBase64) {
+    return sendJson(response, 400, { ok: false, code: 'INVALID_BASE64' });
+  }
+  if (bytes.length > ctx.maxAssetBytes) {
+    return sendJson(response, 400, { ok: false, code: 'ASSET_TOO_LARGE' });
+  }
+  // Compression-bomb guard: reject oversized image headers (e.g. 16000x16000 PNG) before saving.
+  let imgMeta = null;
+  if (mime.startsWith('image/')) {
+    const dims = sniffImageDimensions(bytes);
+    if (dims) {
+      const check = validateImageDimensions(dims);
+      if (!check.ok) return sendJson(response, 400, { ok: false, ...check });
+      imgMeta = { width: check.width, height: check.height, decodedBytes: check.decodedBytes };
+    }
+  }
+
+  // Content-addressed deduplication (SHA-256 prefix + pure contentKey fallback).
+  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 24);
+  const contentKey = computeContentKey(bytes);
+  const metaMap = getKv('asset_meta_map', {});
+  const existingList = listAssets().map((a) => ({
+    ...a,
+    contentHash: metaMap[a.assetId]?.sha256 || metaMap[a.assetId]?.contentKey || '',
+  }));
+  const dup = findDuplicateAsset(existingList, sha256, mime);
+  const name = typeof filename === 'string' ? basename(filename.replace(/\\/g, '/')).replace(/\0/g, '') : '';
+  if (dup) {
+    const nextSlotsDup = {
+      ...assetSlots,
+      [slot]: { assetId: dup.assetId, filename: name || dup.filename, mime, url: dup.url },
+    };
+    setKv('asset_slots', nextSlotsDup);
+    assetSlots = nextSlotsDup;
+    ctx.setAssetSlots(assetSlots);
+    return sendJson(response, 200, {
+      ok: true,
+      deduplicated: true,
+      assetId: dup.assetId,
+      slot,
+      url: dup.url,
+      mime,
+      imgMeta: metaMap[dup.assetId]?.imgMeta || imgMeta,
+      slots: assetSlots,
+    });
+  }
+
+  const assetId = 'asset_' + crypto.randomBytes(6).toString('hex');
+  const storedName = `${assetId}${ext}`;
+  const safeStored = safeResolveAssetPath(assetRoot, storedName);
+  if (!safeStored.ok) return sendJson(response, 400, { ok: false, code: 'INVALID_ASSET_PATH' });
+  const filePath = safeStored.path;
+  const safeName = !name || name === '.' || name === '..' ? storedName : name;
+  const url = '/assets/' + storedName;
+  const nextSlots = {
+    ...assetSlots,
+    [slot]: { assetId, filename: safeName, mime, url }
+  };
+  const nextMeta = {
+    ...metaMap,
+    [assetId]: { sha256, contentKey, sizeBytes: bytes.length, imgMeta, url, filename: safeName },
+  };
+
+  writeFileSync(filePath, bytes, { flag: 'wx' });
+  try {
+    transaction(() => {
+      insertAsset.run(assetId, slot, safeName, mime, storedName, Date.now());
+      setKv('asset_slots', nextSlots);
+      setKv('asset_meta_map', nextMeta);
+    });
+  } catch (error) {
+    try {
+      unlinkSync(filePath);
+    } catch {
+      // Preserve the original database error if cleanup fails.
+    }
+    throw error;
+  }
+
+  assetSlots = nextSlots;
+  ctx.setAssetSlots(assetSlots);
+  return sendJson(response, 200, {
+    ok: true, deduplicated: false, assetId, slot, url, mime, imgMeta, sizeBytes: bytes.length, slots: assetSlots,
+  });
+}
+
+export async function handleAssetRoute({ method, pathname, request, response, ctx }) {
+  const { sendJson, readBody, getKv, setKv, transaction, listAssets, assetRoot, allowedSlots } = ctx;
+  const { deleteAssetRow } = ctx;
+  const send = (...args) => { sendJson(...args); return true; };
+  const assetSlots = ctx.getAssetSlots();
+
+  if (method === 'POST' && pathname === '/api/assets/upload') {
+    uploadAsset(ctx, response, await readBody(request));
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/assets/clear') {
+    const { slot } = await readBody(request);
+    if (!allowedSlots.has(slot)) return send(response, 400, { ok: false, code: 'INVALID_SLOT' });
+    const nextSlots = { ...assetSlots };
+    delete nextSlots[slot];
+    setKv('asset_slots', nextSlots);
+    ctx.setAssetSlots(nextSlots);
+    return send(response, 200, { ok: true, slot, cleared: true, slots: nextSlots });
+  }
+
+  if (method === 'GET' && pathname === '/api/assets/audit') {
+    const metaMap = getKv('asset_meta_map', {});
+    const stored = listAssets().map((a) => ({
+      ...a,
+      sizeBytes: Number(metaMap[a.assetId]?.sizeBytes) || diskAssetSize(assetRoot, a),
+    }));
+    const studioSt = getKv('unified_studio_state', null) || createEmptyStudioState();
+    return send(response, 200, {
+      ...buildAssetAudit(stored, studioSt, assetSlots),
+      index: buildAssetIndex(stored, metaMap, studioSt, assetSlots),
+      gcPlan: planOrphanGc(stored, studioSt, assetSlots),
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/assets/gc') {
+    const body = await readBody(request, true);
+    const dryRun = body?.dryRun !== false;
+    const assetIds = Array.isArray(body?.assetIds) ? body.assetIds.map(String) : [];
+    const metaMap = getKv('asset_meta_map', {});
+    const stored = listAssets().map((a) => ({ ...a, sizeBytes: metaMap[a.assetId]?.sizeBytes ?? 0 }));
+    const studioSt = getKv('unified_studio_state', null) || createEmptyStudioState();
+    const plan = planOrphanGc(stored, studioSt, assetSlots);
+    if (dryRun) return send(response, 200, plan);
+    const known = new Set(stored.map((a) => a.assetId));
+    const deletable = new Set(plan.deletableIds);
+    const referenced = assetIds.filter((id) => plan.referencedIds.includes(id));
+    if (referenced.length) {
+      return send(response, 409, { ok: false, code: 'ASSET_REFERENCED', referencedIds: referenced });
+    }
+    const unknown = assetIds.filter((id) => !known.has(id) || !deletable.has(id));
+    if (unknown.length) return send(response, 404, { ok: false, code: 'ASSET_NOT_DELETABLE', assetIds: unknown });
+    const targets = stored.filter((a) => assetIds.includes(a.assetId));
+    const files = [];
+    for (const a of targets) {
+      const safe = safeResolveAssetPath(assetRoot, a.url.slice('/assets/'.length));
+      if (!safe.ok) return send(response, 400, { ok: false, code: 'INVALID_ASSET_PATH', assetId: a.assetId });
+      files.push(safe.path);
+    }
+    const nextMeta = { ...metaMap };
+    transaction(() => {
+      for (const a of targets) {
+        deleteAssetRow.run(a.assetId);
+        delete nextMeta[a.assetId];
+      }
+      setKv('asset_meta_map', nextMeta);
+    });
+    for (const p of files) {
+      try { unlinkSync(p); } catch { /* file already gone; DB row is removed */ }
+    }
+    const reclaimBytes = targets.reduce((n, a) => n + (a.sizeBytes || 0), 0);
+    return send(response, 200, { ok: true, dryRun: false, deletedIds: targets.map((a) => a.assetId), reclaimBytes });
+  }
+
+  return false;
+}

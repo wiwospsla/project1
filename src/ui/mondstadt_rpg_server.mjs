@@ -1,7 +1,6 @@
 import http from 'node:http';
-import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createMondstadtSession, observeProjection, dispatchCommand } from '../shell/mondstadt_session.mjs';
@@ -72,6 +71,8 @@ import {
 } from '../core/world_sim_plus.mjs';
 import { handleOpsRoute } from './routes/ops_routes.mjs';
 import { handleWorldModelRoute } from './routes/world_model_routes.mjs';
+import { handleAssetRoute } from './routes/asset_routes.mjs';
+import { handleStudioRoute } from './routes/studio_routes.mjs';
 import { safeResolveAssetPath, redactSecrets } from '../infrastructure/security_guards.mjs';
 import {
   createStoryProcessState,
@@ -116,24 +117,14 @@ import {
   OC_EDGE_PARAM_SCHEMA,
   OC_TEXT_CATEGORIES,
 } from '../core/oc_mind_engine.mjs';
-import {
-  createEmptyStudioState,
-  buildStudioSnapshot,
-  applyStudioAction,
-} from '../core/unified_studio_store.mjs';
+import { createEmptyStudioState } from '../core/unified_studio_store.mjs';
 import {
   compileStudioSteeringForRp,
   syncRpTurnIntoStudio,
 } from '../core/studio_rp_bridge.mjs';
-import { buildCanonicalActorProjection } from '../core/canonical_projection.mjs';
-import { buildDispatchDraft } from '../core/material_dispatcher.mjs';
-import { sniffImageDimensions, validateImageDimensions } from '../core/render_arbiter.mjs';
-import { computeContentKey, findDuplicateAsset, buildAssetIndex, planOrphanGc } from '../core/asset_pipeline.mjs';
 import { callStructuredLlm } from '../infrastructure/llm_gateway.mjs';
 import { createDiagnostics } from '../infrastructure/diagnostics.mjs';
-import { parseAssetDataUrl, buildAssetAudit } from '../infrastructure/asset_storage.mjs';
 import { listSqliteBackups } from '../infrastructure/sqlite_ops.mjs';
-import { createHistory, normalizeHistory, recordHistoryStep, stepUndo, stepRedo } from '../core/sharded_history.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -472,19 +463,6 @@ export function createMondstadtRpgServer({
     return selectAssets.all();
   }
 
-  // Real on-disk size for assets whose meta has no sizeBytes. Never throws; missing or unsafe files give 0.
-  function diskAssetSize(asset) {
-    try {
-      const storedName = String(asset?.url || '').slice('/assets/'.length);
-      const safe = safeResolveAssetPath(assetRoot, storedName);
-      if (!safe.ok) return 0;
-      const size = statSync(safe.path).size;
-      return Number.isFinite(size) && size > 0 ? size : 0;
-    } catch {
-      return 0;
-    }
-  }
-
   function serveAsset(response, rawPath) {
     let assetFile;
     try {
@@ -524,113 +502,6 @@ export function createMondstadtRpgServer({
       'X-Content-Type-Options': 'nosniff'
     });
     return response.end(content);
-  }
-
-  function uploadAsset(response, body) {
-    let { slot, filename, mime, dataBase64, dataUrl } = body;
-    // Support unified dataUrl payloads (e.g. from FileReader.readAsDataURL) as well as raw mime/dataBase64.
-    if (typeof dataUrl === 'string' && dataUrl.startsWith('data:')) {
-      const m = dataUrl.match(/^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/);
-      if (!m) return sendJson(response, 400, { ok: false, code: 'INVALID_DATA_URL' });
-      mime = m[1].trim().toLowerCase();
-      dataBase64 = m[2];
-    }
-    const ext = assetExtensions.get(mime);
-    if (!ext) {
-      return sendJson(response, 400, { ok: false, code: 'INVALID_MIME' });
-    }
-    // Allow dynamic cube frame slots ("frame_<safeId>") so uploaded bundle frames do not overwrite 'bg'.
-    const isDynamicFrameSlot = typeof slot === 'string' && /^frame_[a-zA-Z0-9_-]{1,64}$/.test(slot);
-    if (!allowedSlots.has(slot) && !isDynamicFrameSlot) {
-      return sendJson(response, 400, { ok: false, code: 'INVALID_SLOT' });
-    }
-    if (typeof dataBase64 !== 'string' || !dataBase64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)) {
-      return sendJson(response, 400, { ok: false, code: 'INVALID_BASE64' });
-    }
-
-    const bytes = Buffer.from(dataBase64, 'base64');
-    if (!bytes.length || bytes.toString('base64') !== dataBase64) {
-      return sendJson(response, 400, { ok: false, code: 'INVALID_BASE64' });
-    }
-    if (bytes.length > MAX_ASSET_BYTES) {
-      return sendJson(response, 400, { ok: false, code: 'ASSET_TOO_LARGE' });
-    }
-    // Compression-bomb guard: reject oversized image headers (e.g. 16000x16000 PNG) before saving.
-    let imgMeta = null;
-    if (mime.startsWith('image/')) {
-      const dims = sniffImageDimensions(bytes);
-      if (dims) {
-        const check = validateImageDimensions(dims);
-        if (!check.ok) return sendJson(response, 400, { ok: false, ...check });
-        imgMeta = { width: check.width, height: check.height, decodedBytes: check.decodedBytes };
-      }
-    }
-
-    // Content-addressed deduplication (SHA-256 prefix + pure contentKey fallback).
-    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 24);
-    const contentKey = computeContentKey(bytes);
-    const metaMap = getKv('asset_meta_map', {});
-    const existingList = listAssets().map((a) => ({
-      ...a,
-      contentHash: metaMap[a.assetId]?.sha256 || metaMap[a.assetId]?.contentKey || '',
-    }));
-    const dup = findDuplicateAsset(existingList, sha256, mime);
-    const name = typeof filename === 'string' ? basename(filename.replace(/\\/g, '/')).replace(/\0/g, '') : '';
-    if (dup) {
-      const nextSlotsDup = {
-        ...assetSlots,
-        [slot]: { assetId: dup.assetId, filename: name || dup.filename, mime, url: dup.url },
-      };
-      setKv('asset_slots', nextSlotsDup);
-      assetSlots = nextSlotsDup;
-      return sendJson(response, 200, {
-        ok: true,
-        deduplicated: true,
-        assetId: dup.assetId,
-        slot,
-        url: dup.url,
-        mime,
-        imgMeta: metaMap[dup.assetId]?.imgMeta || imgMeta,
-        slots: assetSlots,
-      });
-    }
-
-    const assetId = 'asset_' + crypto.randomBytes(6).toString('hex');
-    const storedName = `${assetId}${ext}`;
-    const safeStored = safeResolveAssetPath(assetRoot, storedName);
-    if (!safeStored.ok) return sendJson(response, 400, { ok: false, code: 'INVALID_ASSET_PATH' });
-    const filePath = safeStored.path;
-    const safeName = !name || name === '.' || name === '..' ? storedName : name;
-    const url = '/assets/' + storedName;
-    const nextSlots = {
-      ...assetSlots,
-      [slot]: { assetId, filename: safeName, mime, url }
-    };
-    const nextMeta = {
-      ...metaMap,
-      [assetId]: { sha256, contentKey, sizeBytes: bytes.length, imgMeta, url, filename: safeName },
-    };
-
-    writeFileSync(filePath, bytes, { flag: 'wx' });
-    try {
-      transaction(() => {
-        insertAsset.run(assetId, slot, safeName, mime, storedName, Date.now());
-        setKv('asset_slots', nextSlots);
-        setKv('asset_meta_map', nextMeta);
-      });
-    } catch (error) {
-      try {
-        unlinkSync(filePath);
-      } catch {
-        // Preserve the original database error if cleanup fails.
-      }
-      throw error;
-    }
-
-    assetSlots = nextSlots;
-    return sendJson(response, 200, {
-      ok: true, deduplicated: false, assetId, slot, url, mime, imgMeta, sizeBytes: bytes.length, slots: assetSlots,
-    });
   }
 
   const backupDir = dbPath === ':memory:' ? resolve(ROOT, 'data', 'backups') : join(dirname(resolve(dbPath)), 'backups');
@@ -674,6 +545,9 @@ export function createMondstadtRpgServer({
 
   const routeCtx = {
     db, backupDir, diag, healthReport, sendJson, readBody, getKv, setKv, transaction, getOcGraph,
+    listAssets, assetRoot, allowedSlots, assetExtensions, insertAsset, deleteAssetRow, maxAssetBytes: MAX_ASSET_BYTES,
+    getAssetSlots: () => assetSlots,
+    setAssetSlots: (next) => { assetSlots = next; },
     getEmergence: () => emergenceState,
     setEmergence: (next) => { emergenceState = next; },
     nextTraceId: () => `srv-${++traceCounter}`,
@@ -735,20 +609,6 @@ export function createMondstadtRpgServer({
         }
         writeFileSync(configPath, JSON.stringify(config, null, 2));
         return sendJson(response, 200, { ok: true, config });
-      }
-
-      if (method === 'POST' && pathname === '/api/assets/upload') {
-        return uploadAsset(response, await readBody(request));
-      }
-
-      if (method === 'POST' && pathname === '/api/assets/clear') {
-        const { slot } = await readBody(request);
-        if (!allowedSlots.has(slot)) return sendJson(response, 400, { ok: false, code: 'INVALID_SLOT' });
-        const nextSlots = { ...assetSlots };
-        delete nextSlots[slot];
-        setKv('asset_slots', nextSlots);
-        assetSlots = nextSlots;
-        return sendJson(response, 200, { ok: true, slot, cleared: true, slots: assetSlots });
       }
 
       if (method === 'POST' && pathname === '/api/duel/action') {
@@ -1568,6 +1428,12 @@ export function createMondstadtRpgServer({
         });
       }
 
+      const assetHandled = await handleAssetRoute({ method, pathname, request, response, ctx: routeCtx });
+      if (assetHandled) return;
+
+      const studioHandled = await handleStudioRoute({ method, pathname, request, response, ctx: routeCtx });
+      if (studioHandled) return;
+
       const wmHandled = await handleWorldModelRoute({ method, pathname, request, response, ctx: routeCtx });
       if (wmHandled) return;
 
@@ -1653,301 +1519,6 @@ export function createMondstadtRpgServer({
           ...res,
           futures: previewThreeFutures(res.graph, srcId),
         });
-      }
-
-      if (method === 'GET' && pathname === '/api/assets/audit') {
-        const metaMap = getKv('asset_meta_map', {});
-        const stored = listAssets().map((a) => ({
-          ...a,
-          sizeBytes: Number(metaMap[a.assetId]?.sizeBytes) || diskAssetSize(a),
-        }));
-        const studioSt = getKv('unified_studio_state', null) || createEmptyStudioState();
-        return sendJson(response, 200, {
-          ...buildAssetAudit(stored, studioSt, assetSlots),
-          index: buildAssetIndex(stored, metaMap, studioSt, assetSlots),
-          gcPlan: planOrphanGc(stored, studioSt, assetSlots),
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/assets/gc') {
-        const body = await readBody(request, true);
-        const dryRun = body?.dryRun !== false;
-        const assetIds = Array.isArray(body?.assetIds) ? body.assetIds.map(String) : [];
-        const metaMap = getKv('asset_meta_map', {});
-        const stored = listAssets().map((a) => ({ ...a, sizeBytes: metaMap[a.assetId]?.sizeBytes ?? 0 }));
-        const studioSt = getKv('unified_studio_state', null) || createEmptyStudioState();
-        const plan = planOrphanGc(stored, studioSt, assetSlots);
-        if (dryRun) return sendJson(response, 200, plan);
-        const known = new Set(stored.map((a) => a.assetId));
-        const deletable = new Set(plan.deletableIds);
-        const referenced = assetIds.filter((id) => plan.referencedIds.includes(id));
-        if (referenced.length) {
-          return sendJson(response, 409, { ok: false, code: 'ASSET_REFERENCED', referencedIds: referenced });
-        }
-        const unknown = assetIds.filter((id) => !known.has(id) || !deletable.has(id));
-        if (unknown.length) return sendJson(response, 404, { ok: false, code: 'ASSET_NOT_DELETABLE', assetIds: unknown });
-        const targets = stored.filter((a) => assetIds.includes(a.assetId));
-        const files = [];
-        for (const a of targets) {
-          const safe = safeResolveAssetPath(assetRoot, a.url.slice('/assets/'.length));
-          if (!safe.ok) return sendJson(response, 400, { ok: false, code: 'INVALID_ASSET_PATH', assetId: a.assetId });
-          files.push(safe.path);
-        }
-        const nextMeta = { ...metaMap };
-        transaction(() => {
-          for (const a of targets) {
-            deleteAssetRow.run(a.assetId);
-            delete nextMeta[a.assetId];
-          }
-          setKv('asset_meta_map', nextMeta);
-        });
-        for (const p of files) {
-          try { unlinkSync(p); } catch { /* file already gone; DB row is removed */ }
-        }
-        const reclaimBytes = targets.reduce((n, a) => n + (a.sizeBytes || 0), 0);
-        return sendJson(response, 200, { ok: true, dryRun: false, deletedIds: targets.map((a) => a.assetId), reclaimBytes });
-      }
-
-      if (method === 'GET' && pathname === '/api/studio/state') {
-        const saved = getKv('unified_studio_state', null) || createEmptyStudioState();
-        const rpSaved = getKv('rp_mainline_state');
-        const isDsmp = rpSaved?.preset === 'dsmp_s2';
-        const spCur = getKv('story_process_state') || createStoryProcessState(isDsmp ? 'dsmp_s2' : 'windblume');
-        const withCtx = { ...saved, storyProcess: spCur, preset: isDsmp ? 'dsmp_s2' : 'windblume' };
-        const hist = normalizeHistory(getKv('unified_studio_history', createHistory()));
-        return sendJson(response, 200, {
-          ...buildStudioSnapshot(withCtx),
-          canonical: buildCanonicalActorProjection({ ocGraph: getOcGraph(), studioActors: withCtx.actors, storyProcess: spCur }),
-          undoCount: hist.undo.length,
-          redoCount: hist.redo.length,
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/studio/action') {
-        const body = await readBody(request);
-        const rawCur = getKv('unified_studio_state', null) || createEmptyStudioState();
-        const rpSaved = getKv('rp_mainline_state');
-        const isDsmp = rpSaved?.preset === 'dsmp_s2';
-        const spCur = getKv('story_process_state') || createStoryProcessState(isDsmp ? 'dsmp_s2' : 'windblume');
-        const cur = { ...rawCur, storyProcess: spCur, preset: isDsmp ? 'dsmp_s2' : 'windblume' };
-        const opName = String(body?.op || '').trim();
-        // Server-side sharded incremental Undo/Redo stack (stores only changed top-level slices).
-        const HIST_SKIP = new Set([
-          'select_focus', 'why', 'scrub', 'fork_compare', 'slot_refs',
-          'cube_sample_tick', 'cube_resolve_cast', 'dispatch_preview', 'export_capsule',
-          'export_project_bundle', 'studio_undo', 'studio_redo',
-        ]);
-        const hist = normalizeHistory(getKv('unified_studio_history', createHistory()));
-        if (opName === 'studio_undo') {
-          const u = stepUndo(hist, cur);
-          if (u.ok) {
-            setKv('unified_studio_state', u.state);
-            setKv('unified_studio_history', u.history);
-          }
-          return sendJson(response, 200, {
-            ...buildStudioSnapshot(u.state),
-            canonical: buildCanonicalActorProjection({
-              ocGraph: getOcGraph(), studioActors: u.state.actors, storyProcess: spCur,
-            }),
-            undoCount: u.history.undo.length,
-            redoCount: u.history.redo.length,
-            actionResult: { undone: u.ok, restoredSlices: u.restoredSlices, label: u.label || '' },
-          });
-        }
-        if (opName === 'studio_redo') {
-          const rd = stepRedo(hist, cur);
-          if (rd.ok) {
-            setKv('unified_studio_state', rd.state);
-            setKv('unified_studio_history', rd.history);
-          }
-          return sendJson(response, 200, {
-            ...buildStudioSnapshot(rd.state),
-            canonical: buildCanonicalActorProjection({
-              ocGraph: getOcGraph(), studioActors: rd.state.actors, storyProcess: spCur,
-            }),
-            undoCount: rd.history.undo.length,
-            redoCount: rd.history.redo.length,
-            actionResult: { redone: rd.ok, restoredSlices: rd.restoredSlices, label: rd.label || '' },
-          });
-        }
-        const res = applyStudioAction(cur, body || {});
-        if (!res.ok) return sendJson(response, 400, res);
-        setKv('unified_studio_state', res.state);
-        let nextHist = hist;
-        let changedSlices = [];
-        if (opName && !HIST_SKIP.has(opName)) {
-          const rec = recordHistoryStep(hist, cur, res.state, { label: opName, maxSteps: 40 });
-          nextHist = rec.history;
-          changedSlices = rec.changedSlices;
-          if (rec.recorded) setKv('unified_studio_history', nextHist);
-        }
-        return sendJson(response, 200, {
-          ...buildStudioSnapshot(res.state),
-          canonical: buildCanonicalActorProjection({ ocGraph: getOcGraph(), studioActors: res.state.actors, storyProcess: spCur }),
-          undoCount: nextHist.undo.length,
-          redoCount: nextHist.redo.length,
-          actionResult: {
-            changedSlices,
-            patch: res.patch || null,
-            step: res.step || null,
-            vmTrace: res.vmTrace || null,
-            compare: res.compare || null,
-            why: res.why || null,
-            scrub: res.scrub || null,
-            capsule: res.capsule || null,
-            refs: res.refs || null,
-            dispatchDraft: res.dispatchDraft || null,
-            cubeSample: res.cubeSample || null,
-            cubeTransitions: res.cubeTransitions || null,
-            passiveWarnings: res.passiveWarnings || null,
-            emergedExecutions: res.emergedExecutions || null,
-            castAssignments: res.castAssignments || null,
-            addedCount: res.addedCount ?? null,
-            diceResult: res.diceResult || null,
-            projectBundle: res.projectBundle || null,
-            icebergDiagnosis: res.icebergDiagnosis || null,
-            icebergExplanation: res.icebergExplanation || null,
-            icebergReplay: res.icebergReplay || null,
-            nleOverlaps: res.nleOverlaps || null,
-            shootingScript: res.shootingScript || null,
-          },
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/studio/dispatch-llm') {
-        const body = await readBody(request);
-        const text = String(body?.text || '').trim();
-        const assets = body?.assets || '';
-        const baseDraft = buildDispatchDraft({ text, assets });
-        if (!baseDraft.ok) return sendJson(response, 400, baseDraft);
-        const llmBase = String(process.env.P1_LLM_BASE_URL || '').trim();
-        const llmKey = String(process.env.P1_LLM_API_KEY || '').trim();
-        const llmModel = String(process.env.P1_LLM_MODEL || '').trim();
-        if (!llmBase || !llmKey || !llmModel) {
-          return sendJson(response, 200, { ...baseDraft, dispatchMode: 'offline_rule' });
-        }
-        try {
-          const sys = '你是 OC 故事素材分拣助手。把输入的 TXT 与素材文件名拆成 JSON，只输出合法 JSON 对象。'
-            + '格式：{"actors":[{"name":"","defense":""}],"scenes":[{"name":""}],'
-            + '"icebergs":[{"label":"","domain":""}],"bundles":[{"label":"","form":"dialogue|cutscene|wits_duel|beat_tension"}]}';
-          const resp = await callStructuredLlm({
-            baseUrl: llmBase, apiKey: llmKey, model: llmModel,
-            messages: [
-              { role: 'system', content: sys },
-              { role: 'user', content: `TXT:\n${text}\n\n素材:\n${Array.isArray(assets) ? assets.join(', ') : assets}` },
-            ],
-            maxTokens: 900, temperature: 0.2, timeoutMs: 12000,
-          });
-          if (!resp.ok) throw new Error(`LLM_${resp.errorCode || 'FAILED'}`);
-          const raw = String(resp.content || '');
-          const match = raw.match(/\{[\s\S]*\}/);
-          if (!match) throw new Error('LLM_NO_JSON');
-          const parsed = JSON.parse(match[0]);
-          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            throw new Error('LLM_BAD_OBJECT');
-          }
-          const warnings = [];
-          const validForms = new Set([
-            'dialogue', 'cutscene', 'explore', 'progress_clocks', 'wits_duel',
-            'beat_tension', 'tactical_duel', 'montage', 'summary',
-          ]);
-          if (Array.isArray(parsed.actors)) {
-            const cleanActors = parsed.actors.filter((a) => a && String(a.name || '').trim()).slice(0, 6);
-            if (cleanActors.length > 0) {
-              baseDraft.columns.actors = cleanActors.map((a, i) => ({
-                id: `oc_l_${i + 1}`,
-                name: String(a.name).trim().slice(0, 24),
-                defense: String(a.defense || '先观察再回应').trim().slice(0, 80),
-                selected: true,
-              }));
-            }
-          }
-          if (Array.isArray(parsed.scenes)) {
-            const cleanScenes = parsed.scenes.filter((s) => s && String(s.name || '').trim()).slice(0, 4);
-            if (cleanScenes.length > 0) {
-              baseDraft.columns.scenes = cleanScenes.map((s, i) => ({
-                id: `sc_l_${i + 1}`,
-                name: String(s.name).trim().slice(0, 24),
-                selected: true,
-              }));
-            }
-          }
-          if (Array.isArray(parsed.icebergs)) {
-            const cleanIce = parsed.icebergs.filter((ic) => ic && String(ic.label || '').trim()).slice(0, 4);
-            if (cleanIce.length > 0) {
-              baseDraft.columns.icebergs = cleanIce.map((ic, i) => ({
-                id: `ice_l_${i + 1}`,
-                label: String(ic.label).trim().slice(0, 32),
-                domain: String(ic.domain || '暗线').trim().slice(0, 20),
-                emergence: 20, ratePerTick: 8, surfaceAt: 40, emergeAt: 75,
-                passiveFactors: [{ target: 'scene.rumor', delta: 2 }],
-                selected: true,
-              }));
-            }
-          }
-          if (Array.isArray(parsed.bundles)) {
-            const cleanBnd = parsed.bundles.filter((b) => b && String(b.label || '').trim()).slice(0, 6);
-            if (cleanBnd.length > 0) {
-              const oldFrames = baseDraft.columns.bundles.flatMap((x) => x.artFacet?.frames || []);
-              baseDraft.columns.bundles = cleanBnd.map((b, i) => {
-                const rawForm = String(b.form || '').trim();
-                const form = validForms.has(rawForm) ? rawForm : 'dialogue';
-                if (rawForm && !validForms.has(rawForm)) warnings.push(`bundle[${i}].form invalid: ${rawForm}`);
-                const iceRef = baseDraft.columns.icebergs[Math.min(i, baseDraft.columns.icebergs.length - 1)]?.id || null;
-                const frames = form === 'cutscene' ? oldFrames : (oldFrames[i] ? [oldFrames[i]] : []);
-                return {
-                  id: `bnd_l_${i + 1}`,
-                  label: String(b.label).trim().slice(0, 32),
-                  category: form === 'cutscene' ? '过场' : (form === 'dialogue' ? '对话' : '冲突'),
-                  triggerFacet: { mode: form === 'cutscene' ? 'touch' : 'action', summary: '由 LLM 分拣建议' },
-                  artFacet: {
-                    label: frames[0]?.label ? `${frames[0].label}序列` : '待补画面',
-                    intro: '淡入', outro: '留痕定格', frames, maskFilter: '',
-                  },
-                  effectFacet: {
-                    summary: '按多维向量记录变化',
-                    commands: [{ op: 'add_trace', text: String(b.label).trim().slice(0, 14), kind: 'clue' }],
-                  },
-                  icebergRef: iceRef,
-                  form,
-                  selected: true,
-                };
-              });
-              baseDraft.columns.timeline = baseDraft.columns.bundles.map((b, i) => ({
-                id: `pl_l_${i + 1}`,
-                refKind: 'bundle',
-                refId: b.id,
-                trackId: b.form === 'cutscene' ? 'trk_visual' : 'trk_event',
-                startTick: i * 2,
-                duration: b.form === 'cutscene' ? 3 : 2,
-                lane: 0,
-                selected: true,
-              }));
-            }
-          }
-          // Keep icebergRef pointers coherent even if LLM replaced icebergs without replacing bundles.
-          const iceIds = new Set(baseDraft.columns.icebergs.map((x) => x.id));
-          baseDraft.columns.bundles = baseDraft.columns.bundles.map((b, i) => {
-            if (b.icebergRef && !iceIds.has(b.icebergRef)) {
-              const fallbackId = baseDraft.columns.icebergs[Math.min(i, baseDraft.columns.icebergs.length - 1)]?.id || null;
-              return { ...b, icebergRef: fallbackId };
-            }
-            return b;
-          });
-          // Recompute summary accurately after LLM merge.
-          baseDraft.summary = `识别 ${baseDraft.columns.actors.length} 个角色、`
-            + `${baseDraft.columns.scenes.length} 个地方、`
-            + `${baseDraft.columns.icebergs.length} 条冰山暗线、`
-            + `${baseDraft.columns.bundles.length} 个多侧面结合体、`
-            + `${baseDraft.assetCount} 张素材图`;
-          return sendJson(response, 200, { ...baseDraft, dispatchMode: 'llm_enhanced', validationWarnings: warnings });
-        } catch (err) {
-          return sendJson(response, 200, {
-            ...baseDraft,
-            dispatchMode: 'offline_rule_fallback',
-            fallbackReason: redactSecrets(String(err?.message || 'LLM_FAILED')).slice(0, 64),
-          });
-        }
       }
 
       if (method === 'POST' && pathname === '/api/rpgmaker/run') {
