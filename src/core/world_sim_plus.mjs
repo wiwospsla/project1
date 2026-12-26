@@ -237,3 +237,139 @@ export function projectNodeFocus(sim, nodeId) {
     threatScore, supportScore, stance, strategicOptions, compactPrompt,
   };
 }
+
+// ---- Phase C: H-JEPA 3-layer read-only view (micro / meso / macro) built directly over sim.nodes/edges. ----
+const HJ_KINDS = ['actor', 'event', 'institution'];
+const HJ_OC_CATS = ['metrics', 'values', 'traits', 'needs', 'thresholds'];
+const hjClamp = (v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+const hjIsThreat = (e) => e.kind === 'tensions' || e.kind === 'initiates';
+
+function hjOcAverages(ocGraph) {
+  const nodes = (Array.isArray(ocGraph?.nodes) ? ocGraph.nodes : []).filter((n) => n && n.kind === 'oc');
+  if (!nodes.length) return null;
+  const sums = {};
+  for (const cat of HJ_OC_CATS) {
+    for (const n of nodes) {
+      for (const [k, v] of Object.entries(n[cat] || {})) {
+        if (!Number.isFinite(Number(v))) continue;
+        sums[cat] = sums[cat] || {};
+        sums[cat][k] = (sums[cat][k] || 0) + Number(v);
+      }
+    }
+  }
+  const params = {};
+  for (const cat of Object.keys(sums).sort()) {
+    params[cat] = {};
+    for (const k of Object.keys(sums[cat]).sort()) params[cat][k] = Math.round((sums[cat][k] / nodes.length) * 100) / 100;
+  }
+  return { ocCount: nodes.length, params };
+}
+
+export function encodeHierarchy(sim, ocGraph = null) {
+  const allNodes = Array.isArray(sim?.nodes) ? sim.nodes : [];
+  const allEdges = Array.isArray(sim?.edges) ? sim.edges : [];
+  const active = allNodes.filter((n) => n.active !== false);
+  const activeIds = new Set(active.map((n) => n.id));
+  const microEdges = allEdges.map((e) => ({ id: e.id, from: e.from, to: e.to, kind: e.kind, weight: e.weight }));
+  const threatIn = {};
+  for (const e of allEdges) if (hjIsThreat(e)) threatIn[e.to] = (threatIn[e.to] || 0) + e.weight;
+  const meso = {};
+  for (const kind of HJ_KINDS) {
+    const members = allNodes.filter((n) => n.kind === kind);
+    const ids = new Set(members.map((n) => n.id));
+    const pressureSum = members.reduce((a, n) => a + n.pressure, 0);
+    meso[kind] = {
+      count: members.length,
+      pressureSum,
+      avgPressure: members.length ? Math.round((pressureSum / members.length) * 100) / 100 : 0,
+      activeEdgeCount: allEdges.filter((e) => ids.has(e.from) && activeIds.has(e.from)).length,
+      maxTension: members.reduce((a, n) => Math.max(a, threatIn[n.id] || 0), 0),
+    };
+  }
+  const hotNodeIds = [...allNodes].sort((a, b) => b.pressure - a.pressure || (a.id < b.id ? -1 : 1)).slice(0, 3).map((n) => n.id);
+  meso.hotNodeIds = hotNodeIds;
+  meso.oc = hjOcAverages(ocGraph);
+  const insts = allNodes.filter((n) => n.kind === 'institution');
+  const push = allEdges.reduce((a, e) => a + (hjIsThreat(e) ? e.weight : -e.weight * (e.kind === 'governs' ? 0 : 1)), 0);
+  const avgP = allNodes.length ? allNodes.reduce((a, n) => a + n.pressure, 0) / allNodes.length : 0;
+  const maxT = Math.max(0, ...HJ_KINDS.map((k) => meso[k].maxTension));
+  const macroOrder = insts.length ? hjClamp(insts.reduce((a, n) => a + n.leverage, 0) / insts.length) : 50;
+  const macroTension = hjClamp(avgP * 0.6 + Math.min(100, maxT * 2) * 0.4);
+  const macro = {
+    macroOrder,
+    macroTension,
+    macroStress: hjClamp(macroTension * 0.5 + (100 - macroOrder) * 0.5),
+    activeDeonticCount: active.reduce((a, n) => a + n.deontic.length, 0),
+    dominantTrend: push > 10 ? 'rising' : (push < -10 ? 'falling' : 'flat'),
+    nodeCount: allNodes.length,
+    compressedCount: allNodes.length - hotNodeIds.length,
+  };
+  const unitsIn = allNodes.length + allEdges.length;
+  const unitsOut = HJ_KINDS.filter((k) => meso[k].count > 0).length + 1;
+  return {
+    schema: 'p1.hjepa_view.v1',
+    micro: { nodes: active.map((n) => ({ id: n.id, kind: n.kind, label: n.label, pressure: n.pressure,
+      leverage: n.leverage, deontic: [...n.deontic], tags: [...n.tags] })), edges: microEdges },
+    meso,
+    macro,
+    compressionRatio: Math.round((unitsIn / unitsOut) * 100) / 100,
+    invariants: {
+      totalNodes: allNodes.length,
+      totalEdges: allEdges.length,
+      totalPressureSum: allNodes.reduce((a, n) => a + n.pressure, 0),
+      deonticCount: allNodes.reduce((a, n) => a + n.deontic.length, 0),
+      simTick: Number(sim?.tick) || 0,
+    },
+  };
+}
+
+const hjFirstTick = (sim, node) => {
+  const hit = (sim.log || []).find((r) => typeof r.text === 'string' && r.text.includes(node.label));
+  return hit ? Number(hit.tick) || 0 : 0;
+};
+
+// POV-relative lossless functionalization: the same node reads as different functions for different observers.
+// Read-only: returns a fresh proxy object and never touches sim.
+export function projectFunctionalProxy(sim, nodeId, pov = { kind: 'macro', perceivedIds: [], knowledgeCutoff: Infinity }) {
+  const node = (sim?.nodes || []).find((n) => n.id === nodeId);
+  if (!node) return { ok: false, code: 'UNKNOWN_NODE', nodeId };
+  const p = { kind: 'macro', perceivedIds: [], knowledgeCutoff: Infinity, ...(pov || {}) };
+  const seen = Array.isArray(p.perceivedIds) ? p.perceivedIds : [];
+  const edges = sim.edges || [];
+  const sum = (arr) => arr.reduce((a, e) => a + e.weight, 0);
+  const threatIn = sum(edges.filter((e) => e.to === node.id && hjIsThreat(e)));
+  const supportIn = sum(edges.filter((e) => e.to === node.id && e.kind === 'supports'));
+  const impactOut = sum(edges.filter((e) => e.from === node.id && hjIsThreat(e)));
+  const base = { nodeId: node.id, kind: node.kind };
+  const cutoff = Number(p.knowledgeCutoff);
+  if (hjFirstTick(sim, node) > (Number.isNaN(cutoff) ? Infinity : cutoff)) {
+    return { ...base, mode: 'summary', qualitativeRole: '认知盲区', resistanceOrImpact: 0, cutoffBlocked: true,
+      summary: '该事实晚于观察者认知截止，内容已屏蔽。',
+      conserved: { id: node.id, pressure: null, leverage: null, deontic: [] } };
+  }
+  const conserved = { id: node.id, pressure: node.pressure, leverage: node.leverage, deontic: [...node.deontic] };
+  if (seen.length > 0 && !seen.includes(node.id)) {
+    const band = node.pressure >= 70 ? '高压' : (node.pressure >= 40 ? '中压' : '低压');
+    return { ...base, mode: 'summary', qualitativeRole: '视野之外', resistanceOrImpact: 0, cutoffBlocked: false,
+      summary: `仅知存在一个${band}的${node.kind}节点。`, conserved };
+  }
+  const full = seen.includes(node.id);
+  let role;
+  let value;
+  let text;
+  if (p.kind === 'ally') {
+    role = '可托付支点';
+    value = hjClamp(node.leverage * 0.7 + supportIn * 2 - node.pressure * 0.2);
+    text = `${node.label}可承担托付：杠杆${node.leverage}，获支持${supportIn}。`;
+  } else if (p.kind === 'rival') {
+    role = '施压阻断源';
+    value = hjClamp(node.pressure * 0.6 + impactOut * 2 + threatIn * 0.5);
+    text = `${node.label}可被用作施压或阻断：外推${impactOut}，承压${threatIn}。`;
+  } else {
+    role = '制度阻力函数';
+    value = hjClamp(node.leverage * 0.6 + node.pressure * 0.4 + node.deontic.length * 3);
+    text = `${node.label}对整体呈阻力${value}（规范${node.deontic.length}条）。`;
+  }
+  return { ...base, mode: full ? 'full' : 'functional', qualitativeRole: role, resistanceOrImpact: value,
+    summary: full ? `${text}${node.summary}` : text, conserved, cutoffBlocked: false };
+}

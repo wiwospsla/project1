@@ -358,3 +358,67 @@ export function summarizeOcGraphForSteering(graph, activeActorName = '') {
   }
   return lines.join(' | ');
 }
+
+// ---- Phase C: top-down macro constraints on existing OC nodes (only metrics / thresholds change, no new records). ----
+const MACRO_ACTIONS = Object.freeze(['comply', 'negotiate', 'conceal', 'defy', 'retaliate', 'withdraw']);
+
+export function applyMacroConstraints(graph, macroState = {}, { dryRun = false } = {}) {
+  if (!graph || !Array.isArray(graph.nodes)) {
+    return { ok: false, code: 'NO_GRAPH', graph, constrainedActions: {}, thresholdFlips: [], deltas: [] };
+  }
+  const order = Number(macroState?.macroOrder ?? 50);
+  const tension = Number(macroState?.macroTension ?? 50);
+  const stress = Number(macroState?.macroStress ?? 50);
+  const work = cloneGraph(graph);
+  const constrainedActions = {};
+  const thresholdFlips = [];
+  const deltas = [];
+  for (const node of work.nodes) {
+    if (node.kind === 'event') continue;
+    const v = node.values;
+    const th = node.thresholds;
+    const m = node.metrics;
+    const amp = 0.8 + (node.traits.neuroticism / 100) * 0.4;
+    const dp = Math.round((stress - 50) * 0.2 * amp);
+    const da = Math.round(Math.max(0, tension - 50) * 0.2);
+    const df = Math.round(Math.max(0, stress - 60) * 0.1);
+    const shift = Math.round(Math.max(0, tension - 60) * 0.3 * amp);
+    const next = {
+      pressure: clamp(m.pressure + dp), alertness: clamp(m.alertness + da), fatigue: clamp(m.fatigue + df),
+    };
+    const nextTh = { defenseAt: clamp(th.defenseAt - shift, 30, 90), breakAt: clamp(th.breakAt - shift, 60, 100) };
+    const restricted = [];
+    const reasons = [];
+    if (order >= 70 && v.order >= 55) {
+      restricted.push('defy', 'retaliate');
+      reasons.push(`macroOrder=${order}: high-order actor (order=${v.order}) avoids reckless defiance`);
+    } else if (order >= 70 && v.autonomy >= 70 && v.selfProtect >= 60) {
+      restricted.push('defy');
+      reasons.push(`macroOrder=${order}: self-protective autonomist avoids open defiance`);
+    }
+    if (next.pressure >= nextTh.defenseAt && v.autonomy >= 65) {
+      restricted.push('comply');
+      reasons.push(`defense line ${nextTh.defenseAt} reached: autonomy=${v.autonomy} refuses to comply`);
+    }
+    const bad = new Set(restricted);
+    constrainedActions[node.id] = {
+      allowed: MACRO_ACTIONS.filter((a) => !bad.has(a)),
+      restricted: MACRO_ACTIONS.filter((a) => bad.has(a)),
+      reason: reasons.join('; ') || 'no macro restriction',
+    };
+    for (const key of ['defenseAt', 'breakAt']) {
+      if (nextTh[key] === th[key]) continue;
+      thresholdFlips.push({
+        nodeId: node.id, key, from: th[key], to: nextTh[key],
+        activeBefore: m.pressure >= th[key], activeAfter: next.pressure >= nextTh[key],
+      });
+    }
+    deltas.push({
+      nodeId: node.id, pressure: next.pressure - m.pressure, alertness: next.alertness - m.alertness,
+      fatigue: next.fatigue - m.fatigue, defenseAt: nextTh.defenseAt - th.defenseAt, breakAt: nextTh.breakAt - th.breakAt,
+    });
+    Object.assign(m, next);
+    Object.assign(th, nextTh);
+  }
+  return { ok: true, graph: dryRun ? graph : work, constrainedActions, thresholdFlips, deltas };
+}

@@ -1,7 +1,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createMondstadtSession, observeProjection, dispatchCommand } from '../shell/mondstadt_session.mjs';
@@ -128,6 +128,7 @@ import { sniffImageDimensions, validateImageDimensions } from '../core/render_ar
 import { computeContentKey, findDuplicateAsset } from '../core/asset_pipeline.mjs';
 import { callStructuredLlm } from '../infrastructure/llm_gateway.mjs';
 import { parseAssetDataUrl, buildAssetAudit } from '../infrastructure/asset_storage.mjs';
+import { checkpointSqlite, backupSqlite, listSqliteBackups } from '../infrastructure/sqlite_ops.mjs';
 import { createHistory, normalizeHistory, recordHistoryStep, stepUndo, stepRedo } from '../core/sharded_history.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
@@ -606,6 +607,45 @@ export function createMondstadtRpgServer({
     return sendJson(response, 200, {
       ok: true, deduplicated: false, assetId, slot, url, mime, imgMeta, sizeBytes: bytes.length, slots: assetSlots,
     });
+  }
+
+  const backupDir = dbPath === ':memory:' ? resolve(ROOT, 'data', 'backups') : join(dirname(resolve(dbPath)), 'backups');
+  const startedAt = Date.now();
+
+  function healthReport() {
+    let integrity = 'unknown';
+    let tables = 0;
+    try {
+      integrity = String(Object.values(db.prepare('PRAGMA quick_check').get())[0]);
+      tables = Number(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'").get().n);
+    } catch (error) {
+      integrity = `error: ${String(error?.message ?? error).slice(0, 120)}`;
+    }
+    let walBytes = 0;
+    try {
+      if (dbPath !== ':memory:') walBytes = statSync(`${dbPath}-wal`).size;
+    } catch {
+      walBytes = 0;
+    }
+    let version = 'unknown';
+    try {
+      version = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')).version;
+    } catch {
+      // Keep the placeholder version.
+    }
+    const key = String(process.env.P1_LLM_API_KEY || '').trim();
+    const base = String(process.env.P1_LLM_BASE_URL || '').trim();
+    return {
+      ok: integrity === 'ok',
+      version,
+      uptimeSec: Math.round((Date.now() - startedAt) / 1000),
+      nodeVersion: process.version,
+      pid: process.pid,
+      db: { path: dbPath, integrity, walBytes, tables },
+      llm: { configured: Boolean(key && base), baseUrlPresent: Boolean(base), model: process.env.P1_LLM_MODEL || '' },
+      routes: { safeMode: process.env.P1_SAFE_MODE === '1' },
+      backupsCount: listSqliteBackups(backupDir).length
+    };
   }
 
   const server = http.createServer(async (request, response) => {
@@ -1873,6 +1913,24 @@ export function createMondstadtRpgServer({
         setKv('text_mapping', next);
         textMapping = next;
         return sendJson(response, 200, { ok: true, textMapping, duel: duelSnapshot() });
+      }
+
+      if (method === 'GET' && pathname === '/api/health') {
+        return sendJson(response, 200, healthReport());
+      }
+
+      if (method === 'POST' && pathname === '/api/ops/checkpoint') {
+        const result = checkpointSqlite(db);
+        return sendJson(response, result.ok ? 200 : 500, result);
+      }
+
+      if (method === 'POST' && pathname === '/api/ops/backup') {
+        const result = backupSqlite(db, backupDir, { label: 'manual' });
+        return sendJson(response, result.ok ? 200 : 500, result);
+      }
+
+      if (method === 'GET' && pathname === '/api/ops/backups') {
+        return sendJson(response, 200, { ok: true, backups: listSqliteBackups(backupDir) });
       }
 
       return sendJson(response, 404, { ok: false, code: 'NOT_FOUND' });

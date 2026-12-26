@@ -1,0 +1,22 @@
+﻿name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+      - run: npm test
+      - run: npm run test:arch
+      - name: Secret pattern check
+        run: |
+          if grep -rEn --include='*.mjs' --include='*.js' --include='*.json' --include='*.yaml' --include='*.yml' \
+            -e 'sk-[A-Za-z0-9_-]{20,}' -e 'AIza[0-9A-Za-z_-]{30,}' -e 'Bearer [A-Za-z0-9._-]{30,}' src config scripts; then
+            echo "Possible secret committed"; exit 1
+          fi

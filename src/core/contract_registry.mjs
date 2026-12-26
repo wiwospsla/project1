@@ -1,0 +1,77 @@
+﻿// Single registry of active p1.*.v1 schemas. Pure ESM, no I/O, no ambient globals.
+const C = (schema, owner, writerKey, migration = 'none') => Object.freeze({
+  schema, version: 1, owner, writerKey, migration,
+});
+
+export const SCHEMA_CONTRACTS = Object.freeze([
+  C('p1.canonical_projection.v1', 'src/core/canonical_projection.mjs', 'kv:canonical_projection'),
+  C('p1.causal_trace_step.v1', 'src/core/causal_trace_engine.mjs', 'kv:causal_trace'),
+  C('p1.story_cube.v1', 'src/core/cube_architecture.mjs', 'kv:studio_state.cubes'),
+  C('p1.oc_core_capsule.v1', 'src/core/entity_cards.mjs', 'kv:studio_state.oc'),
+  C('p1.external_ego.v1', 'src/core/external_ego.mjs', 'kv:external_ego'),
+  C('p1.event_bundle.v1', 'src/core/festival_kernel.mjs', 'kv:festival.bundles'),
+  C('p1.event_chunk.v1', 'src/core/festival_kernel.mjs', 'kv:festival.chunks'),
+  C('p1.live_stage_ui.v1', 'src/core/live_ui_schema.mjs', 'kv:live_stage_ui'),
+  C('p1.dispatch_draft.v1', 'src/core/material_dispatcher.mjs', 'kv:dispatch_drafts'),
+  C('p1.beat_contract.v1', 'src/core/narrative_gear.mjs', 'kv:beat_contracts'),
+  C('p1.plugin_registry.v1', 'src/core/plugin_host.mjs', 'kv:plugin_registry'),
+  C('p1.portable_project.v1', 'src/core/plugin_slots.mjs', 'kv:portable_project'),
+  C('p1.studio_state.v1', 'src/core/unified_studio_store.mjs', 'kv:studio_state'),
+  C('p1.rm_database.v1', 'src/core/rm_database.mjs', 'kv:rm_database'),
+  C('p1.sharded_history.v1', 'src/core/sharded_history.mjs', 'kv:history'),
+  C('p1.txt_draft.v1', 'src/core/slice_of_life.mjs', 'kv:txt_drafts'),
+  C('p1.scene_mechanics.v1', 'src/core/story_process.mjs', 'kv:scene_mechanics'),
+  C('p1.story_grid_scene.v1', 'src/core/story_process.mjs', 'kv:story_grid'),
+  C('p1.vibe_patch.v1', 'src/core/vibe_compiler.mjs', 'kv:vibe_patches'),
+]);
+
+const BY_ID = new Map(SCHEMA_CONTRACTS.map((c) => [c.schema, c]));
+
+export function getContract(schemaId) {
+  return BY_ID.get(schemaId) || null;
+}
+
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+export function validateContractEnvelope(schemaId, payload) {
+  const errors = [];
+  const contract = BY_ID.get(schemaId);
+  if (!contract) errors.push('unknown_schema');
+  if (!isObj(payload)) {
+    errors.push('payload_not_object');
+  } else {
+    if (payload.schema !== schemaId) errors.push('schema_mismatch');
+    const v = payload.version;
+    if (v === undefined || v === null || v === '') errors.push('version_missing');
+    else if (contract && v !== contract.version) errors.push('version_unsupported');
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+// migrations: [{ from: n, to: n + 1, up: (doc) => doc }]; target is the registered contract version.
+export function runSchemaMigrations(doc, schemaId, migrations = []) {
+  const fail = (from, to, error) => ({ ok: false, fromVersion: from, toVersion: to, migrated: false, doc, error });
+  const contract = BY_ID.get(schemaId);
+  if (!contract) return fail(null, null, 'unknown_schema');
+  if (!isObj(doc) || doc.schema !== schemaId) return fail(null, contract.version, 'schema_mismatch');
+  const from = doc.version;
+  if (!Number.isInteger(from)) return fail(null, contract.version, 'version_missing');
+  const target = contract.version;
+  if (from > target) return fail(from, target, 'version_from_future');
+  let cur = doc;
+  let v = from;
+  while (v < target) {
+    const step = (Array.isArray(migrations) ? migrations : []).find((m) => m && m.from === v && typeof m.up === 'function');
+    if (!step) return fail(from, target, `missing_migration_${v}`);
+    let next;
+    try {
+      next = step.up(structuredClone(cur));
+    } catch (e) {
+      return fail(from, target, `migration_threw_${v}`);
+    }
+    if (!isObj(next)) return fail(from, target, `migration_invalid_${v}`);
+    v = Number.isInteger(step.to) && step.to > v ? step.to : v + 1;
+    cur = { ...next, schema: schemaId, version: v };
+  }
+  return { ok: true, fromVersion: from, toVersion: v, migrated: v !== from, doc: cur, error: null };
+}

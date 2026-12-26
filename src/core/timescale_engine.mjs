@@ -447,3 +447,82 @@ export function diffTimescaleStates(baseState, branchState) {
   }
   return diffs.sort((x, y) => Math.abs(y.delta || 0) - Math.abs(x.delta || 0));
 }
+
+// ---- Phase C: deterministic macro fast-forward over an H-JEPA view (no per-node simulation on calm ticks). ----
+const phClamp = (v) => Math.max(0, Math.min(100, v));
+const phRound = (v) => Math.round(v * 100) / 100;
+
+function phImpulses(action) {
+  if (!action || typeof action !== 'object') return [];
+  const delay = Math.max(0, Math.trunc(Number(action.delayTicks) || 0));
+  const dT = Number(action.deltaTension) || 0;
+  const dO = Number(action.deltaOrder) || 0;
+  const at = delay + 1;
+  if (action.kind === 'policy') {
+    const rebound = (Math.abs(dT) + Math.max(0, dO)) * 1.5;
+    return [{ tick: at, dT, dO }, { tick: at + 10, dT: rebound, dO: -rebound * 0.5 }];
+  }
+  return [{ tick: at, dT, dO }, { tick: at + 10, dT: dT * 0.5, dO: 0 }];
+}
+
+export function predictHierarchy(hier, { ticks = 30, action = null, residualThreshold = 14 } = {}) {
+  const m = hier?.macro;
+  if (!m) return { ok: false, code: 'NO_MACRO' };
+  const n = Math.max(1, Math.min(100, Math.trunc(Number(ticks) || 30)));
+  const thr = Number(residualThreshold) > 0 ? Number(residualThreshold) : 14;
+  const t0 = Number(m.macroTension) || 0;
+  const o0 = Number(m.macroOrder) || 0;
+  const s0 = Number(m.macroStress) || 0;
+  const slope = m.dominantTrend === 'rising' ? 0.4 : (m.dominantTrend === 'falling' ? -0.4 : 0);
+  const micro = Array.isArray(hier.micro?.nodes) ? hier.micro.nodes : [];
+  const hot = (Array.isArray(hier.meso?.hotNodeIds) ? hier.meso.hotNodeIds : []).slice(0, 3);
+  const pOf = (id) => micro.find((x) => x.id === id)?.pressure || 0;
+  const maxP = Math.max(1, ...hot.map(pOf));
+  const impulses = phImpulses(action);
+  const trajectory = [];
+  const residuals = [];
+  const flashpoints = [];
+  const unfoldRequests = [];
+  let devT = 0;
+  let devO = 0;
+  let cold = 0;
+  let prevRes = 0;
+  let run = null;
+  for (let t = 1; t <= n; t += 1) {
+    for (const imp of impulses) if (imp.tick === t) { devT += imp.dT; devO += imp.dO; }
+    const baseT = phClamp(t0 + slope * t);
+    const tension = phClamp(baseT + devT);
+    const order = phClamp(o0 + devO);
+    const stress = phClamp(s0 + 0.5 * (tension - t0) - 0.5 * (order - o0));
+    const baseS = phClamp(s0 + 0.5 * (baseT - t0));
+    const residual = phRound(Math.max(Math.abs(tension - baseT), Math.abs(order - o0), Math.abs(stress - baseS)));
+    trajectory.push({ tick: t, tension: phRound(tension), order: phRound(order), stress: phRound(stress), residual });
+    for (const id of (hot.length ? hot : ['macro'])) {
+      residuals.push({ tick: t, nodeId: id, layer: 'macro->micro', residual: phRound(residual * (pOf(id) || maxP) / maxP) });
+    }
+    if (residual < thr) cold += 1;
+    if (residual >= thr && prevRes < thr) {
+      run = { tick: t, kind: action?.kind === 'policy' ? 'backlash' : (action ? 'shock' : 'drift'), residual, tension: phRound(tension) };
+      flashpoints.push(run);
+    } else if (residual >= thr && run && residual > run.residual) {
+      run.residual = residual;
+    }
+    prevRes = residual;
+    devT *= 0.9;
+    devO *= 0.94;
+  }
+  for (const f of flashpoints) {
+    unfoldRequests.push({ tick: f.tick, reason: 'residual>=threshold', depth: 'micro', nodeIds: [...hot], residual: f.residual });
+  }
+  const last = trajectory[trajectory.length - 1];
+  return {
+    ok: true,
+    ticks: n,
+    trajectory,
+    residuals,
+    flashpoints,
+    unfoldRequests,
+    skippedColdRatio: phRound(cold / n),
+    finalMacro: { tension: last.tension, order: last.order, stress: last.stress },
+  };
+}

@@ -466,3 +466,37 @@ export function createDefaultWindblumeEmergence() {
 
   return state;
 }
+
+// ---- Phase C: route cross-layer prediction residuals into wake potential. Only residual >= threshold wakes anything. ----
+export function routeResidualToWake(state, residuals = [], { threshold = 14, fallbackNodeIds = [] } = {}) {
+  const list = Array.isArray(residuals) ? residuals : [];
+  const thr = Number(threshold) > 0 ? Number(threshold) : 14;
+  const peak = new Map();
+  for (const r of list) {
+    const id = typeof r?.nodeId === 'string' && r.nodeId.length ? r.nodeId : '*';
+    const val = Number(r?.residual);
+    if (Number.isFinite(val)) peak.set(id, Math.max(peak.get(id) ?? 0, val));
+  }
+  const hotIds = [...peak.keys()].filter((id) => peak.get(id) >= thr).sort(compareIds);
+  const targets = new Map();
+  for (const id of hotIds) {
+    const direct = id !== '*' && Object.hasOwn(state.hotNodes, id);
+    const ids = direct ? [id] : (Array.isArray(fallbackNodeIds) ? fallbackNodeIds : []);
+    for (const t of ids) if (Object.hasOwn(state.hotNodes, t)) targets.set(t, Math.max(targets.get(t) ?? 0, peak.get(id)));
+  }
+  let next = state;
+  const wokenNodeIds = [...targets.keys()].sort(compareIds);
+  for (const id of wokenNodeIds) {
+    const node = state.hotNodes[id];
+    const need = node.threshold - computeNodePotential(node, state.tick, state.pMax);
+    const deltaP = Math.max(Math.round(targets.get(id) * 4), Math.ceil(need), 1);
+    next = injectPotential(next, { id, deltaP });
+  }
+  const universe = new Set([...peak.keys(), ...Object.keys(state.hotNodes)]);
+  universe.delete('*');
+  const awake = new Set([...hotIds, ...wokenNodeIds]);
+  const total = universe.size;
+  const skippedCount = [...universe].filter((id) => !awake.has(id)).length;
+  const coldSkipRate = total ? Math.round((skippedCount / total) * 10000) / 10000 : 1;
+  return { ok: true, state: next, wokenNodeIds, skippedCount, coldSkipRate };
+}

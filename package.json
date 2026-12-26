@@ -7,6 +7,10 @@
   "dependencies": {},
   "scripts": {
     "start": "node src/cli/play.mjs",
-    "test": "node --test test/*.test.mjs"
+    "start:web": "node src/ui/mondstadt_rpg_server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:arch": "node --test test/architecture_layers.test.mjs test/readonly.test.mjs",
+    "health": "node -e \"fetch('http://127.0.0.1:18921/api/health').then(async r=>{console.log(r.status,await r.text());process.exit(r.ok?0:1)}).catch(e=>{console.error(e.message);process.exit(1)})\"",
+    "clean:temp": "node -e \"const fs=require('fs');for(const f of fs.existsSync('data')?fs.readdirSync('data'):[])if(/^_.*\\.png$/.test(f))fs.unlinkSync('data/'+f)\""
   }
 }
