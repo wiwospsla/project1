@@ -72,6 +72,8 @@ function initStudioShell() {
   let pendingDraft = null;
   let dispatchMode = '';
   let lastCast = null;
+  let chainQueue = []; // Round 4: queued THEN actions [{ cmd, text }], 1..5 per rule
+  let lastVmAudio = null; // stageAudio from the last run_vm that triggered play_bgm
   let lastVmTrace = null; // persisted so re-renders keep the step trace until cleared / re-run
   let vmHistory = []; // session-level 隐性分支触发历史: last 8 vmTrace steps across run_vm / 试演 clicks
   let ruleChainOpen = false; // keeps the visual rule-chain <details> open across store re-renders
@@ -928,6 +930,7 @@ function initStudioShell() {
       cGrid.append(mkRow('如果 IF', [ifScopeSel, ifKeyIn, ifTruthSel, ifOpSel, ifValIn]));
       const actSel = mkSel({ id: 'ss-rc-act' }, [
         ['set_switch', '改开关'], ['pulse_stock', '改数值'], ['play_bgm', '切背景乐(play_bgm淡入淡出)'],
+        ['add_trace', '记一条线索'],
       ]);
       const tKeyIn = mkInp({ id: 'ss-rc-tkey', placeholder: '开关键 / 数值键', value: 'bgm_playing' });
       const tValIn = mkInp({ id: 'ss-rc-tval', placeholder: 'true/false 或 增减量', value: 'true' });
@@ -935,14 +938,72 @@ function initStudioShell() {
       const tFadeIn = mkInp({ id: 'ss-rc-fade', type: 'number', placeholder: '淡入淡出 ms', value: '600' });
       const syncActFields = () => {
         const a = actSel.value;
-        tKeyIn.hidden = a === 'play_bgm';
-        tValIn.hidden = a === 'play_bgm';
+        tKeyIn.hidden = a === 'play_bgm' || a === 'add_trace';
+        tValIn.hidden = a === 'play_bgm' || a === 'add_trace';
         tUrlIn.hidden = a !== 'play_bgm';
         tFadeIn.hidden = a !== 'play_bgm';
+        tTextIn.hidden = a !== 'add_trace';
       };
+      const tTextIn = mkInp({ id: 'ss-rc-text', placeholder: '线索内容（如：门后有脚印）', value: '' });
       actSel.addEventListener('change', syncActFields);
       syncActFields();
-      cGrid.append(mkRow('那么 THEN', [actSel, tKeyIn, tValIn, tUrlIn, tFadeIn]));
+      cGrid.append(mkRow('那么 THEN', [actSel, tKeyIn, tValIn, tUrlIn, tFadeIn, tTextIn]));
+      // Build one command from the currently typed THEN fields (null + warn notice when invalid).
+      const buildTypedAct = (name) => {
+        const act = actSel.value;
+        if (act === 'set_switch') {
+          const k = tKeyIn.value.trim();
+          if (!k) { store.setNotice('请填写要改的开关键', 'warn'); return null; }
+          const raw = tValIn.value.trim().toLowerCase();
+          const on = !['false', '0', 'off', '关', 'no'].includes(raw);
+          return { cmd: { op: 'set_switch', key: k, value: on }, text: `改开关 ${k}=${on ? '真' : '假'}` };
+        }
+        if (act === 'pulse_stock') {
+          const k = tKeyIn.value.trim();
+          if (!k) { store.setNotice('请填写要改的数值键', 'warn'); return null; }
+          const d = Number(tValIn.value);
+          const delta = Number.isFinite(d) ? d : 10;
+          return { cmd: { op: 'pulse_stock', scope: 'actor', targetId: snap.activeActorId, key: k, delta, reason: name },
+            text: `改数值 ${k} ${delta >= 0 ? '+' : ''}${delta}` };
+        }
+        if (act === 'add_trace') {
+          const t = tTextIn.value.trim();
+          if (!t) { store.setNotice('请填写线索内容', 'warn'); return null; }
+          return { cmd: { op: 'add_trace', sceneId: snap.activeSceneId, text: t.slice(0, 120), kind: 'clue' },
+            text: `记线索「${t.slice(0, 16)}」` };
+        }
+        const url = tUrlIn.value.trim();
+        const fadeMs = Math.max(0, Math.min(10000, Number(tFadeIn.value) || 0));
+        return url
+          ? { cmd: { op: 'play_bgm', url, fadeMs, label: name }, text: `切背景乐 ${url.slice(0, 24)} (${fadeMs}ms)` }
+          : { cmd: { op: 'play_bgm', url: '', fadeMs, label: name, stop: true }, text: `淡出停乐 (${fadeMs}ms)` };
+      };
+      const queueBox = el('div', { id: 'ss-rc-queue', style: 'display:flex;flex-wrap:wrap;gap:4px;align-items:center' });
+      const renderQueue = () => {
+        queueBox.replaceChildren();
+        queueBox.append(el('span', { style: 'font-size:0.72rem;color:#94a3b8' },
+          chainQueue.length ? `动作队列（${chainQueue.length}/5，按序执行）：` : '动作队列为空（保存时将用上面正在填的这一步）'));
+        chainQueue.forEach((q, i) => {
+          const chip = el('span', { class: 'ss-chip', style: 'display:inline-flex;align-items:center;gap:4px;padding:1px 7px;'
+            + 'border-radius:999px;font-size:0.72rem;border:1px solid rgba(134,239,172,0.5);color:#bbf7d0' }, `${i + 1}. ${q.text}`);
+          const x = el('button', { type: 'button', title: '移除这一步', style: 'cursor:pointer;background:none;border:0;color:#fca5a5' }, '×');
+          x.addEventListener('click', () => { chainQueue.splice(i, 1); renderQueue(); });
+          chip.append(x);
+          queueBox.append(chip);
+        });
+      };
+      renderQueue();
+      const addStep = el('button', { type: 'button', id: 'ss-rc-add', class: 'ss-btn', style: 'width:auto;flex:0 0 auto' }, '＋ 加一步动作');
+      addStep.addEventListener('click', () => {
+        if (chainQueue.length >= 5) { store.setNotice('一条规矩最多串 5 步动作', 'warn'); return; }
+        const built = buildTypedAct(nameIn.value.trim() || '可视化串联规矩');
+        if (!built) return;
+        chainQueue.push(built);
+        renderQueue();
+      });
+      const clearQ = el('button', { type: 'button', id: 'ss-rc-clear', class: 'ss-btn', style: 'width:auto;flex:0 0 auto' }, '清空动作');
+      clearQ.addEventListener('click', () => { chainQueue = []; renderQueue(); });
+      cGrid.append(mkRow('动作队列', [addStep, clearQ]), queueBox);
       const saveRun = el('button', { type: 'button', id: 'ss-rc-save', class: 'ss-btn primary',
         style: 'width:auto;flex:0 0 auto' }, '保存并就地试演');
       saveRun.addEventListener('click', async () => {
@@ -957,24 +1018,11 @@ function initStudioShell() {
           : { stockCmp: {
             scope: 'actor', targetId: snap.activeActorId, key: ifKey, op: ifOp, value: Number.isFinite(ifVal) ? ifVal : 0,
           } };
-        const act = actSel.value;
-        let cmd = null;
-        if (act === 'set_switch') {
-          const k = tKeyIn.value.trim();
-          if (!k) { store.setNotice('请填写要改的开关键', 'warn'); return; }
-          const raw = tValIn.value.trim().toLowerCase();
-          cmd = { op: 'set_switch', key: k, value: !['false', '0', 'off', '关', 'no'].includes(raw) };
-        } else if (act === 'pulse_stock') {
-          const k = tKeyIn.value.trim();
-          if (!k) { store.setNotice('请填写要改的数值键', 'warn'); return; }
-          const delta = Number(tValIn.value);
-          cmd = { op: 'pulse_stock', scope: 'actor', key: k, delta: Number.isFinite(delta) ? delta : 10, reason: name };
-        } else {
-          const url = tUrlIn.value.trim();
-          const fadeMs = Math.max(0, Math.min(10000, Number(tFadeIn.value) || 0));
-          cmd = url
-            ? { op: 'play_bgm', url, fadeMs, label: name }
-            : { op: 'play_bgm', url: '', fadeMs, label: name, stop: true };
+        let cmds = chainQueue.map((q) => q.cmd);
+        if (!cmds.length) {
+          const built = buildTypedAct(name);
+          if (!built) return;
+          cmds = [built.cmd];
         }
         const rawId = `pg_chain_${name.replace(/[^a-z0-9]+/gi, '_').toLowerCase()}`.replace(/_+$/, '').slice(0, 36);
         const baseId = rawId || 'pg_chain';
@@ -983,11 +1031,15 @@ function initStudioShell() {
         for (let n = 2; taken.has(pageId); n += 1) pageId = `${baseId}_${n}`;
         ruleChainOpen = true;
         const saved = await runOp({
-          op: 'upsert_page', id: pageId, label: name, priority: 60, trigger: 'autorun', condition, commands: [cmd],
+          op: 'upsert_page', id: pageId, label: name, priority: 60, trigger: 'autorun', condition, commands: cmds,
         });
         if (!saved) return;
         const ran = await runOp({ op: 'run_vm' });
+        lastVmAudio = ran?.stageAudio || ran?.actionResult?.stageAudio || null;
+        chainQueue = [];
         const tr = Array.isArray(ran?.actionResult?.vmTrace) ? ran.actionResult.vmTrace : [];
+        const bgmStep = tr.filter((t) => t?.op === 'play_bgm' && t.ok !== false).pop();
+        if (!lastVmAudio && bgmStep) lastVmAudio = { url: bgmStep.url || '', fadeMs: bgmStep.fadeMs || 0, label: bgmStep.label || '' };
         const hit = ran?.vmMatch?.winner?.id === pageId;
         const lints = ran?.lint?.issues?.length ?? 0;
         lastChainResult = hit
@@ -1037,6 +1089,11 @@ function initStudioShell() {
         const tc = el('div', { class: 'ss-card', style: 'cursor:default;margin-bottom:6px' });
         tc.append(el('strong', { style: 'color:#fbbf24' }, `单步调试轨迹（${lastVmTrace.length} 步）`));
         if (!lastVmTrace.length) tc.append(el('div', { class: 'ss-note' }, '本次没有命中规矩，无指令执行。'));
+        if (lastVmAudio) {
+          tc.append(el('span', { id: 'ss-rc-audio-badge', style: 'display:inline-block;margin:2px 0;padding:0 7px;border-radius:999px;'
+            + 'font-size:0.7rem;border:1px solid rgba(147,197,253,0.6);color:#93c5fd' },
+          `🎵 stageAudio：${lastVmAudio.url ? `${String(lastVmAudio.url).slice(0, 28)} · 淡入 ${lastVmAudio.fadeMs || 0}ms` : `淡出停乐 ${lastVmAudio.fadeMs || 0}ms`}`));
+        }
         lastVmTrace.forEach((t, idx) => {
           const { op, ok, ...rest } = t || {};
           const extra = Object.entries(rest).map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' ');

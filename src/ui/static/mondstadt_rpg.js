@@ -2084,6 +2084,44 @@ function initVisualDatabase() {
       try { snap = await req('/api/studio/state', { cache: 'no-store' }); } catch { snap = null; }
       const frag = document.createDocumentFragment();
       frag.appendChild(el('div', gearText, { style: 'margin-bottom:0.4rem;' }));
+      let rpSt = null;
+      try { rpSt = await req('/api/rp/state', { cache: 'no-store' }); } catch { rpSt = null; }
+      const liveVars = rpSt?.state?.variables;
+      if (liveVars) {
+        const varBox = el('div', null, { style: 'display:flex;flex-wrap:wrap;gap:0.34rem;margin-bottom:0.42rem;align-items:center;' });
+        varBox.appendChild(el('span', '可调变量：', { style: 'font-size:0.74rem;color:#98a2b3;' }));
+        const keys = ['trust', 'tension', ...Object.keys(liveVars).filter((k) => k !== 'trust' && k !== 'tension')];
+        const btnStyle = 'padding:0 0.4rem;border-radius:6px;font-size:0.72rem;cursor:pointer;border:1px solid rgba(152,162,179,0.5);'
+          + 'background:rgba(152,162,179,0.1);color:#b8c4d8;';
+        for (const k of keys) {
+          let cur = Number(liveVars[k]);
+          if (k === 'trust') {
+            const rs = rpSt?.state;
+            const rel = Object.values(rs?.relationships || {}).find((n) => n?.name === rs?.companion);
+            const rt = Number(rel?.trust);
+            if (rel && rel.trust !== null && rel.trust !== undefined && Number.isFinite(rt)) cur = rt;
+          }
+          if (!Number.isFinite(cur)) continue;
+          const grp = el('span', null, { 'data-gear-var': k, style: 'display:inline-flex;align-items:center;gap:0.15rem;' });
+          const adj = (delta) => {
+            post('/api/rp/set-var', { key: k, delta })
+              .then(async () => {
+                const fresh = await req('/api/rp/state', { cache: 'no-store' });
+                if (fresh?.ok) renderRpState(fresh);
+                await renderGearPopover(pop);
+              })
+              .catch(() => vnToast('调整变量失败'));
+          };
+          const minus = el('button', '-5', { type: 'button', 'data-var-delta': '-5', style: btnStyle });
+          const plus = el('button', '+5', { type: 'button', 'data-var-delta': '5', style: btnStyle });
+          onClick(minus, () => adj(-5));
+          onClick(plus, () => adj(5));
+          grp.append(el('span', k, { style: 'font-size:0.72rem;color:#98a2b3;' }), minus,
+            el('b', String(cur), { style: 'font-size:0.74rem;color:#f3d892;min-width:1.4rem;text-align:center;' }), plus);
+          varBox.appendChild(grp);
+        }
+        frag.appendChild(varBox);
+      }
       if (snap) {
         const lintCount = snap.lint?.issues?.length || 0;
         const traceArr = Array.isArray(snap.lastVmTrace) ? snap.lastVmTrace : [];

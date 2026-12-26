@@ -202,6 +202,38 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     });
   }
 
+  if (method === 'POST' && pathname === '/api/rp/set-var') {
+    const body = await readBody(request);
+    const key = String(body?.key ?? '').trim();
+    if (!/^[a-zA-Z0-9_]{1,32}$/.test(key) || ['__proto__', 'constructor', 'prototype'].includes(key)) {
+      return sendJson(response, 400, { ok: false, code: 'INVALID_VAR_KEY' });
+    }
+    const hasVal = body?.value !== undefined && body?.value !== null && body?.value !== '';
+    const hasDelta = body?.delta !== undefined && body?.delta !== null && body?.delta !== '';
+    const num = Number(hasVal ? body.value : body?.delta);
+    if ((!hasVal && !hasDelta) || !Number.isFinite(num)) return sendJson(response, 400, { ok: false, code: 'INVALID_VAR_VALUE' });
+    const saved = getKv('rp_mainline_state');
+    const cur = saved ? (saved.preset === 'dsmp_s2' ? saved : createRpWorldState(saved)) : createRpWorldState();
+    let prev = Number(cur.variables?.[key]);
+    if (key === 'trust' && cur.relationships) {
+      const rel = Object.values(cur.relationships).find((n) => n?.name === cur.companion);
+      const rt = Number(rel?.trust);
+      if (rel && rel.trust !== null && rel.trust !== undefined && Number.isFinite(rt)) prev = rt;
+    }
+    const base = Number.isFinite(prev) ? prev : 0;
+    const raw = Math.round(hasVal ? num : base + num);
+    const [lo, hi] = key === 'trust' || key === 'tension' ? [0, 100] : [-9999, 9999];
+    const value = Math.max(lo, Math.min(hi, raw));
+    const nextVars = { ...(cur.variables || {}), [key]: value };
+    const next = { ...cur, variables: Object.freeze(nextVars) };
+    if (key === 'trust' && next.relationships) {
+      const entry = Object.entries(next.relationships).find(([, n]) => n?.name === next.companion);
+      if (entry) next.relationships = Object.freeze({ ...next.relationships, [entry[0]]: { ...entry[1], trust: value } });
+    }
+    setKv('rp_mainline_state', next);
+    return sendJson(response, 200, { ok: true, key, value, variables: nextVars, state: next });
+  }
+
   if (method === 'POST' && pathname === '/api/rp/lore') {
     const body = await readBody(request);
     const cur = createRpWorldState(getKv('rp_mainline_state') || {});
