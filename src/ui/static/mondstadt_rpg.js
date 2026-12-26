@@ -1619,14 +1619,14 @@ function openSaveSlotsOverlay() {
     overlay = el('div', null, { id: 'vn-saves-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '存档 / 读档' });
     overlay.hidden = true;
     overlay.setAttribute('style', 'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(4,6,10,0.72);backdrop-filter:blur(3px);');
-    const panel = el('div', null, { id: 'vn-saves-panel', style: 'width:min(860px,94vw);max-height:86vh;overflow:auto;padding:1rem 1.1rem;border-radius:12px;border:1px solid rgba(217,184,114,0.45);background:linear-gradient(180deg,rgba(18,24,36,0.98),rgba(10,14,22,0.98));color:#e8ecf4;box-shadow:0 18px 48px rgba(0,0,0,0.6);font-family:inherit;' });
-    const head = el('div', null, { style: 'display:flex;align-items:center;justify-content:space-between;gap:0.6rem;margin-bottom:0.75rem;' });
-    head.appendChild(el('strong', '存档 / 读档', { style: 'font-size:1.02rem;color:#f3d892;letter-spacing:0.04em;' }));
-    const closeBtn = el('button', '关闭', { type: 'button', id: 'vn-saves-close', style: 'padding:0.24rem 0.7rem;border-radius:999px;cursor:pointer;border:1px solid rgba(217,184,114,0.5);background:rgba(217,184,114,0.12);color:#f3d892;font-size:0.78rem;' });
+    const panel = el('div', null, { id: 'vn-saves-panel', style: 'box-sizing:border-box;width:min(860px,94vw);max-height:calc(100vh - 16px);overflow:auto;padding:10px 14px;border-radius:12px;border:1px solid rgba(217,184,114,0.45);background:linear-gradient(180deg,rgba(18,24,36,0.98),rgba(10,14,22,0.98));color:#e8ecf4;box-shadow:0 18px 48px rgba(0,0,0,0.6);font-family:inherit;' });
+    const head = el('div', null, { style: 'display:flex;align-items:center;justify-content:space-between;gap:0.6rem;margin-bottom:6px;' });
+    head.appendChild(el('strong', '存档 / 读档', { style: 'font-size:0.98rem;line-height:1.25;color:#f3d892;letter-spacing:0.04em;' }));
+    const closeBtn = el('button', '关闭', { type: 'button', id: 'vn-saves-close', style: 'padding:0.16rem 0.66rem;border-radius:999px;cursor:pointer;border:1px solid rgba(217,184,114,0.5);background:rgba(217,184,114,0.12);color:#f3d892;font-size:0.76rem;' });
     onClick(closeBtn, () => { overlay.hidden = true; });
     head.appendChild(closeBtn);
     panel.appendChild(head);
-    panel.appendChild(el('div', null, { id: 'vn-saves-grid', style: 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0.7rem;' }));
+    panel.appendChild(el('div', null, { id: 'vn-saves-grid', style: 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;' }));
     overlay.appendChild(panel);
     overlay.addEventListener('click', (ev) => { if (ev.target === overlay) overlay.hidden = true; });
     document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !overlay.hidden) overlay.hidden = true; });
@@ -1643,41 +1643,42 @@ function openSaveSlotsOverlay() {
       const isAuto = i === 0 || meta.isAuto;
       const card = el('div', null, {
         'data-slot': i,
-        style: 'display:flex;flex-direction:column;gap:0.42rem;padding:0.7rem 0.8rem;border-radius:10px;border:1px solid rgba(217,184,114,0.3);background:rgba(255,255,255,0.035);',
+        style: 'display:flex;flex-direction:column;gap:0.18rem;padding:8px 10px;border-radius:10px;border:1px solid rgba(217,184,114,0.3);background:rgba(255,255,255,0.035);min-width:0;',
       });
       const top = el('div', null, { style: 'display:flex;align-items:center;justify-content:space-between;gap:0.5rem;' });
-      top.appendChild(el('strong', `槽位 ${i}${isAuto ? ' · 自动存档' : ' · 手动存档'}`, { style: 'font-size:0.9rem;color:#f3d892;' }));
+      top.appendChild(el('strong', `槽位 ${i}${isAuto ? ' · 自动存档' : ' · 手动存档'}`, { style: 'font-size:0.84rem;line-height:1.25;color:#f3d892;' }));
       if (meta.empty) {
-        top.appendChild(el('span', '空槽位', { style: 'padding:0.08rem 0.5rem;border-radius:999px;font-size:0.7rem;border:1px solid rgba(152,162,179,0.5);color:#98a2b3;background:rgba(152,162,179,0.12);' }));
+        top.appendChild(el('span', '空槽位', { style: 'padding:0.04rem 0.5rem;border-radius:999px;font-size:0.68rem;border:1px solid rgba(152,162,179,0.5);color:#98a2b3;background:rgba(152,162,179,0.12);' }));
       }
       card.appendChild(top);
       if (meta.empty) {
-        card.appendChild(el('div', '暂无存档数据', { style: 'font-size:0.78rem;color:#98a2b3;' }));
+        card.appendChild(el('div', '暂无存档数据', { style: 'font-size:0.74rem;color:#98a2b3;' }));
       } else {
-        const line = (k, v) => el('div', null, { style: 'font-size:0.78rem;line-height:1.5;color:#d7dde8;' });
-        const addRow = (label, value) => {
-          const row = el('div', null, { style: 'font-size:0.78rem;line-height:1.5;color:#d7dde8;display:flex;gap:0.35rem;' });
+        const addRow = (label, value, clamp2) => {
+          const row = el('div', null, { style: 'font-size:0.74rem;line-height:1.32;color:#d7dde8;display:flex;gap:0.35rem;min-width:0;' });
           row.appendChild(el('span', label, { style: 'color:#98a2b3;flex:none;' }));
-          row.appendChild(el('span', value || '—', { style: 'min-width:0;overflow-wrap:anywhere;' }));
+          const valStyle = clamp2
+            ? 'min-width:0;flex:1 1 auto;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;text-overflow:ellipsis;overflow-wrap:anywhere;'
+            : 'min-width:0;overflow-wrap:anywhere;';
+          row.appendChild(el('span', value || '—', { style: valStyle }));
           card.appendChild(row);
         };
-        void line;
         addRow('地点', meta.scene);
         addRow('回合', `第 ${Number(meta.savedTurn) || 0} 回合`);
         addRow('时段', meta.slotTime);
-        addRow('摘要', meta.summary);
+        addRow('摘要', meta.summary, true);
         addRow('保存时间', fmtSavedAtLocal(meta.savedAt));
       }
-      const actions = el('div', null, { style: 'display:flex;gap:0.45rem;margin-top:0.25rem;flex-wrap:wrap;' });
+      const actions = el('div', null, { style: 'display:flex;gap:0.4rem;margin-top:0.1rem;flex-wrap:wrap;' });
       if (!isAuto) {
-        const saveBtn = el('button', meta.empty ? '保存' : '覆盖', { type: 'button', 'data-save-slot': i, style: 'padding:0.26rem 0.72rem;border-radius:8px;cursor:pointer;border:1px solid rgba(217,184,114,0.55);background:rgba(217,184,114,0.14);color:#f3d892;font-size:0.78rem;' });
+        const saveBtn = el('button', meta.empty ? '保存' : '覆盖', { type: 'button', 'data-save-slot': i, style: 'padding:0.18rem 0.66rem;border-radius:8px;cursor:pointer;border:1px solid rgba(217,184,114,0.55);background:rgba(217,184,114,0.14);color:#f3d892;font-size:0.74rem;' });
         onClick(saveBtn, () => post('/api/rp/save-slot', { slot: i }).then((r) => {
           vnToast(`已存至槽位 ${i}（第 ${r.savedTurn} 回合）`);
           return req('/api/rp/slots', { cache: 'no-store' }).then((s) => renderSlots(s?.slots || []));
         }).catch(() => vnToast(`槽位 ${i} 保存失败`)));
         actions.appendChild(saveBtn);
       }
-      const loadBtn = el('button', '读取', { type: 'button', 'data-load-slot': i, style: `padding:0.26rem 0.72rem;border-radius:8px;font-size:0.78rem;border:1px solid rgba(125,200,255,0.5);background:rgba(125,200,255,0.12);color:#bfe3ff;${meta.empty ? 'opacity:0.4;cursor:not-allowed;' : 'cursor:pointer;'}` });
+      const loadBtn = el('button', '读取', { type: 'button', 'data-load-slot': i, style: `padding:0.18rem 0.66rem;border-radius:8px;font-size:0.74rem;border:1px solid rgba(125,200,255,0.5);background:rgba(125,200,255,0.12);color:#bfe3ff;${meta.empty ? 'opacity:0.4;cursor:not-allowed;' : 'cursor:pointer;'}` });
       if (meta.empty) loadBtn.disabled = true;
       onClick(loadBtn, () => {
         if (meta.empty) return;
