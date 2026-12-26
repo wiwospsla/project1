@@ -73,6 +73,7 @@ function initStudioShell() {
   let dispatchMode = '';
   let lastCast = null;
   let lastVmTrace = null; // persisted so re-renders keep the step trace until cleared / re-run
+  let lastBgmUrl = null; // last BGM url pushed from snap.stageAudio; avoids restarting on unrelated refreshes
   let activeLegacyNodes = null;
   let dragState = null;
   // Standalone Iceberg engine results survive store re-renders (diagnosis / replay / per-node explain & evidence).
@@ -258,6 +259,15 @@ function initStudioShell() {
     const muted = !on || Boolean(p?.params?.muted?.value);
     const vol = Number.isFinite(Number(p?.params?.volume?.value)) ? Number(p.params.volume.value) : 0.35;
     audio.setConfig({ muted, volume: vol });
+    const sa = snap?.stageAudio;
+    if (sa && sa.url !== undefined) {
+      const nextUrl = String(sa.url || '');
+      if (nextUrl !== lastBgmUrl) {
+        lastBgmUrl = nextUrl;
+        const fadeMs = Math.max(0, Number(sa.fadeMs) || 600);
+        audio.setBgmUrl(nextUrl, Boolean(nextUrl), { fadeMs });
+      }
+    }
   }
 
   function ensureCompositor() {
@@ -1460,6 +1470,15 @@ function initStudioShell() {
     guardPanel('中央面板', cardHost, () => renderCenterCards(st));
     guardPanel('右侧属性面板', right, () => renderRight(st));
     if (!dragState) renderTimeline(st);
+  });
+
+  // Bridge from the RP play-stage F8 debug popover: jump to a Studio category or refresh after a switch toggle.
+  window.addEventListener('p1:studio-jump', (e) => {
+    const cat = String(e?.detail?.cat || '');
+    if (cat) { try { store.setCat(cat); } catch { /* ignore */ } }
+  });
+  window.addEventListener('p1:studio-changed', () => {
+    try { store.refresh(); } catch { /* ignore */ }
   });
 
   // Hero entry buttons route into the real playable stage (play) or the director/monitor (monitor).

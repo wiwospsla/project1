@@ -79,12 +79,14 @@ export function executeVmCommands({
   commands = [],
   commonEvents = {},
   maxSteps = MAX_VM_STEPS,
+  tick = 0,
 } = {}) {
   const nextActors = { ...actors };
   const nextScenes = { ...scenes };
   const nextSwitches = { ...switches };
   const trace = [];
   const launchedGamelets = [];
+  let stageAudio = null;
   let steps = 0;
 
   const runList = (list) => {
@@ -165,6 +167,12 @@ export function executeVmCommands({
       } else if (cmd.op === 'launch_gamelet') {
         launchedGamelets.push({ type: cmd.gameletType || 'beat_tension', title: cmd.title || '博弈台' });
         trace.push({ op: cmd.op, ok: true, gameletType: cmd.gameletType || 'beat_tension' });
+      } else if (cmd.op === 'play_bgm') {
+        // Pure VM intent: empty url = fade-out stop. Browser playback happens in the UI audio layer.
+        const rawUrl = typeof cmd.url === 'string' ? cmd.url.trim() : '';
+        const fadeMs = Math.max(0, Math.min(10000, Number(cmd.fadeMs ?? 600) || 0));
+        stageAudio = { url: rawUrl, fadeMs, label: String(cmd.label || '').slice(0, 80), tick: Number(tick) || 0 };
+        trace.push({ op: cmd.op, ok: true, url: rawUrl, fadeMs, label: stageAudio.label });
       } else {
         trace.push({ op: cmd.op, ok: false, code: 'UNKNOWN_VM_OP' });
       }
@@ -179,6 +187,7 @@ export function executeVmCommands({
     scenes: nextScenes,
     switches: nextSwitches,
     launchedGamelets,
+    stageAudio,
     trace,
   };
 }
@@ -188,13 +197,20 @@ export function lintEventPages(pages = [], { actors = {}, scenes = {} } = {}) {
   const issues = [];
   const validOps = new Set([
     'pulse_stock', 'register_custom_stock', 'set_switch', 'set_self_switch',
-    'add_belief', 'add_trace', 'wake_memories', 'call_common', 'launch_gamelet',
+    'add_belief', 'add_trace', 'wake_memories', 'call_common', 'launch_gamelet', 'play_bgm',
   ]);
   for (const pg of pages) {
     if (!pg?.id) { issues.push({ level: 'error', code: 'MISSING_PAGE_ID' }); continue; }
     for (const cmd of pg.commands || []) {
       if (!validOps.has(cmd.op)) {
         issues.push({ level: 'error', pageId: pg.id, code: 'UNKNOWN_VM_OP', detail: String(cmd.op) });
+      }
+      if (cmd.op === 'play_bgm') {
+        // '' is a valid fade-out stop; missing/blank url without stop:true is a warning.
+        const hasUrl = typeof cmd.url === 'string' && cmd.url.trim().length > 0;
+        if (!hasUrl && cmd.stop !== true && cmd.url !== '') {
+          issues.push({ level: 'warn', pageId: pg.id, code: 'EMPTY_BGM_URL', detail: 'play_bgm needs url or url:""' });
+        }
       }
       if (cmd.targetId && cmd.scope === 'scene' && !scenes[cmd.targetId]) {
         issues.push({ level: 'warn', pageId: pg.id, code: 'DANGLING_SCENE_REF', detail: cmd.targetId });

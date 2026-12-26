@@ -1606,6 +1606,97 @@ function vnToast(msg) {
   clearTimeout(vnToast._t);
   vnToast._t = setTimeout(() => { elT.textContent = ''; }, 3000);
 }
+function fmtSavedAtLocal(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function openSaveSlotsOverlay() {
+  let overlay = $('vn-saves-overlay');
+  if (!overlay) {
+    overlay = el('div', null, { id: 'vn-saves-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '存档 / 读档' });
+    overlay.hidden = true;
+    overlay.setAttribute('style', 'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(4,6,10,0.72);backdrop-filter:blur(3px);');
+    const panel = el('div', null, { id: 'vn-saves-panel', style: 'width:min(860px,94vw);max-height:86vh;overflow:auto;padding:1rem 1.1rem;border-radius:12px;border:1px solid rgba(217,184,114,0.45);background:linear-gradient(180deg,rgba(18,24,36,0.98),rgba(10,14,22,0.98));color:#e8ecf4;box-shadow:0 18px 48px rgba(0,0,0,0.6);font-family:inherit;' });
+    const head = el('div', null, { style: 'display:flex;align-items:center;justify-content:space-between;gap:0.6rem;margin-bottom:0.75rem;' });
+    head.appendChild(el('strong', '存档 / 读档', { style: 'font-size:1.02rem;color:#f3d892;letter-spacing:0.04em;' }));
+    const closeBtn = el('button', '关闭', { type: 'button', id: 'vn-saves-close', style: 'padding:0.24rem 0.7rem;border-radius:999px;cursor:pointer;border:1px solid rgba(217,184,114,0.5);background:rgba(217,184,114,0.12);color:#f3d892;font-size:0.78rem;' });
+    onClick(closeBtn, () => { overlay.hidden = true; });
+    head.appendChild(closeBtn);
+    panel.appendChild(head);
+    panel.appendChild(el('div', null, { id: 'vn-saves-grid', style: 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0.7rem;' }));
+    overlay.appendChild(panel);
+    overlay.addEventListener('click', (ev) => { if (ev.target === overlay) overlay.hidden = true; });
+    document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !overlay.hidden) overlay.hidden = true; });
+    document.body.appendChild(overlay);
+  }
+  overlay.hidden = false;
+  const grid = $('vn-saves-grid');
+  const renderSlots = (slots) => {
+    if (!grid) return;
+    grid.replaceChildren();
+    const bySlot = new Map((slots || []).map((s) => [Number(s.slot), s]));
+    for (let i = 0; i <= 3; i++) {
+      const meta = bySlot.get(i) || { slot: i, isAuto: i === 0, empty: true };
+      const isAuto = i === 0 || meta.isAuto;
+      const card = el('div', null, {
+        'data-slot': i,
+        style: 'display:flex;flex-direction:column;gap:0.42rem;padding:0.7rem 0.8rem;border-radius:10px;border:1px solid rgba(217,184,114,0.3);background:rgba(255,255,255,0.035);',
+      });
+      const top = el('div', null, { style: 'display:flex;align-items:center;justify-content:space-between;gap:0.5rem;' });
+      top.appendChild(el('strong', `槽位 ${i}${isAuto ? ' · 自动存档' : ' · 手动存档'}`, { style: 'font-size:0.9rem;color:#f3d892;' }));
+      if (meta.empty) {
+        top.appendChild(el('span', '空槽位', { style: 'padding:0.08rem 0.5rem;border-radius:999px;font-size:0.7rem;border:1px solid rgba(152,162,179,0.5);color:#98a2b3;background:rgba(152,162,179,0.12);' }));
+      }
+      card.appendChild(top);
+      if (meta.empty) {
+        card.appendChild(el('div', '暂无存档数据', { style: 'font-size:0.78rem;color:#98a2b3;' }));
+      } else {
+        const line = (k, v) => el('div', null, { style: 'font-size:0.78rem;line-height:1.5;color:#d7dde8;' });
+        const addRow = (label, value) => {
+          const row = el('div', null, { style: 'font-size:0.78rem;line-height:1.5;color:#d7dde8;display:flex;gap:0.35rem;' });
+          row.appendChild(el('span', label, { style: 'color:#98a2b3;flex:none;' }));
+          row.appendChild(el('span', value || '—', { style: 'min-width:0;overflow-wrap:anywhere;' }));
+          card.appendChild(row);
+        };
+        void line;
+        addRow('地点', meta.scene);
+        addRow('回合', `第 ${Number(meta.savedTurn) || 0} 回合`);
+        addRow('时段', meta.slotTime);
+        addRow('摘要', meta.summary);
+        addRow('保存时间', fmtSavedAtLocal(meta.savedAt));
+      }
+      const actions = el('div', null, { style: 'display:flex;gap:0.45rem;margin-top:0.25rem;flex-wrap:wrap;' });
+      if (!isAuto) {
+        const saveBtn = el('button', meta.empty ? '保存' : '覆盖', { type: 'button', 'data-save-slot': i, style: 'padding:0.26rem 0.72rem;border-radius:8px;cursor:pointer;border:1px solid rgba(217,184,114,0.55);background:rgba(217,184,114,0.14);color:#f3d892;font-size:0.78rem;' });
+        onClick(saveBtn, () => post('/api/rp/save-slot', { slot: i }).then((r) => {
+          vnToast(`已存至槽位 ${i}（第 ${r.savedTurn} 回合）`);
+          return req('/api/rp/slots', { cache: 'no-store' }).then((s) => renderSlots(s?.slots || []));
+        }).catch(() => vnToast(`槽位 ${i} 保存失败`)));
+        actions.appendChild(saveBtn);
+      }
+      const loadBtn = el('button', '读取', { type: 'button', 'data-load-slot': i, style: `padding:0.26rem 0.72rem;border-radius:8px;font-size:0.78rem;border:1px solid rgba(125,200,255,0.5);background:rgba(125,200,255,0.12);color:#bfe3ff;${meta.empty ? 'opacity:0.4;cursor:not-allowed;' : 'cursor:pointer;'}` });
+      if (meta.empty) loadBtn.disabled = true;
+      onClick(loadBtn, () => {
+        if (meta.empty) return;
+        post('/api/rp/load-slot', { slot: i }).then((r) => {
+          renderRpState(r);
+          overlay.hidden = true;
+          vnToast(isAuto ? '已读取自动存档' : `已读取槽位 ${i}`);
+        }).catch(() => vnToast(isAuto ? '自动存档为空' : `槽位 ${i} 为空`));
+      });
+      actions.appendChild(loadBtn);
+      card.appendChild(actions);
+      grid.appendChild(card);
+    }
+  };
+  if (grid) grid.replaceChildren(el('div', '读取存档槽位中…', { style: 'font-size:0.82rem;color:#98a2b3;grid-column:1/-1;' }));
+  req('/api/rp/slots', { cache: 'no-store' }).then((r) => renderSlots(r?.slots || [])).catch(() => {
+    if (grid) grid.replaceChildren(el('div', '读取存档槽位失败', { style: 'font-size:0.82rem;color:#f0a35e;grid-column:1/-1;' }));
+  });
+}
 function initRpgQualityOfLife() {
   const logDrawer = $('log-drawer');
   const openLog = () => {
@@ -1838,8 +1929,8 @@ function initWindowSkinAndDrag() {
   const dockMap = [
     ['dock-log', () => $('btn-vn-log')?.click()],
     ['dock-undo', () => $('btn-vn-undo')?.click()],
-    ['dock-save', () => $('btn-vn-save')?.click()],
-    ['dock-load', () => $('btn-vn-load')?.click()],
+    ['dock-save', () => openSaveSlotsOverlay()],
+    ['dock-load', () => openSaveSlotsOverlay()],
     ['dock-proj', () => $('btn-open-projects')?.click()],
     ['dock-skin', () => {
       const cur = $('rm-skin-select')?.value || 'gilded';
@@ -1976,12 +2067,9 @@ function initVisualDatabase() {
     });
   }
   if ($('gear-mini-hud') && $('sg-popover')) {
-    onClick($('gear-mini-hud'), async () => {
-      const pop = $('sg-popover');
-      if (!pop.hidden && pop.dataset.mode === 'gear') { pop.hidden = true; return; }
-      pop.hidden = false;
-      pop.dataset.mode = 'gear';
-      pop.textContent = '读取齿轮流向与 RPG Maker 状态中…';
+    const renderGearPopover = async (pop) => {
+      pop.replaceChildren(el('div', '读取齿轮流向与 RPG Maker 状态中…'));
+      let gearText = '暂时无法读取齿轮流向。';
       try {
         const r = await req('/api/gear/flow', { cache: 'no-store' });
         const pg = r?.activePage;
@@ -1989,10 +2077,62 @@ function initVisualDatabase() {
         const swOn = Object.keys(r?.switches || {}).filter((k) => r.switches[k] === true).join('、') || '无';
         const selfOn = Object.keys(r?.selfSwitches || {}).filter((k) => r.selfSwitches[k] === true).join('、') || '无';
         const v = r?.variables || {};
-        pop.textContent = `当前事件页：${pg ? `${pg.label} (${pg.trigger})` : '无'} ｜ 齿轮链：${steps} ｜ 变量：turn=${v.turn ?? 0} trust=${v.trust ?? 0} tension=${v.tension ?? 0} world_turns=${v.world_turns ?? 0} ｜ 开关：${swOn} ｜ 独立开关：${selfOn}`;
-      } catch {
-        pop.textContent = '暂时无法读取齿轮流向。';
+        gearText = `当前事件页：${pg ? `${pg.label} (${pg.trigger})` : '无'} ｜ 齿轮链：${steps} ｜ 变量：turn=${v.turn ?? 0} trust=${v.trust ?? 0} tension=${v.tension ?? 0} world_turns=${v.world_turns ?? 0} ｜ 开关：${swOn} ｜ 独立开关：${selfOn}`;
+      } catch { /* keep fallback text */ }
+      let snap = null;
+      try { snap = await req('/api/studio/state', { cache: 'no-store' }); } catch { snap = null; }
+      const frag = document.createDocumentFragment();
+      frag.appendChild(el('div', gearText, { style: 'margin-bottom:0.4rem;' }));
+      if (snap) {
+        const lintCount = snap.lint?.issues?.length || 0;
+        const traceArr = Array.isArray(snap.lastVmTrace) ? snap.lastVmTrace : [];
+        const traceText = traceArr.length
+          ? traceArr.slice(-3).map((t) => plain(t)).filter(Boolean).join(' · ').slice(0, 180)
+          : '尚未运行';
+        const traceRow = el('div', null, { style: 'display:flex;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.35rem;font-size:0.74rem;' });
+        traceRow.appendChild(el('span', `VM Trace：${traceText}`, { style: 'color:#b8c4d8;' }));
+        traceRow.appendChild(el('span', lintCount > 0 ? `⚠ 规则警告 ${lintCount}` : '规则检查 0 警告', {
+          style: `padding:0.02rem 0.42rem;border-radius:999px;${lintCount > 0 ? 'color:#ffd27a;border:1px solid rgba(240,163,94,0.65);background:rgba(240,163,94,0.16);' : 'color:#98a2b3;border:1px solid rgba(152,162,179,0.4);'}`,
+        }));
+        frag.appendChild(traceRow);
+        const swBox = el('div', null, { style: 'display:flex;flex-wrap:wrap;gap:0.32rem;margin-bottom:0.42rem;align-items:center;' });
+        swBox.appendChild(el('span', '全局开关：', { style: 'font-size:0.74rem;color:#98a2b3;' }));
+        const entries = Object.entries(snap.switches || {});
+        if (!entries.length) swBox.appendChild(el('span', '无', { style: 'font-size:0.74rem;color:#98a2b3;' }));
+        for (const [key, cur] of entries) {
+          const on = cur === true;
+          const pill = el('button', `${key}: ${on ? 'ON' : 'OFF'}`, {
+            type: 'button', 'data-gear-switch': key, 'aria-pressed': on ? 'true' : 'false',
+            style: `padding:0.08rem 0.52rem;border-radius:999px;font-size:0.72rem;cursor:pointer;border:1px solid ${on ? 'rgba(126,217,160,0.65)' : 'rgba(152,162,179,0.5)'};background:${on ? 'rgba(126,217,160,0.18)' : 'rgba(152,162,179,0.1)'};color:${on ? '#a9efc4' : '#b8c4d8'};`,
+          });
+          onClick(pill, () => {
+            post('/api/studio/action', { op: 'toggle_switch', scope: 'global', key, value: !on })
+              .then(() => renderGearPopover(pop))
+              .catch(() => vnToast('切换开关失败'));
+          });
+          swBox.appendChild(pill);
+        }
+        frag.appendChild(swBox);
+        const rulesBtn = el('button', '打开规矩调试台', {
+          type: 'button', id: 'gear-open-rules',
+          style: 'padding:0.18rem 0.66rem;border-radius:8px;font-size:0.74rem;cursor:pointer;border:1px solid rgba(217,184,114,0.5);background:rgba(217,184,114,0.12);color:#f3d892;',
+        });
+        onClick(rulesBtn, () => {
+          pop.hidden = true;
+          document.querySelector('[data-ss-cat="rules"]')?.click();
+        });
+        frag.appendChild(rulesBtn);
+      } else {
+        frag.appendChild(el('div', '暂时无法读取工作室状态。', { style: 'font-size:0.74rem;color:#f0a35e;' }));
       }
+      pop.replaceChildren(frag);
+    };
+    onClick($('gear-mini-hud'), async () => {
+      const pop = $('sg-popover');
+      if (!pop.hidden && pop.dataset.mode === 'gear') { pop.hidden = true; return; }
+      pop.hidden = false;
+      pop.dataset.mode = 'gear';
+      await renderGearPopover(pop);
     });
   }
   if ($('btn-close-db')) onClick($('btn-close-db'), closeDb);

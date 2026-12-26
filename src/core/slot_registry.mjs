@@ -45,6 +45,7 @@ export const VM_OP_CATALOG = Object.freeze([
   { op: 'wake_memories', zh: '勾起旧记忆', desc: '按触发词唤醒这个角色心里的旧印记' },
   { op: 'call_common', zh: '调用常用套路', desc: '复用一段已经存好的动作组合' },
   { op: 'launch_gamelet', zh: '开一局博弈', desc: '立刻把当前场面摆成一桌可玩的博弈' },
+  { op: 'play_bgm', zh: '播放/淡出背景音乐', desc: '给舞台换一段背景乐并交叉淡入，空链接表示淡出停止' },
 ]);
 
 export const SELF_SWITCH_ZH = Object.freeze({ A: '1号', B: '2号', C: '3号', D: '4号' });
@@ -96,6 +97,11 @@ export function humanizeVmOp(cmd = {}) {
   if (cmd.op === 'wake_memories') return `勾起回忆（${cmd.text || '按当前场景'}）`;
   if (cmd.op === 'call_common') return `调用套路「${cmd.id || ''}」`;
   if (cmd.op === 'launch_gamelet') return `开博弈「${GAMELET_ZH[cmd.gameletType] || cmd.gameletType || '分寸拉扯'}」`;
+  if (cmd.op === 'play_bgm') {
+    return typeof cmd.url === 'string' && cmd.url.trim()
+      ? `换背景乐「${cmd.label || cmd.url}」`
+      : `淡出停乐${cmd.label ? `「${cmd.label}」` : ''}`;
+  }
   return String(cmd.op);
 }
 

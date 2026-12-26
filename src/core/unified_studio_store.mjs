@@ -180,6 +180,8 @@ export function buildStudioSnapshot(state) {
       sceneCount: Object.keys(b.scenes || {}).length,
     })),
     switches: { ...(st.switches || {}) },
+    stageAudio: st.stageAudio || null,
+    lastVmTrace: Array.isArray(st.lastVmTrace) ? st.lastVmTrace.slice(-24) : [],
     recipes: RPG_RECIPES,
     commonEvents: st.commonEvents || {},
     slots: listAllSlots(st),
@@ -337,7 +339,7 @@ const RECIPE_TEMPLATES = [
   {
     id: 'day_night_cycle',
     label: '昼夜天气与音乐过渡',
-    desc: '时刻推进到入夜即切暗调与雨声开关；破晓恢复晴日；BGM 淡入淡出原语待接线。',
+    desc: '时刻推进到入夜即切暗调与雨声开关并触发 play_bgm 淡出；破晓恢复晴日并淡出停乐；BGM 淡入淡出原语已接线。',
     tags: ['昼夜', '天气', '氛围'],
     stocks: [{ key: 'clock_hour', label: '时刻', value: 18, min: 0, max: 24 }],
     switches: { is_night: false, is_raining: false },
@@ -349,14 +351,20 @@ const RECIPE_TEMPLATES = [
     clips: [],
     pages: (aid) => [
       {
-        id: 'pg_recipe_night_fall', label: '入夜切换：暗调与雨声', priority: 20, trigger: 'autorun',
+        id: 'pg_recipe_night_fall', label: '入夜切换：暗调、雨声与 BGM 淡出', priority: 20, trigger: 'autorun',
         condition: stockCmp(aid, 'clock_hour', '>=', 18),
-        commands: [setSw('is_night', true), setSw('is_raining', true)],
+        commands: [
+          setSw('is_night', true), setSw('is_raining', true),
+          { op: 'play_bgm', url: '', fadeMs: 900, label: '入夜·雨声淡出停乐', stop: true },
+        ],
       },
       {
-        id: 'pg_recipe_dawn', label: '破晓恢复：晴日', priority: 20, trigger: 'autorun',
+        id: 'pg_recipe_dawn', label: '破晓恢复：晴日与静音淡出', priority: 20, trigger: 'autorun',
         condition: stockCmp(aid, 'clock_hour', '<', 6),
-        commands: [setSw('is_night', false), setSw('is_raining', false)],
+        commands: [
+          setSw('is_night', false), setSw('is_raining', false),
+          { op: 'play_bgm', url: '', fadeMs: 700, label: '破晓·晴日淡出停乐', stop: true },
+        ],
       },
     ],
   },
@@ -703,6 +711,7 @@ export function applyStudioAction(state, body = {}) {
     const cmds = Array.isArray(body.commands) ? body.commands : (vmMatch.winner?.commands || []);
     const res = executeVmCommands({
       actors: cur.actors, scenes: cur.scenes, switches: cur.switches, commands: cmds,
+      commonEvents: cur.commonEvents || {}, tick: cur.tick || 0,
     });
     return {
       ok: true,
@@ -712,6 +721,8 @@ export function applyStudioAction(state, body = {}) {
         actors: res.actors,
         scenes: res.scenes,
         switches: res.switches,
+        stageAudio: res.stageAudio || cur.stageAudio || null,
+        lastVmTrace: res.trace.slice(-24),
         lastResult: { kind: 'vm_run', steps: res.steps, launched: res.launchedGamelets },
       },
     };
@@ -735,6 +746,20 @@ export function applyStudioAction(state, body = {}) {
     const actor = cur.actors[actorId];
     if (!actor) return { ok: false, code: 'UNKNOWN_ACTOR' };
     return { ok: true, scrub: scrubToTick(actor.dynamics, body.tick ?? 0), state: cur };
+  }
+  if (op === 'toggle_switch') {
+    // Compact inline switch toggle used by the F8 debug popover (and any API caller).
+    const key = String(body.key || '').trim().slice(0, 48);
+    if (!key) return { ok: false, code: 'EMPTY_SWITCH_KEY' };
+    const val = body.value === undefined ? !cur.switches?.[key] : Boolean(body.value);
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        switches: { ...(cur.switches || {}), [key]: val },
+        lastResult: { kind: 'global_switch_toggled', key, value: val },
+      },
+    };
   }
   if (op === 'apply_recipe') return applyRecipeTemplate(cur, String(body.recipeId || '').trim(), actorId);
   const authored = applyAuthoringOp(cur, op, body, { actorId, sceneId });

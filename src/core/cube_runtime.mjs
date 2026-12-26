@@ -102,10 +102,12 @@ export function executeBundleWithPorts(studioState, bundleId, { sinkLinkedIceber
       switches: next.switches,
       commands: normalizedCmds,
       commonEvents: next.commonEvents || {},
+      tick: next.tick || 0,
     });
     next.actors = vmRes.actors;
     next.scenes = vmRes.scenes;
     next.switches = vmRes.switches;
+    if (vmRes.stageAudio) next.stageAudio = vmRes.stageAudio;
     launchedGamelets.push(...vmRes.launchedGamelets);
     executed.push({
       bundleId: curId,

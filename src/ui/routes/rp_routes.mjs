@@ -11,6 +11,44 @@ import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { compileStudioSteeringForRp, syncRpTurnIntoStudio } from '../../core/studio_rp_bridge.mjs';
 import { callStructuredLlm } from '../../infrastructure/llm_gateway.mjs';
 
+const SAVE_SLOT_IDS = [0, 1, 2, 3];
+const SLOT_SUMMARY_MAX = 80;
+
+function summarizeRpNarration(rpState) {
+  const hist = Array.isArray(rpState?.history) ? rpState.history : [];
+  const lastNarr = [...hist].reverse().find((h) => h.role === 'narrator');
+  const text = String(lastNarr?.content || lastNarr?.narration || '').replace(/\s+/g, ' ').trim();
+  return text.length > SLOT_SUMMARY_MAX ? `${text.slice(0, SLOT_SUMMARY_MAX - 1)}…` : text;
+}
+
+function buildSaveSlotRecord(slot, rpState, simState, savedAt) {
+  return {
+    slot, isAuto: slot === 0, savedTurn: rpState.turn || 0, scene: rpState.scene || '',
+    slotTime: rpState.slot || '', companion: rpState.companion || '',
+    preset: rpState.preset || 'windblume', summary: summarizeRpNarration(rpState),
+    savedAt, rpState, simState,
+  };
+}
+
+function buildSlotMeta(slot, saved) {
+  const isAuto = slot === 0;
+  const rp = saved?.rpState;
+  if (!rp) {
+    return { slot, isAuto, empty: true, savedTurn: 0, scene: '', slotTime: '', companion: '',
+      preset: '', summary: '', savedAt: '' };
+  }
+  return {
+    slot, isAuto, empty: false,
+    savedTurn: Number.isFinite(Number(saved.savedTurn)) ? Number(saved.savedTurn) : (rp.turn || 0),
+    scene: saved.scene || rp.scene || '',
+    slotTime: saved.slotTime || rp.slot || '',
+    companion: saved.companion || rp.companion || '',
+    preset: saved.preset || rp.preset || 'windblume',
+    summary: saved.summary || summarizeRpNarration(rp),
+    savedAt: saved.savedAt || '',
+  };
+}
+
 // RP routes (/api/rp/*). ctx: { diag, sendJson, readBody, getKv, setKv, getOcGraph, resolveStageVisuals, nextTraceId,
 //   getEmergence, getDirectorState, getTrustBelief, getFestivalState, getDuelState, getGearState,
 //   saveEmergence, saveDirector, saveGear }.
@@ -23,20 +61,35 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
   // Handlers below reply via 'return sendJson(...)'; make that signal handled.
   const sendJson = (res, status, payload) => { ctx.sendJson(res, status, payload); return true; };
 
+  if (method === 'GET' && pathname === '/api/rp/slots') {
+    const slots = SAVE_SLOT_IDS.map((slot) => buildSlotMeta(slot, getKv(`rp_quicksave_${slot}`)));
+    return sendJson(response, 200, { ok: true, slots });
+  }
+
   if (method === 'POST' && pathname === '/api/rp/save-slot') {
     const body = await readBody(request);
     const slot = Number(body?.slot);
-    if (!Number.isInteger(slot) || slot < 1 || slot > 3) return sendJson(response, 400, { ok: false, code: 'INVALID_SLOT' });
+    if (!Number.isInteger(slot) || slot < 0 || slot > 3) {
+      return sendJson(response, 400, { ok: false, code: 'INVALID_SLOT' });
+    }
     const rpState = getKv('rp_mainline_state') || createRpWorldState();
     const simState = getKv('world_sim_plus_state') || createDefaultWorldSim();
-    setKv(`rp_quicksave_${slot}`, { slot, savedTurn: rpState.turn || 0, scene: rpState.scene,
-      companion: rpState.companion, rpState, simState });
-    return sendJson(response, 200, { ok: true, slot, savedTurn: rpState.turn || 0 });
+    const savedAt = new Date().toISOString();
+    const record = buildSaveSlotRecord(slot, rpState, simState, savedAt);
+    setKv(`rp_quicksave_${slot}`, record);
+    return sendJson(response, 200, {
+      ok: true, slot, isAuto: slot === 0, savedTurn: record.savedTurn, scene: record.scene,
+      slotTime: record.slotTime, preset: record.preset, companion: record.companion,
+      summary: record.summary, savedAt,
+    });
   }
 
   if (method === 'POST' && pathname === '/api/rp/load-slot') {
     const body = await readBody(request);
     const slot = Number(body?.slot);
+    if (!Number.isInteger(slot) || slot < 0 || slot > 3) {
+      return sendJson(response, 400, { ok: false, code: 'INVALID_SLOT' });
+    }
     const saved = getKv(`rp_quicksave_${slot}`);
     if (!saved?.rpState) return sendJson(response, 404, { ok: false, code: 'EMPTY_SAVE_SLOT' });
     setKv('rp_mainline_state', saved.rpState);
@@ -286,6 +339,11 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       phaseLabel: DSMP_PHASES[nextPhaseIdx].label,
     } : { ...rawNext, scene: safeScene };
     setKv('rp_mainline_state', nextState);
+    // Slot 0 autosave: best-effort only so a storage hiccup can never fail a turn.
+    try {
+      const autoSim = bus.simState || simCur;
+      setKv('rp_quicksave_0', buildSaveSlotRecord(0, nextState, autoSim, new Date().toISOString()));
+    } catch { /* autosave is best-effort */ }
     if (bus.simState) setKv('world_sim_plus_state', bus.simState);
     if (bus.emergenceState) saveEmergence(bus.emergenceState);
     if (bus.directorState) saveDirector(bus.directorState, trustBelief);
