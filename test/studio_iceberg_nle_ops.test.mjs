@@ -39,9 +39,35 @@ test('iceberg ops: evidence -> explain -> diagnose -> replay keep unrelated cube
   const rp = run(r1.state, { op: 'iceberg_replay' });
   assert.equal(rp.icebergReplay.ok, true);
   assert.equal(rp.icebergReplay.applied, 1);
-  assert.equal(rp.icebergReplay.baseline, 'current_nodes');
+  assert.equal(rp.icebergReplay.baseline, 'initial_snapshot');
+  assert.equal(rp.icebergReplay.matchesCurrent, true);
+  assert.equal(rp.icebergReplay.hash, rp.icebergReplay.currentHash);
   assert.equal(typeof rp.icebergReplay.hash, 'string');
   assert.equal(rp.state, r1.state);
+});
+
+test('iceberg replay: true initial snapshot is captured once and replays to currentHash', () => {
+  const st0 = seed();
+  const r1 = run(st0, { op: 'iceberg_record_evidence', id: 'ice_a', source: 'rumor', delta: 20, tick: 1 });
+  const baseline = r1.state.cube.icebergBaseline;
+  assert.equal(baseline.ice_a.emergence, 10);
+  assert.equal(st0.cube.icebergBaseline, undefined);
+  const r2 = run(r1.state, { op: 'iceberg_record_evidence', id: 'ice_a', source: 'tip', delta: 7, tick: 2 });
+  assert.equal(r2.state.cube.icebergNodes.ice_a.emergence, 37);
+  assert.deepEqual(r2.state.cube.icebergBaseline, baseline);
+  const rp = run(r2.state, { op: 'iceberg_replay' });
+  assert.equal(rp.icebergReplay.baseline, 'initial_snapshot');
+  assert.equal(rp.icebergReplay.applied, 2);
+  assert.equal(rp.icebergReplay.matchesCurrent, true);
+  assert.equal(rp.icebergReplay.hash, rp.icebergReplay.currentHash);
+});
+
+test('iceberg replay: without a baseline it honestly reports current_nodes', () => {
+  const r1 = run(seed(), { op: 'iceberg_record_evidence', id: 'ice_a', source: 'rumor', delta: 20, tick: 1 });
+  const cube = { ...r1.state.cube };
+  delete cube.icebergBaseline;
+  const rp = run({ ...r1.state, cube }, { op: 'iceberg_replay' });
+  assert.equal(rp.icebergReplay.baseline, 'current_nodes');
 });
 
 test('iceberg ops: bad inputs fail without mutating state', () => {

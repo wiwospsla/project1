@@ -1,4 +1,4 @@
-﻿name: CI
+name: CI
 on:
   push:
     branches: [main]
@@ -14,6 +14,7 @@ jobs:
           node-version: 22.x
       - run: npm test
       - run: npm run test:arch
+      - run: npm run smoke
       - name: Secret pattern check
         run: |
           if grep -rEn --include='*.mjs' --include='*.js' --include='*.json' --include='*.yaml' --include='*.yml' \

@@ -69,13 +69,9 @@ import {
   injectTextIntoSim,
   stepWorldSim,
   projectNodeFocus,
-  parseTextToCausalPatch,
-  encodeHierarchy,
-  projectFunctionalProxy,
 } from '../core/world_sim_plus.mjs';
-import { predictHierarchy } from '../core/timescale_engine.mjs';
-import { applyMacroConstraints } from '../core/oc_mind_engine.mjs';
-import { routeResidualToWake } from '../core/emergence_engine.mjs';
+import { handleOpsRoute } from './routes/ops_routes.mjs';
+import { handleWorldModelRoute } from './routes/world_model_routes.mjs';
 import { safeResolveAssetPath, redactSecrets } from '../infrastructure/security_guards.mjs';
 import {
   createStoryProcessState,
@@ -136,7 +132,7 @@ import { computeContentKey, findDuplicateAsset, buildAssetIndex, planOrphanGc } 
 import { callStructuredLlm } from '../infrastructure/llm_gateway.mjs';
 import { createDiagnostics } from '../infrastructure/diagnostics.mjs';
 import { parseAssetDataUrl, buildAssetAudit } from '../infrastructure/asset_storage.mjs';
-import { checkpointSqlite, backupSqlite, listSqliteBackups } from '../infrastructure/sqlite_ops.mjs';
+import { listSqliteBackups } from '../infrastructure/sqlite_ops.mjs';
 import { createHistory, normalizeHistory, recordHistoryStep, stepUndo, stepRedo } from '../core/sharded_history.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
@@ -211,104 +207,6 @@ const mappingChoices = {
   detailLevel: ['terse', 'normal', 'rich'],
   focusFilter: ['all', 'damage', 'resource', 'intent', 'promise', 'witness', 'rumor']
 };
-
-// ---- Phase C world-model helpers (pure; they read existing KV state only and never allocate a new ledger). ----
-const WM_POV_KINDS = new Set(['macro', 'ally', 'rival']);
-
-function wmPov(body) {
-  const raw = body?.knowledgeCutoff;
-  const cutoff = Number(raw);
-  // Fail closed: a supplied but invalid cutoff blocks every fact (first tick is >= 0).
-  const knowledgeCutoff = raw === undefined || raw === null ? Infinity : (Number.isFinite(cutoff) ? cutoff : -1);
-  const ids = Array.isArray(body?.perceivedIds) ? body.perceivedIds.filter((s) => typeof s === 'string') : [];
-  return {
-    kind: WM_POV_KINDS.has(body?.povKind) ? body.povKind : 'macro',
-    perceivedIds: ids.slice(0, 64),
-    knowledgeCutoff,
-  };
-}
-
-function wmAction(patch, body) {
-  const edge = patch?.edges?.[0];
-  const ek = edge?.kind || patch?.node?.tags?.[0] || 'tensions';
-  const w = Number(edge?.weight) || 12;
-  const derivedT = (ek === 'terminates' || ek === 'supports') ? -w : w;
-  const num = (v, d) => (v === undefined || v === null || !Number.isFinite(Number(v)) ? d : Number(v));
-  const kind = typeof body?.kind === 'string' && body.kind ? body.kind : (patch?.node?.kind === 'institution' ? 'policy' : 'event');
-  return {
-    kind,
-    deltaTension: num(body?.deltaTension, patch ? derivedT : 0),
-    deltaOrder: num(body?.deltaOrder, 0),
-    delayTicks: num(body?.delayTicks, 10),
-  };
-}
-
-// Honest horizon report: the engine clamps ticks to 1..100 and silently ignores impulses that land past the horizon.
-function wmHorizon(rawTicks, defaultTicks, action, pred) {
-  const requested = Number(rawTicks) || defaultTicks;
-  const ticks = Number.isFinite(Number(pred?.ticks)) ? pred.ticks : Math.max(1, Math.min(100, Math.trunc(requested)));
-  const delayTicks = Math.max(0, Math.trunc(Number(action?.delayTicks) || 0));
-  const isPolicy = action?.kind === 'policy';
-  const firstImpulseTick = delayTicks + 1;
-  const reboundTick = isPolicy ? firstImpulseTick + 10 : null;
-  const delayExceedsHorizon = delayTicks >= ticks;
-  const reboundBeyondHorizon = isPolicy && !delayExceedsHorizon && reboundTick > ticks;
-  const notes = [];
-  if (Math.trunc(requested) !== ticks) notes.push(`requested ticks ${Math.trunc(requested)} clamped to horizon ${ticks}`);
-  if (delayExceedsHorizon) {
-    notes.push(`delayTicks ${delayTicks} >= horizon ${ticks}: the action never fires inside this preview; no effect is shown`);
-  } else if (reboundBeyondHorizon) {
-    notes.push(`policy backlash is scheduled at tick ${reboundTick} > horizon ${ticks}: the rebound is not visible in this preview`);
-  }
-  return {
-    requestedTicks: Math.trunc(requested), ticks, delayTicks, firstImpulseTick, reboundTick,
-    delayExceedsHorizon, reboundBeyondHorizon, note: notes.join('; '),
-  };
-}
-
-// Honest wake mapping: separates residual hot ids that matched emergence hotNodes from ids woken through fallback.
-function wmWakeMapping(state, residuals, wake, threshold, fallbackNodeIds) {
-  const hotNodes = state?.hotNodes;
-  if (!hotNodes) return { matchedIds: [], fallbackIds: [], note: 'no emergence hotNodes state; nothing was woken' };
-  const peak = new Map();
-  for (const r of Array.isArray(residuals) ? residuals : []) {
-    const id = typeof r?.nodeId === 'string' && r.nodeId.length ? r.nodeId : '*';
-    const v = Number(r?.residual);
-    if (Number.isFinite(v)) peak.set(id, Math.max(peak.get(id) ?? 0, v));
-  }
-  const hot = [...peak.keys()].filter((id) => peak.get(id) >= threshold);
-  const matched = hot.filter((id) => id !== '*' && Object.hasOwn(hotNodes, id));
-  const unmatched = hot.filter((id) => !matched.includes(id));
-  const woken = Array.isArray(wake?.wokenNodeIds) ? wake.wokenNodeIds : [];
-  const fallbackIds = unmatched.length ? woken.filter((id) => !matched.includes(id)) : [];
-  const note = !unmatched.length
-    ? 'all hot residual ids matched emergence hotNodes directly'
-    : `${unmatched.length} hot residual id(s) [${unmatched.join(',')}] are not emergence hotNodes ids; `
-      + `woke fallback ids [${fallbackIds.join(',')}] from [${fallbackNodeIds.join(',')}] instead, not the sim nodes themselves`;
-  return { matchedIds: matched.sort(), fallbackIds, note };
-}
-
-function wmMacroState(pred) {
-  const f = pred?.finalMacro || {};
-  return { macroTension: f.tension, macroOrder: f.order, macroStress: f.stress };
-}
-
-function wmDecodePrompt(sim, proxy, pov) {
-  const seen = new Set(pov.perceivedIds);
-  const hidden = proxy.cutoffBlocked || proxy.mode === 'summary';
-  const focus = hidden ? null : projectNodeFocus(sim, proxy.nodeId);
-  if (focus?.ok) {
-    const nbrs = [...focus.incoming.map((e) => e.from), ...focus.outgoing.map((e) => e.to)];
-    const open = nbrs.every((id) => {
-      if (projectFunctionalProxy(sim, id, pov).cutoffBlocked) return false;
-      return seen.size === 0 || seen.has(id);
-    });
-    if (open) return focus.compactPrompt;
-  }
-  const head = `【POV(${pov.kind}) 局部叙述 · 第 ${sim.tick} 拍】`;
-  const body = hidden ? '一个观察者无从详知的节点。' : `角色=${proxy.qualitativeRole} | 阻力/影响=${proxy.resistanceOrImpact}`;
-  return `${head}\n${body}\n${proxy.summary}\n请以克制的上帝视角写 120 字左右的局势描述，不得补写未提供的事实。`;
-}
 
 function ensureFile(filePath, obj) {
   mkdirSync(dirname(filePath), { recursive: true });
@@ -574,6 +472,19 @@ export function createMondstadtRpgServer({
     return selectAssets.all();
   }
 
+  // Real on-disk size for assets whose meta has no sizeBytes. Never throws; missing or unsafe files give 0.
+  function diskAssetSize(asset) {
+    try {
+      const storedName = String(asset?.url || '').slice('/assets/'.length);
+      const safe = safeResolveAssetPath(assetRoot, storedName);
+      if (!safe.ok) return 0;
+      const size = statSync(safe.path).size;
+      return Number.isFinite(size) && size > 0 ? size : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   function serveAsset(response, rawPath) {
     let assetFile;
     try {
@@ -760,6 +671,13 @@ export function createMondstadtRpgServer({
       backupsCount: listSqliteBackups(backupDir).length
     };
   }
+
+  const routeCtx = {
+    db, backupDir, diag, healthReport, sendJson, readBody, getKv, setKv, transaction, getOcGraph,
+    getEmergence: () => emergenceState,
+    setEmergence: (next) => { emergenceState = next; },
+    nextTraceId: () => `srv-${++traceCounter}`,
+  };
 
   const server = http.createServer(async (request, response) => {
     try {
@@ -1650,133 +1568,8 @@ export function createMondstadtRpgServer({
         });
       }
 
-      if (method === 'GET' && pathname === '/api/world-model/hierarchy') {
-        const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        return sendJson(response, 200, { ok: true, hierarchy: encodeHierarchy(simCur, getOcGraph()) });
-      }
-
-      if (method === 'POST' && pathname === '/api/world-model/predict') {
-        const body = await readBody(request, true);
-        const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        const ocGraph = getOcGraph();
-        const rawText = typeof body?.text === 'string' ? body.text.trim() : '';
-        const patch = rawText ? parseTextToCausalPatch(rawText, simCur) : null;
-        if (patch && !patch.ok) return sendJson(response, 400, patch);
-        const ticks = Number(body?.ticks) || 30;
-        const residualThreshold = Number(body?.residualThreshold) || 14;
-        const hier = encodeHierarchy(simCur, ocGraph);
-        const baseline = predictHierarchy(hier, { ticks, action: null, residualThreshold });
-        if (!baseline.ok) return sendJson(response, 400, baseline);
-        const action = wmAction(patch, body);
-        const candidate = predictHierarchy(hier, { ticks, action, residualThreshold });
-        const horizon = wmHorizon(body?.ticks, 30, action, candidate);
-        const r2 = (v) => Math.round(v * 100) / 100;
-        const diff = {
-          tension: r2(candidate.finalMacro.tension - baseline.finalMacro.tension),
-          order: r2(candidate.finalMacro.order - baseline.finalMacro.order),
-          stress: r2(candidate.finalMacro.stress - baseline.finalMacro.stress),
-          flashpoints: candidate.flashpoints,
-          baselineFlashpointCount: baseline.flashpoints.length,
-          unfoldRequests: candidate.unfoldRequests,
-          skippedColdRatio: candidate.skippedColdRatio,
-          skippedColdRatioDelta: r2(candidate.skippedColdRatio - baseline.skippedColdRatio),
-        };
-        const mc = applyMacroConstraints(ocGraph, wmMacroState(candidate), { dryRun: true });
-        const { graph: dryGraph, ...macroConstraintPreview } = mc;
-        void dryGraph;
-        return sendJson(response, 200, {
-          ok: true, patch, baseline, candidate, diff, macroConstraintPreview,
-          horizon, delayExceedsHorizon: horizon.delayExceedsHorizon,
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/world-model/proxy') {
-        const body = await readBody(request);
-        const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        const proxy = projectFunctionalProxy(simCur, String(body?.nodeId || ''), wmPov(body));
-        return sendJson(response, proxy.ok === false ? 404 : 200, { ok: proxy.ok !== false, proxy });
-      }
-
-      if (method === 'POST' && pathname === '/api/world-model/commit') {
-        const body = await readBody(request);
-        const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        if (body?.expectedTick !== undefined && Number(body.expectedTick) !== simCur.tick) {
-          return sendJson(response, 409, { ok: false, code: 'STALE_TICK', currentTick: simCur.tick });
-        }
-        const out = injectTextIntoSim(simCur, String(body?.text || ''));
-        if (!out.ok) return sendJson(response, 400, { ok: false, code: out.code });
-        const ocGraph = getOcGraph();
-        const residualThreshold = Number(body?.residualThreshold) || 14;
-        const hier = encodeHierarchy(out.sim, ocGraph);
-        const commitAction = wmAction(out.patch, body);
-        const pred = predictHierarchy(hier, {
-          ticks: Number(body?.ticks) || 10, action: commitAction, residualThreshold,
-        });
-        if (!pred.ok) return sendJson(response, 400, pred);
-        const fallbackNodeIds = Object.keys(emergenceState?.hotNodes || {}).slice(0, 3);
-        const wake = emergenceState?.hotNodes
-          ? routeResidualToWake(emergenceState, pred.residuals, { threshold: residualThreshold, fallbackNodeIds })
-          : { ok: true, state: emergenceState, wokenNodeIds: [], coldSkipRate: pred.skippedColdRatio };
-        const applyWake = body?.applyWake !== false && wake.state !== emergenceState;
-        let nextOc = ocGraph;
-        let thresholdFlips = [];
-        if (body?.applyOc !== false) {
-          const mc = applyMacroConstraints(ocGraph, wmMacroState(pred));
-          if (mc.ok) { nextOc = mc.graph; thresholdFlips = mc.thresholdFlips; }
-        }
-        transaction(() => {
-          setKv('world_sim_plus_state', out.sim);
-          if (applyWake) setKv('emergence_state', wake.state);
-          if (nextOc !== ocGraph) setKv('oc_mind_graph_state', nextOc);
-        });
-        if (applyWake) emergenceState = wake.state;
-        diag.record({
-          level: 'info', scope: 'world-model', traceId: `srv-${++traceCounter}`, code: 'COMMIT_OK',
-          message: `commit tick=${out.sim?.tick} woken=${wake.wokenNodeIds?.length ?? 0}`,
-        });
-        const horizon = wmHorizon(body?.ticks, 10, commitAction, pred);
-        const wakeMapping = wmWakeMapping(emergenceState, pred.residuals, wake, residualThreshold, fallbackNodeIds);
-        return sendJson(response, 200, {
-          ok: true, sim: out.sim, hierarchy: encodeHierarchy(out.sim, nextOc),
-          wokenNodeIds: wake.wokenNodeIds, coldSkipRate: wake.coldSkipRate, thresholdFlips,
-          horizon, delayExceedsHorizon: horizon.delayExceedsHorizon, wakeMapping,
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/world-model/decode') {
-        const body = await readBody(request);
-        const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-        const before = JSON.stringify(simCur);
-        const pov = wmPov(body);
-        const proxy = projectFunctionalProxy(simCur, String(body?.nodeId || ''), pov);
-        if (proxy.ok === false) return sendJson(response, 404, { ok: false, proxy });
-        const prompt = wmDecodePrompt(simCur, proxy, pov);
-        const llmBase = String(process.env.P1_LLM_BASE_URL || '').trim();
-        const llmKey = String(process.env.P1_LLM_API_KEY || '').trim();
-        const llmModel = String(process.env.P1_LLM_MODEL || '').trim();
-        let narrative = '';
-        let mode = 'offline_fallback';
-        let llmError = null;
-        if (llmBase && llmKey && llmModel) {
-          const res = await callStructuredLlm({
-            baseUrl: llmBase, apiKey: llmKey, model: llmModel,
-            messages: [{ role: 'user', content: prompt }], maxTokens: 400, temperature: 0.7, timeoutMs: 25000,
-          });
-          if (res.ok) { narrative = res.content; mode = 'llm_live'; }
-          else llmError = redactSecrets(res.errorCode || res.errorMessage);
-          diag.record({
-            level: res.ok ? 'info' : 'warn', scope: 'llm-gateway', traceId: `srv-${++traceCounter}`,
-            code: res.ok ? 'LLM_OK' : String(res.errorCode || 'LLM_FAIL'), message: 'world-model decode', latencyMs: res.latencyMs,
-          });
-        }
-        if (!narrative) narrative = `【offline_fallback · 未调用 LLM】${proxy.summary}`;
-        if (JSON.stringify(getKv('world_sim_plus_state') || createDefaultWorldSim()) !== before) {
-          return sendJson(response, 500, { ok: false, code: 'DECODE_MUTATED_SIM' });
-        }
-        return sendJson(response, 200, {
-          ok: true, mode, llmError, narrative, proxy, promptTokensEst: Math.ceil(prompt.length / 2),
-        });
-      }
+      const wmHandled = await handleWorldModelRoute({ method, pathname, request, response, ctx: routeCtx });
+      if (wmHandled) return;
 
       if (method === 'GET' && pathname === '/api/gear/flow') {
         const savedRp = getKv('rp_mainline_state');
@@ -1866,7 +1659,7 @@ export function createMondstadtRpgServer({
         const metaMap = getKv('asset_meta_map', {});
         const stored = listAssets().map((a) => ({
           ...a,
-          sizeBytes: metaMap[a.assetId]?.sizeBytes ?? 0,
+          sizeBytes: Number(metaMap[a.assetId]?.sizeBytes) || diskAssetSize(a),
         }));
         const studioSt = getKv('unified_studio_state', null) || createEmptyStudioState();
         return sendJson(response, 200, {
@@ -2193,43 +1986,8 @@ export function createMondstadtRpgServer({
         return sendJson(response, 200, { ok: true, textMapping, duel: duelSnapshot() });
       }
 
-      if (method === 'GET' && pathname === '/api/health') {
-        return sendJson(response, 200, healthReport());
-      }
-
-      if (method === 'POST' && pathname === '/api/ops/checkpoint') {
-        const result = checkpointSqlite(db);
-        return sendJson(response, result.ok ? 200 : 500, result);
-      }
-
-      if (method === 'POST' && pathname === '/api/ops/backup') {
-        const result = backupSqlite(db, backupDir, { label: 'manual' });
-        return sendJson(response, result.ok ? 200 : 500, result);
-      }
-
-      if (method === 'GET' && pathname === '/api/ops/diagnostics') {
-        const limit = Number(parsedUrl.searchParams.get('limit')) || 50;
-        const level = parsedUrl.searchParams.get('level') || undefined;
-        return sendJson(response, 200, { ok: true, counts: diag.counts(), entries: diag.list({ limit, level }) });
-      }
-
-      if (method === 'GET' && pathname === '/api/ops/diagnostics/export') {
-        const h = healthReport();
-        const bundle = diag.exportBundle({
-          meta: { version: h.version, nodeVersion: h.nodeVersion, dbIntegrity: h.db.integrity, safeMode: h.routes.safeMode,
-            llmConfigured: h.llm.configured },
-        });
-        const body = JSON.stringify({ ok: true, version: h.version, uptimeSec: h.uptimeSec, ...bundle });
-        response.writeHead(200, {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Content-Disposition': 'attachment; filename="p1-diagnostics.json"',
-        });
-        return response.end(body);
-      }
-
-      if (method === 'GET' && pathname === '/api/ops/backups') {
-        return sendJson(response, 200, { ok: true, backups: listSqliteBackups(backupDir) });
-      }
+      const opsHandled = await handleOpsRoute({ method, pathname, request, response, ctx: routeCtx });
+      if (opsHandled) return;
 
       return sendJson(response, 404, { ok: false, code: 'NOT_FOUND' });
     } catch (error) {

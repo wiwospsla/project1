@@ -151,6 +151,11 @@ function applyIcebergOp(cur, cube, op, body) {
     if (!r.ok) return { ok: false, code: r.code };
     const w = toCubeIcebergs(r.store, cube);
     if (!w.ok) return { ok: false, code: w.code };
+    // Snapshot the pre-event nodes once, right before the first logged event, so replay can start from the true origin.
+    const firstEvent = asArray(cube.icebergLog?.eventLog).length === 0;
+    if (firstEvent && !w.cube.icebergBaseline) {
+      w.cube.icebergBaseline = JSON.parse(JSON.stringify(cube.icebergNodes || {}));
+    }
     return saveCube(cur, w.cube, 'iceberg_evidence', { id, status: r.status, applied: r.applied });
   }
   if (op === 'iceberg_diagnose') {
@@ -162,10 +167,12 @@ function applyIcebergOp(cur, cube, op, body) {
     if (!icebergExplanation.ok) return { ok: false, code: icebergExplanation.code };
     return { ok: true, icebergExplanation, state: cur };
   }
-  // The pre-log baseline is not stored, so replay starts from the current nodes and reports whether it matches.
+  // With a stored pre-event snapshot, replay starts from it; otherwise from the current nodes (honestly labelled).
   const log = cube.icebergLog;
   const events = Array.isArray(log) ? log : asArray(log?.eventLog);
-  const rep = replayIceberg(cube.icebergNodes, events);
+  const base = cube.icebergBaseline;
+  const hasBaseline = Boolean(base) && typeof base === 'object' && !Array.isArray(base);
+  const rep = replayIceberg(hasBaseline ? base : cube.icebergNodes, events);
   const icebergReplay = {
     ok: rep.ok,
     code: rep.code || null,
@@ -174,7 +181,7 @@ function applyIcebergOp(cur, cube, op, body) {
     hash: rep.hash,
     currentHash: hashIceberg(store),
     matchesCurrent: rep.hash === hashIceberg(store),
-    baseline: 'current_nodes',
+    baseline: hasBaseline ? 'initial_snapshot' : 'current_nodes',
   };
   return { ok: true, icebergReplay, state: cur };
 }
