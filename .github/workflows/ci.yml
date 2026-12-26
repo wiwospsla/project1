@@ -11,13 +11,25 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
+          # node:sqlite is unflagged from Node 22.13; 22.x resolves to the latest 22.
           node-version: 22.x
       - run: npm test
       - run: npm run test:arch
+      - run: npm run verify:contracts
       - run: npm run smoke
       - name: Secret pattern check
         run: |
           if grep -rEn --include='*.mjs' --include='*.js' --include='*.json' --include='*.yaml' --include='*.yml' \
-            -e 'sk-[A-Za-z0-9_-]{20,}' -e 'AIza[0-9A-Za-z_-]{30,}' -e 'Bearer [A-Za-z0-9._-]{30,}' src config scripts; then
+            -e 'sk-[A-Za-z0-9_-]{20,}' -e 'AIza[0-9A-Za-z_-]{30,}' -e 'Bearer [A-Za-z0-9._-]{30,}' src config scripts test; then
             echo "Possible secret committed"; exit 1
           fi
+  e2e-ui:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+      - run: npm run e2e:ui
+        env:
+          P1_E2E_REQUIRE: '1'
