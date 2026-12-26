@@ -412,7 +412,235 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
     return panel;
   }
 
+  if (cat === 'world_model') return renderWorldModelPanel(panel, head, ctx);
+
   return null;
+}
+
+// ---- 投石问路 · 后日推演台: every result lives in this panel's DOM/closure; the server stays the only state owner. ----
+async function wmFetch(method, url, body) {
+  const r = await fetch(url, {
+    method,
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({}));
+  return { status: r.status, ok: r.ok && data.ok !== false, data };
+}
+
+const wmNum = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+const wmSigned = (v) => `${wmNum(v) > 0 ? '+' : ''}${wmNum(v)}`;
+
+function wmSummaryCard(title, fin, fp, extra) {
+  const c = el('div', { class: 'ss-card', style: 'cursor:default' });
+  c.append(el('strong', { style: 'color:#93c5fd' }, title));
+  c.append(el('div', { class: 'ss-note' }, `终态 张力 ${fin.tension} · 秩序 ${fin.order} · 压力 ${fin.stress}`));
+  c.append(el('div', { class: 'ss-note' }, `拐点 ${fp.length} 个${fp.length ? `：${fp.map((f) => `t${f.tick} ${f.kind}(残差${f.residual})`).join('、')}` : ''}`));
+  if (extra) c.append(el('div', { class: 'ss-note' }, extra));
+  return c;
+}
+
+function wmRenderPrediction(box, d) {
+  box.replaceChildren();
+  const { baseline, candidate, diff, macroConstraintPreview: mc } = d;
+  const grid = el('div', { class: 'ss-grid' });
+  grid.append(
+    wmSummaryCard('不发（基线）', baseline.finalMacro, baseline.flashpoints, `冷态跳过率 ${baseline.skippedColdRatio}`),
+    wmSummaryCard('发（干预后）', candidate.finalMacro, candidate.flashpoints, `冷态跳过率 ${candidate.skippedColdRatio}`),
+  );
+  box.append(grid);
+  box.append(el('div', { class: 'ss-note high' },
+    `差值（发 − 不发）：张力 ${wmSigned(diff.tension)} · 秩序 ${wmSigned(diff.order)} · 压力 ${wmSigned(diff.stress)}`
+    + ` ｜ 延迟反噬拐点：基线 ${diff.baselineFlashpointCount} → 干预 ${(diff.flashpoints || []).length}`
+    + ` ｜ 冷态跳过率变化 ${wmSigned(diff.skippedColdRatioDelta)}`));
+  const unfold = diff.unfoldRequests || [];
+  box.append(el('div', { class: 'ss-note' }, unfold.length
+    ? `待唤醒节点：${unfold.map((u) => `t${u.tick} → ${(u.nodeIds || []).join('/')}`).join('；')}`
+    : '待唤醒节点：无（残差均低于阈值）'));
+  if (d.patch?.node) box.append(el('div', { class: 'ss-note' }, `文本解析为节点：${d.patch.node.label || d.patch.node.id}（${d.patch.node.kind}）`));
+  else box.append(el('div', { class: 'ss-note' }, '未输入文本：仅按参数推演，无新增节点。'));
+
+  const det = mkDetails('OC 24参数受约束预览（dryRun，不写入）', true);
+  if (!mc || mc.ok === false) {
+    det.append(el('div', { class: 'ss-note' }, `无法预览：${mc?.code || '没有 OC 图'}`));
+  } else {
+    const flips = mc.thresholdFlips || [];
+    const restricted = Object.entries(mc.constrainedActions || {}).filter(([, v]) => (v.restricted || []).length);
+    det.append(el('div', { class: 'ss-note' }, `阈值翻转 ${flips.length} 项；受限行动角色 ${restricted.length} 个。`));
+    flips.slice(0, 12).forEach((f) => det.append(el('div', { class: 'ss-note' },
+      `${f.nodeId} ${f.key}：${f.from} → ${f.to}${f.activeBefore !== f.activeAfter ? '（触发状态改变）' : ''}`)));
+    restricted.slice(0, 12).forEach(([id, v]) => det.append(el('div', { class: 'ss-note' },
+      `${id} 禁：${v.restricted.join('、')}（${v.reason}）`)));
+  }
+  box.append(det);
+}
+
+function wmRenderProxy(box, proxy, decode) {
+  box.replaceChildren();
+  const g = el('div', { class: 'ss-card', style: 'cursor:default' });
+  g.append(el('strong', { style: 'color:#93c5fd' }, `功能化代理 · ${proxy.nodeId}（${proxy.kind}）`));
+  g.append(el('div', { class: 'ss-note' }, `mode：${proxy.mode} · 定性角色：${proxy.qualitativeRole} · 阻力/冲击：${proxy.resistanceOrImpact}`));
+  g.append(el('div', { class: proxy.cutoffBlocked ? 'ss-note high' : 'ss-note' },
+    proxy.cutoffBlocked ? 'cutoffBlocked：是（该事实晚于认知截止，已屏蔽）' : 'cutoffBlocked：否'));
+  if (proxy.summary) g.append(el('div', { class: 'ss-note' }, proxy.summary));
+  box.append(g);
+  if (decode) {
+    const live = decode.mode === 'llm_live';
+    const row = el('div', { class: 'ss-row', style: 'margin-top:6px' });
+    row.append(el('span', { class: 'ss-pill', style: live ? 'color:#34d399' : 'color:#fbbf24' }, live ? '真 LLM' : '离线回退'));
+    if (decode.llmError) row.append(el('span', { class: 'ss-note high' }, `LLM 调用失败，已回退：${decode.llmError}`));
+    box.append(row, el('div', { class: 'ss-note', style: 'white-space:pre-wrap' }, decode.narrative));
+  }
+}
+
+function renderWorldModelPanel(panel, head, ctx) {
+  const { store } = ctx;
+  head.append(el('strong', {}, '投石问路 · 后日推演台'));
+  const refreshBtn = el('button', { type: 'button', class: 'ss-btn', id: 'ss-wm-refresh' }, '刷新三层总览');
+  head.append(refreshBtn);
+  panel.append(head);
+
+  const overview = el('div', { class: 'ss-note', id: 'ss-wm-overview' }, '尚未加载三层总览。');
+  panel.append(overview);
+
+  const povSel = el('select', { class: 'ss-select', id: 'ss-wm-node' });
+  let hierTick = null;
+
+  const loadHierarchy = async () => {
+    overview.textContent = '加载中…';
+    try {
+      const r = await wmFetch('GET', '/api/world-model/hierarchy');
+      if (!r.ok) throw new Error(r.data.code || `HTTP_${r.status}`);
+      const h = r.data.hierarchy;
+      const mesoKinds = Object.entries(h.meso || {}).filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v) && Number(v.count) > 0).length;
+      hierTick = h.invariants?.simTick ?? null;
+      overview.textContent = `Micro ${h.micro.nodes.length} 节点 · Meso ${mesoKinds} 类 · Macro 1 摘要（张力 ${h.macro.macroTension} / 秩序 ${h.macro.macroOrder} / 压力 ${h.macro.macroStress}）`
+        + ` ｜ 压缩比 ${h.compressionRatio} ｜ 守恒压力总和 ${h.invariants.totalPressureSum} ｜ 当前拍 ${hierTick}`;
+      const keep = povSel.value;
+      povSel.replaceChildren();
+      h.micro.nodes.forEach((n) => povSel.append(el('option', { value: n.id }, `${n.label || n.id}（${n.kind} · 压力${n.pressure}）`)));
+      if (keep) povSel.value = keep;
+    } catch (e) {
+      overview.textContent = `三层总览加载失败：${e.message}`;
+    }
+  };
+  refreshBtn.addEventListener('click', loadHierarchy);
+
+  // Unified injection bar
+  const inj = el('div', { class: 'ss-panel', style: 'margin-top:8px' });
+  inj.append(el('div', { class: 'ss-panel-head' }, null));
+  inj.firstChild.append(el('strong', {}, '统一注入（政策 / 事件 / 人物 / 谣言 / 规矩）'));
+  const textIn = el('input', {
+    class: 'ss-input', id: 'ss-wm-text', placeholder: '塞入任意政策/事件/人物/谣言，例如：全面禁酒令导致地下黑市抬头',
+  });
+  const kindSel = el('select', { class: 'ss-select', id: 'ss-wm-kind' });
+  [['policy', '政策法令'], ['event', '突发事件']].forEach(([v, l]) => kindSel.append(el('option', { value: v }, l)));
+  const ticksSel = el('select', { class: 'ss-select', id: 'ss-wm-ticks' });
+  [1, 5, 10, 30].forEach((n) => ticksSel.append(el('option', { value: String(n) }, `${n} 拍`)));
+  ticksSel.value = '30';
+  const previewBtn = el('button', { type: 'button', class: 'ss-btn primary', id: 'ss-wm-preview' }, '预览 30 拍发/不发对比');
+  const commitBtn = el('button', { type: 'button', class: 'ss-btn warn', id: 'ss-wm-commit' }, '确认合入正史');
+  const syncPreviewLabel = () => { previewBtn.textContent = `预览 ${ticksSel.value} 拍发/不发对比`; };
+  ticksSel.addEventListener('change', syncPreviewLabel);
+  syncPreviewLabel();
+  inj.append(mkField('内容', textIn), mkField('类型', kindSel), mkField('推演拍数', ticksSel));
+  const injRow = el('div', { class: 'ss-row' });
+  injRow.append(previewBtn, commitBtn);
+  inj.append(injRow);
+  panel.append(inj);
+
+  const resultBox = el('div', { id: 'ss-wm-result', style: 'margin-top:8px' });
+  resultBox.append(el('div', { class: 'ss-note' }, '输入内容后点击预览，这里显示不发/发的对比。'));
+  panel.append(resultBox);
+
+  const injBody = () => ({ text: textIn.value.trim(), kind: kindSel.value, ticks: Number(ticksSel.value) });
+
+  previewBtn.addEventListener('click', async () => {
+    previewBtn.disabled = true;
+    try {
+      const r = await wmFetch('POST', '/api/world-model/predict', injBody());
+      if (!r.ok) throw new Error(r.data.code || `HTTP_${r.status}`);
+      wmRenderPrediction(resultBox, r.data);
+    } catch (e) {
+      resultBox.replaceChildren(el('div', { class: 'ss-note high' }, `预览失败：${e.message}`));
+    } finally {
+      previewBtn.disabled = false;
+    }
+  });
+
+  commitBtn.addEventListener('click', async () => {
+    if (!textIn.value.trim()) {
+      store.setNotice('请先输入要合入的内容。', 'warn');
+      return;
+    }
+    commitBtn.disabled = true;
+    try {
+      if (hierTick === null) await loadHierarchy();
+      const r = await wmFetch('POST', '/api/world-model/commit', { ...injBody(), expectedTick: hierTick });
+      if (r.status === 409) {
+        const sentTick = hierTick;
+        await loadHierarchy();
+        resultBox.replaceChildren(el('div', { class: 'ss-note high' },
+          `合入被拒绝（STALE_TICK）：本面板基于第 ${sentTick} 拍，世界已推进到第 ${r.data.currentTick} 拍。总览已刷新，请重新预览后再合入。`));
+        store.setNotice('合入失败：世界已推进（STALE_TICK），请重新预览。', 'warn');
+        return;
+      }
+      if (!r.ok) throw new Error(r.data.code || `HTTP_${r.status}`);
+      const d = r.data;
+      resultBox.replaceChildren(el('div', { class: 'ss-note' },
+        `已合入正史。唤醒节点 ${(d.wokenNodeIds || []).length} 个 · 冷态跳过率 ${d.coldSkipRate} · OC 阈值翻转 ${(d.thresholdFlips || []).length} 项。`));
+      await store.refresh();
+      store.setNotice('已合入正史，Ego / OC / 世界面板已刷新。', 'ok');
+    } catch (e) {
+      resultBox.replaceChildren(el('div', { class: 'ss-note high' }, `合入失败：${e.message}`));
+    } finally {
+      commitBtn.disabled = false;
+    }
+  });
+
+  // POV qualitative contraction & read-only decode
+  const pov = el('div', { class: 'ss-panel', style: 'margin-top:8px' });
+  pov.append(el('div', { class: 'ss-panel-head' }, null));
+  pov.firstChild.append(el('strong', {}, '视角定性收缩 · 只读解码'));
+  const povKind = el('select', { class: 'ss-select', id: 'ss-wm-povkind' });
+  [['macro', '宏观制度'], ['ally', '盟友'], ['rival', '对手']].forEach(([v, l]) => povKind.append(el('option', { value: v }, l)));
+  const cutoffIn = el('input', { class: 'ss-input', id: 'ss-wm-cutoff', type: 'number', min: '0', step: '1', placeholder: '留空 = 无截止' });
+  const proxyBtn = el('button', { type: 'button', class: 'ss-btn', id: 'ss-wm-proxy' }, '查看功能化代理');
+  const decodeBtn = el('button', { type: 'button', class: 'ss-btn primary', id: 'ss-wm-decode' }, '按此视角只读解码');
+  pov.append(mkField('节点', povSel), mkField('视角', povKind), mkField('知识截止拍（可选）', cutoffIn));
+  const povRow = el('div', { class: 'ss-row' });
+  povRow.append(proxyBtn, decodeBtn);
+  pov.append(povRow);
+  panel.append(pov);
+  const povBox = el('div', { id: 'ss-wm-pov-result', style: 'margin-top:8px' });
+  panel.append(povBox);
+
+  const povBody = () => {
+    const b = { nodeId: povSel.value, povKind: povKind.value };
+    if (cutoffIn.value.trim() !== '') b.knowledgeCutoff = Number(cutoffIn.value);
+    return b;
+  };
+  const runPov = async (btn, url, decode) => {
+    if (!povSel.value) {
+      store.setNotice('请先选择节点（先点刷新三层总览）。', 'warn');
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const r = await wmFetch('POST', url, povBody());
+      if (!r.ok) throw new Error(r.data.code || r.data.proxy?.code || `HTTP_${r.status}`);
+      wmRenderProxy(povBox, r.data.proxy, decode ? r.data : null);
+    } catch (e) {
+      povBox.replaceChildren(el('div', { class: 'ss-note high' }, `请求失败：${e.message}`));
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  proxyBtn.addEventListener('click', () => runPov(proxyBtn, '/api/world-model/proxy', false));
+  decodeBtn.addEventListener('click', () => runPov(decodeBtn, '/api/world-model/decode', true));
+
+  loadHierarchy();
+  return panel;
 }
 
 export function renderExtendedInspector(kind, id, st, ctx) {

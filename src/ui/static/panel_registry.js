@@ -27,6 +27,7 @@ export const STUDIO_VIEW_PANELS = Object.freeze([
   { id: 'monitor', group: '演出与监视', label: '监视器（实时画面）' },
   { id: 'play', group: '演出与监视', label: '开演舞台（沉浸 RP）' },
   { id: 'gamelet', group: '演出与监视', label: '非二分博弈桌' },
+  { id: 'world_model', group: '演出与监视', label: '投石问路 · 后日推演台' },
   { id: 'actors', group: '基础对象', label: '角色卡（含24项参数）' },
   { id: 'scenes', group: '基础对象', label: '地方卡' },
   { id: 'stocks', group: '基础对象', label: '数值格' },

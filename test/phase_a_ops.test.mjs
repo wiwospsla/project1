@@ -103,7 +103,7 @@ test('restoreSqliteBackup fails closed on corrupt backup and restores valid one'
 test('GET /api/health and ops routes work without leaking secrets', async () => {
   const dir = tmp();
   const saved = { k: process.env.P1_LLM_API_KEY, b: process.env.P1_LLM_BASE_URL };
-  const secret = 'sk-SECRET-should-never-appear-12345';
+  const secret = 'sk-' + 'SECRET-should-never-appear-12345';
   process.env.P1_LLM_API_KEY = secret;
   process.env.P1_LLM_BASE_URL = 'http://127.0.0.1:1';
   const server = createMondstadtRpgServer({

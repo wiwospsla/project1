@@ -1103,6 +1103,31 @@ function initStudioShell() {
     modalHost.append(bg);
   }
 
+  // Isolate a failing panel: show an error card in its host instead of breaking the whole shell.
+  function guardPanel(label, host, fn) {
+    try { fn(); } catch (e) {
+      try {
+        host.replaceChildren(el('div', { class: 'ss-card', style: 'color:#fca5a5' },
+          `${label}渲染出错，已隔离，其余面板不受影响。可刷新页面，或用 P1_SAFE_MODE=1 重启。（${e?.message || '未知错误'}）`));
+      } catch { /* host unavailable */ }
+      try { console.error('[studio_shell] panel failed:', label, e); } catch { /* no console */ }
+    }
+  }
+
+  // Global error boundary: friendly notice instead of silent breakage.
+  let lastBoundaryAt = 0;
+  function boundaryNotice(kind, err) {
+    const now = Date.now();
+    if (now - lastBoundaryAt < 3000) return;
+    lastBoundaryAt = now;
+    const msg = String(err?.message || err || '未知错误').slice(0, 120);
+    try {
+      store.setNotice(`页面出现意外错误（${kind}）：${msg}。界面仍可使用；若反复出现，请用安全模式 P1_SAFE_MODE=1 重启服务并导出诊断包。`, 'warn');
+    } catch { /* store unavailable */ }
+  }
+  window.addEventListener('error', (ev) => boundaryNotice('error', ev?.error || ev?.message));
+  window.addEventListener('unhandledrejection', (ev) => boundaryNotice('promise', ev?.reason));
+
   // Subscribe ONCE to the unified store — zero duplicate state!
   store.subscribe((st) => {
     syncLegacyVisibility(st.activeCat);
@@ -1113,8 +1138,8 @@ function initStudioShell() {
     renderTopbar(st);
     renderNotice(st);
     renderLeft(st);
-    renderCenterCards(st);
-    renderRight(st);
+    guardPanel('中央面板', cardHost, () => renderCenterCards(st));
+    guardPanel('右侧属性面板', right, () => renderRight(st));
     if (!dragState) renderTimeline(st);
   });
 
