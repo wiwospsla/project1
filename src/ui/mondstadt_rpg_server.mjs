@@ -122,9 +122,12 @@ import {
   compileStudioSteeringForRp,
   syncRpTurnIntoStudio,
 } from '../core/studio_rp_bridge.mjs';
+import { buildCanonicalActorProjection } from '../core/canonical_projection.mjs';
 import { buildDispatchDraft } from '../core/material_dispatcher.mjs';
 import { sniffImageDimensions, validateImageDimensions } from '../core/render_arbiter.mjs';
-import { computeContentKey, findDuplicateAsset, auditAssetLibrary } from '../core/asset_pipeline.mjs';
+import { computeContentKey, findDuplicateAsset } from '../core/asset_pipeline.mjs';
+import { callStructuredLlm } from '../infrastructure/llm_gateway.mjs';
+import { parseAssetDataUrl, buildAssetAudit } from '../infrastructure/asset_storage.mjs';
 import { createHistory, normalizeHistory, recordHistoryStep, stepUndo, stepRedo } from '../core/sharded_history.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
@@ -154,6 +157,7 @@ const assets = new Map([
   ['/studio_shell.css', ['studio_shell.css', 'text/css']],
   ['/studio_shell.js', ['studio_shell.js', 'application/javascript']],
   ['/studio_shell_panels.js', ['studio_shell_panels.js', 'application/javascript']],
+  ['/panel_registry.js', ['panel_registry.js', 'application/javascript']],
   ['/core/keyframe_engine.mjs', ['../../core/keyframe_engine.mjs', 'application/javascript']],
   ['/core/render_arbiter.mjs', ['../../core/render_arbiter.mjs', 'application/javascript']]
 ]);
@@ -1420,22 +1424,25 @@ export function createMondstadtRpgServer({
         const targetBase = typeof body?.llmBaseUrl === 'string' && /^https?:\/\//.test(body.llmBaseUrl)
           ? body.llmBaseUrl.replace(/\/+$/, '') : llmBase;
         if (targetBase && authHdr) {
-          try {
-            const headers = { 'Content-Type': 'application/json', Authorization: authHdr };
-            if (targetBase.includes(':18911')) headers['x-nt-project'] = String(body?.projectId || 'p1-rp');
-            const upRes = await fetch(`${targetBase}/v1/chat/completions`, {
-              method: 'POST', headers,
-              body: JSON.stringify({ model: body?.model || llmModel, messages: prompt, max_tokens: 900, temperature: 0.8 }),
-              signal: AbortSignal.timeout(25000),
-            });
-            if (upRes.ok) {
-              const upJson = await upRes.json();
-              const raw = upJson?.choices?.[0]?.message?.content || '';
-              const parsed = parseRpTurnOutput(raw);
-              if (parsed.ok) { turnResult = parsed; mode = 'llm_live'; }
-              else llmError = parsed.code;
-            } else { llmError = `HTTP_${upRes.status}`; }
-          } catch (err) { llmError = String(err?.message || err); }
+          const extraHeaders = { Authorization: authHdr };
+          if (targetBase.includes(':18911')) extraHeaders['x-nt-project'] = String(body?.projectId || 'p1-rp');
+          const llmRes = await callStructuredLlm({
+            baseUrl: targetBase,
+            apiKey: authHdr,
+            model: body?.model || llmModel,
+            messages: prompt,
+            maxTokens: 900,
+            temperature: 0.8,
+            timeoutMs: 25000,
+            extraHeaders,
+          });
+          if (llmRes.ok || llmRes.errorCode === 'EMPTY_CONTENT') {
+            const parsed = parseRpTurnOutput(llmRes.content);
+            if (parsed.ok) { turnResult = parsed; mode = 'llm_live'; }
+            else llmError = parsed.code;
+          } else {
+            llmError = llmRes.errorCode === 'NETWORK_ERROR' ? llmRes.errorMessage : llmRes.errorCode;
+          }
         }
         if (!turnResult) {
           turnResult = synthesizeLocalFallbackTurn(cur, playerAction);
@@ -1585,7 +1592,7 @@ export function createMondstadtRpgServer({
           sizeBytes: metaMap[a.assetId]?.sizeBytes ?? 0,
         }));
         const studioSt = getKv('unified_studio_state', null) || createEmptyStudioState();
-        return sendJson(response, 200, auditAssetLibrary(stored, studioSt, assetSlots));
+        return sendJson(response, 200, buildAssetAudit(stored, studioSt, assetSlots));
       }
 
       if (method === 'GET' && pathname === '/api/studio/state') {
@@ -1597,6 +1604,7 @@ export function createMondstadtRpgServer({
         const hist = normalizeHistory(getKv('unified_studio_history', createHistory()));
         return sendJson(response, 200, {
           ...buildStudioSnapshot(withCtx),
+          canonical: buildCanonicalActorProjection({ ocGraph: getOcGraph(), studioActors: withCtx.actors, storyProcess: spCur }),
           undoCount: hist.undo.length,
           redoCount: hist.redo.length,
         });
@@ -1625,6 +1633,9 @@ export function createMondstadtRpgServer({
           }
           return sendJson(response, 200, {
             ...buildStudioSnapshot(u.state),
+            canonical: buildCanonicalActorProjection({
+              ocGraph: getOcGraph(), studioActors: u.state.actors, storyProcess: spCur,
+            }),
             undoCount: u.history.undo.length,
             redoCount: u.history.redo.length,
             actionResult: { undone: u.ok, restoredSlices: u.restoredSlices, label: u.label || '' },
@@ -1638,6 +1649,9 @@ export function createMondstadtRpgServer({
           }
           return sendJson(response, 200, {
             ...buildStudioSnapshot(rd.state),
+            canonical: buildCanonicalActorProjection({
+              ocGraph: getOcGraph(), studioActors: rd.state.actors, storyProcess: spCur,
+            }),
             undoCount: rd.history.undo.length,
             redoCount: rd.history.redo.length,
             actionResult: { redone: rd.ok, restoredSlices: rd.restoredSlices, label: rd.label || '' },
@@ -1656,6 +1670,7 @@ export function createMondstadtRpgServer({
         }
         return sendJson(response, 200, {
           ...buildStudioSnapshot(res.state),
+          canonical: buildCanonicalActorProjection({ ocGraph: getOcGraph(), studioActors: res.state.actors, storyProcess: spCur }),
           undoCount: nextHist.undo.length,
           redoCount: nextHist.redo.length,
           actionResult: {

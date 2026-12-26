@@ -9,7 +9,10 @@
 import { createStudioStore } from './studio_store.js';
 import { createStageCompositor } from './stage_compositor.js';
 import { createStageAudio } from './stage_audio.js';
-import { renderExtendedCenterPanel, renderExtendedInspector } from './studio_shell_panels.js';
+import {
+  renderExtendedCenterPanel, renderExtendedInspector, renderCanonicalOwnershipCard,
+} from './studio_shell_panels.js';
+import { LEGACY_DOM_PANELS, buildNavGroups, findLegacyPanelById } from './panel_registry.js';
 
 const el = (tag, attrs = {}, text = null) => {
   const n = document.createElement(tag);
@@ -32,41 +35,7 @@ const FORM_OPTS = [
 ];
 const SW_ZH = { A: '1号', B: '2号', C: '3号', D: '4号' };
 
-const NAV_GROUPS = [
-  ['演出与监视', [
-    ['monitor', '监视器（实时画面）'],
-    ['play', '开演舞台'],
-    ['gamelet', '非二分博弈桌'],
-  ]],
-  ['基础对象', [
-    ['actors', '角色卡'],
-    ['scenes', '地方卡'],
-    ['stocks', '数值格'],
-    ['switches', '小开关'],
-    ['memories', '经历与痕迹'],
-  ]],
-  ['冰山与逻辑', [
-    ['ego', '外置 Ego（点·线·面）'],
-    ['iceberg', '冰山暗线'],
-    ['rules', '规矩（如果…就…）'],
-    ['flows', '牵线与道路'],
-    ['deduce', '挑戏与在途传话'],
-  ]],
-  ['组合与美术', [
-    ['bundle', '多侧面结合体'],
-    ['art', '美术遮罩（真传图）'],
-    ['composite', '群组与选角槽'],
-    ['pov', '真相 ⊥ 他以为'],
-    ['chat_view', '群聊气泡体'],
-    ['dossier_view', '档案与密信卡'],
-    ['solo_au', '陪玩 · AU · 胶囊'],
-  ]],
-  ['系统扩展', [
-    ['plugins', '插件中心'],
-    ['plugin_slots', '6类插件槽'],
-    ['assets_audit', '资产体检 · 导出'],
-  ]],
-];
+const NAV_GROUPS = buildNavGroups();
 
 function uploadImageFile(slot, file) {
   return new Promise((resolve, reject) => {
@@ -109,16 +78,23 @@ function initStudioShell() {
   let lastDice = null;
   let lastExport = '';
 
+  const legacyHome = el('div', { id: 'ss-legacy-pool', hidden: '' });
+  const legacySlot = el('div', { id: 'ss-legacy-slot', hidden: '' });
+
   const getLegacy = () => {
     if (!activeLegacyNodes) {
+      const panels = {};
+      for (const spec of LEGACY_DOM_PANELS) {
+        const node = document.getElementById(spec.domId);
+        if (node) panels[spec.id] = node;
+      }
       activeLegacyNodes = {
         topbar: theater.querySelector('.topbar-minimal'),
         shell: document.getElementById('rm-studio-shell'),
         status: document.getElementById('rm-status-bar'),
-        oc: document.getElementById('oc-lab-root'),
-        sp: document.getElementById('story-process-panel'),
         leftDock: document.getElementById('rm-left-dock'),
-        rightInsp: document.getElementById('rm-right-inspector'),
+        dbDrawer: document.getElementById('rm-db-drawer'),
+        panels,
       };
     }
     return activeLegacyNodes;
@@ -156,7 +132,8 @@ function initStudioShell() {
 
   const stageSlot = el('div', { id: 'ss-stage-slot', hidden: '' });
   const cardHost = el('div', { id: 'ss-card-host' });
-  center.append(monBox, stageSlot, cardHost);
+  center.append(monBox, stageSlot, legacySlot, cardHost);
+  center.append(legacyHome);
 
   body.append(left, center, right);
   app.append(topbar, noticeBar, body, timeline);
@@ -168,9 +145,22 @@ function initStudioShell() {
     const L = getLegacy();
     const isPlay = cat === 'play';
     if (L.leftDock) L.leftDock.hidden = true;
-    if (L.rightInsp) L.rightInsp.hidden = true;
-    if (L.oc) L.oc.hidden = cat !== 'deduce';
-    if (L.sp) L.sp.hidden = cat !== 'rules';
+    const spec = findLegacyPanelById(cat);
+    const wantIds = new Set();
+    if (spec) wantIds.add(spec.id);
+    if (cat === 'deduce') wantIds.add('oc_lab');
+    if (cat === 'rules') wantIds.add('story_process');
+    for (const ps of LEGACY_DOM_PANELS) {
+      const node = L.panels[ps.id];
+      if (!node) continue;
+      if (wantIds.has(ps.id)) {
+        if (node.parentNode !== legacySlot) legacySlot.append(node);
+        node.hidden = false;
+      } else if (node.parentNode !== legacyHome) {
+        legacyHome.append(node);
+      }
+    }
+    legacySlot.hidden = wantIds.size === 0;
     if (L.topbar) {
       L.topbar.hidden = !isPlay;
       if (isPlay && !stageSlot.contains(L.topbar)) stageSlot.append(L.topbar);
@@ -189,7 +179,6 @@ function initStudioShell() {
     stageSlot.hidden = !isPlay;
     monBox.hidden = cat !== 'monitor';
   };
-
   function syncAudio(snap) {
     const p = snap?.pluginRegistry?.plugins?.core_audio_foley;
     const on = p ? p.enabled !== false : true;
@@ -292,7 +281,16 @@ function initStudioShell() {
     bRedo.addEventListener('click', doRedo);
     const bDisp = el('button', { type: 'button', class: 'ss-btn plus', id: 'ss-btn-dispatch' }, '＋ 扔TXT/图');
     bDisp.addEventListener('click', () => { pendingDraft = null; openDispatchModal(); });
-    rt.append(bUndo, bRedo, bDisp);
+    const bDb = el('button', { type: 'button', class: 'ss-btn', id: 'ss-btn-db', title: '数据库 (F9)' }, 'F9 数据库');
+    bDb.addEventListener('click', () => {
+      const dr = getLegacy().dbDrawer;
+      if (!dr) return;
+      const opener = document.getElementById('btn-open-db');
+      if (dr.hidden && opener) opener.click();
+      else dr.hidden = !dr.hidden;
+      if (dr.hidden && !opener) dr.hidden = false;
+    });
+    rt.append(bUndo, bRedo, bDisp, bDb);
 
     topbar.append(el('span', { class: 'ss-brand' }, 'P1 故事工作台'), mid, rt);
   }
@@ -379,7 +377,7 @@ function initStudioShell() {
         mkStat('多侧面结合体', `${Object.keys(cube.facetBundles || {}).length} 个`),
         mkStat('轴上摆放块', `${(cube.timelinePlacements || []).length} 个`),
       );
-      panel.append(grid);
+      panel.append(grid, renderCanonicalOwnershipCard(snap));
       cardHost.append(panel);
       return;
     }
@@ -794,6 +792,8 @@ function initStudioShell() {
         const sv = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%' }, '保存角色资料');
         sv.addEventListener('click', () => runOp({ op: 'update_actor_profile', actorId: a.id, name: nIn.value.trim(), defense: dIn.value.trim(), blindSpot: bIn.value.trim() }));
         right.append(mk('角色名', nIn), mk('防御习惯', dIn), mk('盲区（保密）', bIn), sv);
+        const canonInsp = renderExtendedInspector('actor', a.id, st, { runOp, store });
+        if (canonInsp) right.append(canonInsp);
         return;
       }
     }

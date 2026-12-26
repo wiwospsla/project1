@@ -469,3 +469,30 @@ html::-webkit-scrollbar-thumb, body::-webkit-scrollbar-thumb {
   .ss-body { grid-template-columns: 1fr; }
   .ss-dispatch-cols { grid-template-columns: 1fr; }
 }
+
+/* Mounted legacy HTML panels (registry-driven) fill the center column */
+#ss-legacy-slot {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  margin: 0 auto;
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+#ss-legacy-slot[hidden] { display: none; }
+#ss-legacy-slot > * {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0;
+  margin: 0 auto 10px;
+  box-sizing: border-box;
+  position: static !important;
+  overflow-x: auto;
+}
+#ss-legacy-slot > [hidden] { display: none !important; }
+#ss-legacy-slot img,
+#ss-legacy-slot canvas,
+#ss-legacy-slot table,
+#ss-legacy-slot pre,
+#ss-legacy-slot textarea { max-width: 100%; box-sizing: border-box; }
+#ss-legacy-slot #rm-right-inspector { height: auto; max-height: none; }

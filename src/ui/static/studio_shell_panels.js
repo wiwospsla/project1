@@ -483,9 +483,17 @@ export function renderExtendedInspector(kind, id, st, ctx) {
       mkField('门控开关', gIn),
       mkField('确认状态', stSel),
       sv, del,
+      el('div', { class: 'ss-note', style: 'margin-top:8px' },
+        'OC 8 项边参数（类型/渠道/权重/延迟/保真/可见/把柄/传导描述）的权威写入方是 oc_mind_graph_state；'
+        + '此处只改 Ego 连线契约，OC 边参数请到传播实验室编辑。'),
+      mkOpenOcLabBtn(ctx),
     );
     return frag;
   }
+
+  if (kind === 'actor') return renderActorCanonicalInspector(
+    (snap.actors || []).find((x) => x.id === id), snap, ctx,
+  );
 
   if (kind === 'scene') {
     const sc = (snap.scenes || []).find((x) => x.id === id);
@@ -603,4 +611,148 @@ export function renderExtendedInspector(kind, id, st, ctx) {
   }
 
   return null;
+}
+
+function mkOpenOcLabBtn(ctx) {
+  const b = el('button', { type: 'button', class: 'ss-btn', style: 'width:100%;margin-top:6px' }, '打开 OC 24参数传播实验室');
+  b.addEventListener('click', () => ctx.store.setCat('oc_lab'));
+  return b;
+}
+
+// Single writer for OC data: POST /api/oc-sim/edit with flat body { op: 'update_node', nodeId, ...fields }.
+async function postOcNodeEdit(nodeId, fields, store, okText) {
+  try {
+    const r = await fetch('/api/oc-sim/edit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op: 'update_node', nodeId, propagate: false, ...fields }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) throw new Error(d.code || `HTTP_${r.status}`);
+    await store.refresh();
+    store.setNotice(okText, 'ok');
+  } catch (e) {
+    store.setNotice(`OC 权威源保存失败：${e.message}`, 'warn');
+  }
+}
+
+function mkDetails(title, open = false) {
+  const d = el('details', { class: 'ss-details' });
+  if (open) d.setAttribute('open', '');
+  d.append(el('summary', {}, title));
+  return d;
+}
+
+const lines = (v) => String(v || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+
+function buildParamSection(canon, ca, ctx) {
+  const inputs = {};
+  const box = el('div', {});
+  (canon.paramCategories || []).forEach((cat) => {
+    const d = mkDetails(`${cat.title}（${cat.fields.length}项）`);
+    inputs[cat.id] = {};
+    cat.fields.forEach((f) => {
+      const cur = ca.ocParams?.[cat.id]?.[f.key];
+      const inp = el('input', {
+        class: 'ss-input', type: 'number', min: f.min, max: f.max, step: '1', value: String(cur ?? f.def), title: f.hint || '',
+      });
+      inputs[cat.id][f.key] = inp;
+      d.append(mkField(`${f.label}（${f.min}-${f.max}）`, inp));
+    });
+    box.append(d);
+  });
+  const sv = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%;margin-top:6px' }, '保存到 OC 权威源');
+  sv.addEventListener('click', () => {
+    const fields = {};
+    for (const [cid, group] of Object.entries(inputs)) {
+      fields[cid] = {};
+      for (const [k, inp] of Object.entries(group)) fields[cid][k] = Number(inp.value);
+    }
+    postOcNodeEdit(ca.linkedOcId, fields, ctx.store, `已写入 OC 权威源：${ca.linkedOcLabel || ca.linkedOcId} 的 24 项参数`);
+  });
+  box.append(sv);
+  return box;
+}
+
+function buildTextSection(ca, ctx) {
+  const t = ca.ocTexts || {};
+  const d = mkDetails('⑥⑦⑧ 文本类别（经历 / 认知账本 / 表达防御）');
+  const bio = (t.biography || []).map((b) => `t${b.t ?? '?'} ${b.event || ''}${b.scar ? `（${b.scar}）` : ''}`);
+  d.append(el('div', { class: 'ss-note' }, bio.length ? `经历印记（只读，新增请用传播实验室）：${bio.join('；')}` : '经历印记：暂无'));
+  const knows = el('textarea', { class: 'ss-textarea', rows: '2' }, (t.beliefs?.knows || []).join('\n'));
+  const susp = el('textarea', { class: 'ss-textarea', rows: '2' }, (t.beliefs?.suspects || []).join('\n'));
+  const blind = el('input', { class: 'ss-input', value: t.beliefs?.blindSpot || '' });
+  const tone = el('input', { class: 'ss-input', value: t.voice?.tone || '' });
+  const taboo = el('input', { class: 'ss-input', value: t.voice?.tabooLine || '' });
+  const def = el('input', { class: 'ss-input', value: t.defense || '' });
+  const weak = el('input', { class: 'ss-input', value: t.weakness || '' });
+  const need = el('input', { class: 'ss-input', value: t.moralNeed || '' });
+  d.append(
+    mkField('已知（每行一条）', knows), mkField('怀疑（每行一条）', susp), mkField('盲区', blind),
+    mkField('口吻', tone), mkField('禁忌线', taboo), mkField('防御机制', def), mkField('弱点', weak), mkField('道德需求', need),
+  );
+  const sv = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%' }, '保存文本到 OC 权威源');
+  sv.addEventListener('click', () => postOcNodeEdit(ca.linkedOcId, {
+    beliefs: { knows: lines(knows.value), suspects: lines(susp.value), blindSpot: blind.value.trim() },
+    voice: { tone: tone.value.trim(), tabooLine: taboo.value.trim() },
+    defense: def.value.trim(), weakness: weak.value.trim(), moralNeed: need.value.trim(),
+  }, ctx.store, `已写入 OC 权威源：${ca.linkedOcLabel || ca.linkedOcId} 的文本类别`));
+  d.append(sv);
+  return d;
+}
+
+function buildBdiSection(ca) {
+  const d = mkDetails('StoryProcess BDI（只读，权威源 story_process_state）');
+  const b = ca.storyBdi;
+  if (!b) {
+    d.append(el('div', { class: 'ss-note' }, '该角色在 StoryProcess 中没有对应人物，暂无 BDI。'));
+    return d;
+  }
+  [['philosophy', '哲学'], ['desire', '欲望'], ['intention', '意图'], ['lever', '杠杆']].forEach(([k, l]) => {
+    d.append(el('div', { class: 'ss-note' }, `${l}：${b[k] || '—'}`));
+  });
+  return d;
+}
+
+export function renderActorCanonicalInspector(actor, snap, ctx) {
+  if (!actor || !snap) return null;
+  const frag = document.createDocumentFragment();
+  const canon = snap.canonical;
+  const ca = (canon?.actors || []).find((x) => x.actorId === actor.id);
+  if (!canon || !ca || !ca.linkedOcId || ca.exactOcMatch === false || !ca.ocParams) {
+    frag.append(
+      el('div', { class: 'ss-note high', style: 'margin-top:8px' },
+        '此角色没有 ID 或名称匹配的 OC 节点，未关联，不会保存任何内容。请打开传播实验室（OC Lab）建立节点，或绑定相同的 ID/名称。'),
+      mkOpenOcLabBtn(ctx),
+    );
+    return frag;
+  }
+  frag.append(
+    el('div', { class: 'ss-note', style: 'margin-top:10px' },
+      `OC 权威源：${ca.linkedOcLabel || ca.linkedOcId}（${ca.linkedOcId}）。以下写入走 /api/oc-sim/edit。`),
+  );
+  frag.append(buildParamSection(canon, ca, ctx), buildTextSection(ca, ctx), buildBdiSection(ca), mkOpenOcLabBtn(ctx));
+  return frag;
+}
+
+export function renderCanonicalOwnershipCard(snap) {
+  const rows = snap?.canonical?.ownership;
+  const card = el('div', { class: 'ss-panel', style: 'margin-top:8px' });
+  card.append(el('div', { class: 'ss-panel-head' }, null));
+  card.firstChild.append(el('strong', {}, '单一写入方一览（每个子系统只有一个权威源）'));
+  if (!Array.isArray(rows) || !rows.length) {
+    card.append(el('div', { class: 'ss-note' }, '服务端暂未返回所有权表。'));
+    return card;
+  }
+  const tb = el('table', { style: 'width:100%;font-size:0.72rem;border-collapse:collapse' });
+  const hr = el('tr', {});
+  ['领域', '唯一写入方', '模块'].forEach((h) => hr.append(el('th', { style: 'text-align:left;padding:2px 4px;color:#93c5fd' }, h)));
+  tb.append(hr);
+  rows.forEach((r) => {
+    const tr = el('tr', {});
+    [r.domain, r.writer, r.module].forEach((v) => tr.append(el('td', { style: 'padding:2px 4px;color:#cbd5e1' }, v)));
+    tb.append(tr);
+  });
+  card.append(tb);
+  return card;
 }
