@@ -743,14 +743,24 @@ html::-webkit-scrollbar-thumb, body::-webkit-scrollbar-thumb {
   0%, 100% { transform: translateY(0) scale(1); }
   50% { transform: translateY(-1px) scale(1.015); }
 }
+@keyframes vn-bg-slide {
+  0% { transform: translateX(3.5%) scale(1.04); opacity: 0.72; }
+  100% { transform: translateX(0) scale(1); opacity: 1; }
+}
 .vn-bg { transition: opacity 0.45s ease; }
+.vn-bg.is-sliding { animation: vn-bg-slide 0.3s ease-out; }
 .vn-portrait { transition: opacity 0.3s ease, transform 0.3s ease; animation: vn-breathe 4.2s ease-in-out infinite; }
 .vn-transition-veil {
   position: absolute; inset: 0; background: #070a10; opacity: 0; pointer-events: none;
   transition: opacity 0.28s ease; z-index: 4;
 }
+.vn-transition-veil[data-transition="fade"] { background: #070a10; transition: opacity 0.36s ease; }
+.vn-transition-veil[data-transition="cut"] { transition: none; opacity: 0 !important; }
+.vn-transition-veil[data-transition="flash"] { background: #f8fbff; transition: opacity 0.22s ease; }
+.vn-transition-veil[data-transition="slide"] { opacity: 0 !important; transition: none; }
 .vn-transition-veil.is-active { opacity: 0.78; }
+.vn-transition-veil[data-transition="flash"].is-active { opacity: 0.85; }
 @media (prefers-reduced-motion: reduce) {
-  .vn-portrait { animation: none !important; transition: none; }
+  .vn-portrait, .vn-bg.is-sliding { animation: none !important; transition: none; }
   .vn-bg, .vn-transition-veil { transition: none; }
 }

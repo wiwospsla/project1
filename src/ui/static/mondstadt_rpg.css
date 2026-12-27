@@ -333,8 +333,8 @@ audio { width: 100%; max-width: 360px; margin-top: 0.25rem; }
   justify-content: space-between; align-items: flex-start; gap: 1rem;
 }
 .vn-quick-media {
-  position: absolute; left: 0.6rem; top: 50%; transform: translateY(-50%); z-index: 4;
-  display: flex; flex-direction: column; gap: 0.3rem; padding: 0.3rem;
+  position: absolute; right: 0.6rem; top: 3.1rem; left: auto; transform: none; z-index: 4;
+  display: flex; flex-direction: row; align-items: center; gap: 0.3rem; padding: 0.3rem;
   background: rgba(8, 11, 18, 0.62); border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 12px; backdrop-filter: blur(8px);
 }

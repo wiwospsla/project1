@@ -196,7 +196,7 @@ export function buildStudioSnapshot(state) {
     pluginSlotsMeta: TYPED_SLOTS.map((s) => ({
       slot: s,
       contributions: (DEFAULT_SLOT_HUB.contributions[s] || []).map((c) => ({
-        pluginId: c.pluginId, id: c.id, label: c.label, zIndex: c.zIndex,
+        pluginId: c.pluginId, id: c.id, label: c.label, zIndex: c.zIndex, schema: c.schema || null,
       })),
     })),
     zhDict: {

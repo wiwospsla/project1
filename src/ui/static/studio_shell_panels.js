@@ -1,7 +1,7 @@
 // studio_shell_panels.js - Full zero-cut feature panels & contextual inspector renderers for studio_shell.js.
 // Keeps studio_shell.js compact while connecting EVERY single live backend engine with zero dead stubs:
 //   chatBubbles (群聊气泡体) | letterDossier (档案与密信卡) | dice_check (非二分掷骰) |
-//   export/import_project_bundle (工程全包) | /api/assets/audit (资产体检) | pluginSlotsMeta (6类插件槽) |
+//   export/import_project_bundle (工程全包) | /api/assets/audit (资产体检) | pluginSlotsMeta (7类插件槽) |
 //   upsert_scene_exit / remove_scene_exit / travel_exit (道路) | upsert_page (规矩 all/any/not+指令) |
 //   add_flow_slot (牵线延迟保真) | solo_interact (6种单独陪玩) | AU branches + Cross-AU capsule.
 

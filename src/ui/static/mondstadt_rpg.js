@@ -1,4 +1,14 @@
 let currentPortraitSlot = 'actor_venti';
+let currentBgSlot = 'scene_windblume_plaza';
+const VN_TRANSITION_KEY = 'p1_vn_transition_v1';
+let transitionSpecs = {};
+const hasTransition = (k) => Object.prototype.hasOwnProperty.call(transitionSpecs, k);
+const readVnTransition = () => {
+  try {
+    const v = localStorage.getItem(VN_TRANSITION_KEY);
+    return v && hasTransition(v) ? v : 'fade';
+  } catch { return 'fade'; }
+};
 const state = {
   viewerId: 'player', opSeq: 1, fest: null, assets: null, textMapping: null, em: null, emFocusId: '',
   dir: null, activeOffer: null, trustBelief: 0.5,
@@ -993,12 +1003,29 @@ function syncVnSpeedLabel() {
   setVnToggle('btn-vn-speed', false, `语速 ${ms}ms (${name})`);
 }
 
-function flashVnVeil() {
+function flashVnVeil(overrideKind = '') {
+  const kind = (overrideKind && hasTransition(overrideKind)) ? overrideKind : readVnTransition();
+  const ms = transitionSpecs[kind]?.durationMs ?? 300;
   const veil = $('vn-transition-veil');
+  const bg = $('orange-bg');
+  if (veil) veil.setAttribute('data-transition', kind);
+  if (bg) bg.setAttribute('data-transition', kind);
+  clearTimeout(vnPlay.veilT);
+  if (kind === 'cut' || ms <= 0) {
+    if (veil) veil.classList.remove('is-active');
+    if (bg) bg.classList.remove('is-sliding');
+    return;
+  }
+  if (kind === 'slide' && bg) {
+    bg.classList.remove('is-sliding');
+    void bg.offsetWidth;
+    bg.classList.add('is-sliding');
+    vnPlay.veilT = setTimeout(() => bg.classList.remove('is-sliding'), ms);
+    return;
+  }
   if (!veil) return;
   veil.classList.add('is-active');
-  clearTimeout(vnPlay.veilT);
-  vnPlay.veilT = setTimeout(() => veil.classList.remove('is-active'), 240);
+  vnPlay.veilT = setTimeout(() => veil.classList.remove('is-active'), ms);
 }
 
 function startBeatTypewriter() {
@@ -1080,6 +1107,7 @@ function renderLiveOrangeStage(payload) {
   }
   if (vis.playerAvatar && $('orange-player')) $('orange-player').src = vis.playerAvatar;
   if (vis.portraitSlot) { state.lastPortraitSlot = vis.portraitSlot; currentPortraitSlot = vis.portraitSlot; }
+  if (vis.backdropSlot) currentBgSlot = vis.backdropSlot;
   const faceFrame = $('rm-face-frame');
   if (faceFrame) {
     faceFrame.classList.remove('mood-happy', 'mood-tense', 'mood-think');
@@ -1953,7 +1981,26 @@ function initWindowSkinAndDrag() {
     if (!inField && !ev.ctrlKey && !ev.metaKey && ev.key.toLowerCase() === 'l') { ev.preventDefault(); $('btn-vn-log')?.click(); }
   });
 }
+async function syncTransitionSlotSelect() {
+  try {
+    const snap = await req('/api/studio/state', { cache: 'no-store' });
+    const slot = (snap?.pluginSlotsMeta || []).find((s) => s.slot === 'transition_slot');
+    const specs = {};
+    for (const c of slot?.contributions || []) {
+      specs[c.id] = { mode: c.schema?.mode || c.id, durationMs: Number(c.schema?.durationMs ?? 0), label: c.label };
+    }
+    if (!Object.keys(specs).length) return;
+    transitionSpecs = specs;
+    const sel = $('vn-transition-select');
+    if (!sel) return;
+    sel.replaceChildren();
+    for (const [id, spec] of Object.entries(specs)) sel.appendChild(el('option', spec.label || id, { value: id }));
+    sel.value = readVnTransition();
+  } catch { /* snapshot unavailable: keep static HTML options, CSS fallback timing */ }
+}
+
 function initVisualDatabase() {
+  syncTransitionSlotSelect();
   const overlay = $('rm-db-drawer');
   if (!overlay) return;
   let db = null;
@@ -2252,11 +2299,20 @@ function initVisualDatabase() {
       reader.readAsDataURL(file);
     });
   }
-  let pendingQuickSlot = 'bg';
+  let pendingQuickSlot = 'scene_windblume_plaza';
+  const transSelect = $('vn-transition-select');
+  if (transSelect) {
+    transSelect.addEventListener('change', () => {
+      const next = hasTransition(transSelect.value) ? transSelect.value : 'fade';
+      try { localStorage.setItem(VN_TRANSITION_KEY, next); } catch { /* ignore */ }
+      flashVnVeil(next);
+      vnToast(`转场已切换：${transSelect.options[transSelect.selectedIndex]?.text || next}`);
+    });
+  }
   const quickInput = $('quick-asset-input');
   if (quickInput) {
     const pick = (slot) => { pendingQuickSlot = slot; quickInput.click(); };
-    if ($('btn-quick-bg')) onClick($('btn-quick-bg'), () => pick('bg'));
+    if ($('btn-quick-bg')) onClick($('btn-quick-bg'), () => pick(currentBgSlot || 'bg'));
     if ($('btn-quick-portrait')) onClick($('btn-quick-portrait'), () => pick(currentPortraitSlot || 'portrait'));
     quickInput.addEventListener('change', () => {
       const file = quickInput.files?.[0];
@@ -2270,7 +2326,11 @@ function initVisualDatabase() {
         if (!b64) { vnToast('图片编码读取失败'); return; }
         post('/api/assets/upload', { slot, filename: file.name, mime: file.type || 'image/png', dataBase64: b64 })
           .then(() => req('/api/rp/state', { cache: 'no-store' }))
-          .then((st) => { if (st?.ok) renderRpState(st); vnToast(slot === 'bg' ? '背景已更新' : '立绘已更新'); })
+          .then((st) => {
+            if (st?.ok) renderRpState(st);
+            const isBg = slot === 'bg' || slot.startsWith('scene_');
+            vnToast(isBg ? `场景背景已更新 (${slot})` : `立绘已更新 (${slot})`);
+          })
           .catch((e) => vnToast(`上传失败：${e.message || e}`));
       };
       reader.readAsDataURL(file);

@@ -251,6 +251,7 @@ export function createDefaultSlotHub() {
       pluginId: 'ext_transitions',
       id,
       label,
+      schema: { mode: id, durationMs },
       handler: (state) => ({ state, trace: { op: 'transition', kind: id, durationMs } }),
     });
   }

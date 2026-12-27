@@ -186,7 +186,13 @@ const VIEWS = {
             id: e.id || (e.textContent || '').trim().slice(0, 20) };
         };
         const targets = [['choicesBtn', document.querySelector('#orange-choices button')],
-          ['input', document.querySelector('#orange-input')], ['send', document.querySelector('#btn-orange-send')]];
+          ['input', document.querySelector('#orange-input')], ['send', document.querySelector('#btn-orange-send')],
+          ['quickBg', document.querySelector('#btn-quick-bg')],
+          ['quickPortrait', document.querySelector('#btn-quick-portrait')],
+          ['transitionSel', document.querySelector('#vn-transition-select')],
+          ['faceFrame', document.querySelector('#rm-face-frame')],
+          ['speaker', document.querySelector('#orange-speaker')],
+          ['dialogueText', document.querySelector('#orange-text')]];
         const occl = targets.map(([k, e]) => [k, e ? hit(e) : { ok: false, why: 'missing' }])
           .filter(([, v]) => !v.ok);
         const clipped = [];

@@ -41,7 +41,9 @@ function uploadAsset(ctx, response, body) {
   }
   // Allow dynamic cube frame slots ("frame_<safeId>") so uploaded bundle frames do not overwrite 'bg'.
   const isDynamicFrameSlot = typeof slot === 'string' && /^frame_[a-zA-Z0-9_-]{1,64}$/.test(slot);
-  if (!allowedSlots.has(slot) && !isDynamicFrameSlot) {
+  // Per-scene backdrop slots ("scene_<sceneId>") so each scene keeps its own uploaded background.
+  const isDynamicSceneSlot = typeof slot === 'string' && /^scene_[a-zA-Z0-9_-]{1,64}$/.test(slot);
+  if (!allowedSlots.has(slot) && !isDynamicFrameSlot && !isDynamicSceneSlot) {
     return sendJson(response, 400, { ok: false, code: 'INVALID_SLOT' });
   }
   if (typeof dataBase64 !== 'string' || !dataBase64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)) {

@@ -394,10 +394,13 @@ export function createMondstadtRpgServer({
     const mood = matchedActor?.mood || liveUi.mood || '平静';
     const slotKey = ACTOR_SLOT_MAP[who] || `actor_${who.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
     const customPortrait = assetSlots[slotKey]?.url || assetSlots.portrait?.url || null;
-    const customBg = assetSlots.bg?.url || null;
+    const sceneSlotKey = 'scene_' + String(rpState.scene || 'windblume_plaza').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const customBg = assetSlots[sceneSlotKey]?.url || assetSlots.bg?.url || null;
     const customAvatar = assetSlots.avatar?.url || assetSlots.actor_traveler?.url || null;
     return {
       backdrop: customBg || buildSceneBackdropSvg(rpState.scene, rpState.slot),
+      backdropSlot: sceneSlotKey,
+      backdropCustom: Boolean(customBg),
       portrait: customPortrait || buildPortraitSvg(who, mood),
       portraitSpeaker: who,
       portraitMood: mood,
