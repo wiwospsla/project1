@@ -1,3 +1,4 @@
+let currentPortraitSlot = 'actor_venti';
 const state = {
   viewerId: 'player', opSeq: 1, fest: null, assets: null, textMapping: null, em: null, emFocusId: '',
   dir: null, activeOffer: null, trustBelief: 0.5,
@@ -1078,7 +1079,7 @@ function renderLiveOrangeStage(payload) {
     else { outfitEl.hidden = true; }
   }
   if (vis.playerAvatar && $('orange-player')) $('orange-player').src = vis.playerAvatar;
-  if (vis.portraitSlot) state.lastPortraitSlot = vis.portraitSlot;
+  if (vis.portraitSlot) { state.lastPortraitSlot = vis.portraitSlot; currentPortraitSlot = vis.portraitSlot; }
   const faceFrame = $('rm-face-frame');
   if (faceFrame) {
     faceFrame.classList.remove('mood-happy', 'mood-tense', 'mood-think');
@@ -2225,7 +2226,7 @@ function initVisualDatabase() {
   }
   const assetStatus = (m) => { if ($('rm-asset-status')) $('rm-asset-status').textContent = m; };
   const resolveUploadSlot = () => {
-    const base = $('rm-asset-slot')?.value || 'actor_diluc';
+    const base = $('rm-asset-slot')?.value || currentPortraitSlot || 'portrait';
     const layer = $('rm-asset-layer')?.value || '';
     if (layer && base.startsWith('actor_')) return `${base}${layer}`;
     return base;
@@ -2247,6 +2248,30 @@ function initVisualDatabase() {
           })
           .then((st) => { if (st?.ok) renderRpState(st); vnToast('立绘/背景已更新'); })
           .catch((e) => assetStatus(`上传失败：${e.message || e}`));
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  let pendingQuickSlot = 'bg';
+  const quickInput = $('quick-asset-input');
+  if (quickInput) {
+    const pick = (slot) => { pendingQuickSlot = slot; quickInput.click(); };
+    if ($('btn-quick-bg')) onClick($('btn-quick-bg'), () => pick('bg'));
+    if ($('btn-quick-portrait')) onClick($('btn-quick-portrait'), () => pick(currentPortraitSlot || 'portrait'));
+    quickInput.addEventListener('change', () => {
+      const file = quickInput.files?.[0];
+      const slot = pendingQuickSlot;
+      quickInput.value = '';
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const raw = String(reader.result || '');
+        const b64 = raw.includes(',') ? raw.split(',')[1] : '';
+        if (!b64) { vnToast('图片编码读取失败'); return; }
+        post('/api/assets/upload', { slot, filename: file.name, mime: file.type || 'image/png', dataBase64: b64 })
+          .then(() => req('/api/rp/state', { cache: 'no-store' }))
+          .then((st) => { if (st?.ok) renderRpState(st); vnToast(slot === 'bg' ? '背景已更新' : '立绘已更新'); })
+          .catch((e) => vnToast(`上传失败：${e.message || e}`));
       };
       reader.readAsDataURL(file);
     });

@@ -13,6 +13,7 @@
 
 export const TYPED_SLOTS = Object.freeze([
   'facet_slot', 'action_slot', 'render_layer_slot', 'audio_slot', 'view_mode_slot', 'io_slot',
+  'transition_slot',
 ]);
 
 const MAX_CONSECUTIVE_ERRORS = 3;
@@ -240,6 +241,19 @@ export function createDefaultSlotHub() {
     label: '工程全包导入导出',
     handler: exportProjectBundle,
   });
+
+  // 6) ext_transitions:可替换转场块(fade 只是默认块之一)
+  const transitions = [
+    ['fade', '默认淡入淡出', 360], ['cut', '利落硬切', 0], ['flash', '闪白切换', 220], ['slide', '侧滑推入', 300],
+  ];
+  for (const [id, label, durationMs] of transitions) {
+    registerSlotContribution(hub, 'transition_slot', {
+      pluginId: 'ext_transitions',
+      id,
+      label,
+      handler: (state) => ({ state, trace: { op: 'transition', kind: id, durationMs } }),
+    });
+  }
 
   return hub;
 }
