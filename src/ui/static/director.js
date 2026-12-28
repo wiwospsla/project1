@@ -400,11 +400,33 @@ function install(data) {
   $('text').value = data.text;
   draw(Number.isInteger(data.selected) && board.shots[data.selected] ? data.selected : 0);
 }
+// sessionStorage belongs to this tab. Keep the legacy shared copy for reopening a closed tab.
+let sharedDraft = null;
+function readDraft(key, discard = false) {
+  if (discard) { clearDraft(key); return null; }
+  sharedDraft = null;
+  try { sharedDraft = sessionStorage.getItem(key); } catch {}
+  if (sharedDraft === null) sharedDraft = localStorage.getItem(key);
+  return JSON.parse(sharedDraft);
+}
+function clearDraft(key, saved = sharedDraft) {
+  try { sessionStorage.removeItem(key); } catch { notice('此标签页的草稿清理失败。'); }
+  try { if (saved !== null && localStorage.getItem(key) === saved) localStorage.removeItem(key); }
+  catch { notice('本地草稿清理失败。'); }
+}
 function dirty() {
   generation++;
   $('status').textContent = $('conflict').hidden ? '本地草稿' : '版本冲突 · 本地草稿已保留';
-  try { localStorage.setItem(draftKey+':'+preset,JSON.stringify({...snapshot(),rev,selected})); }
-  catch { notice('无法保存本地草稿，请导出 JSON 备份。'); }
+  const key = draftKey+':'+preset;
+  const value = JSON.stringify({...snapshot(),rev,selected});
+  let tabSaved = false;
+  try { sessionStorage.setItem(key,value); tabSaved = true; }
+  catch { try { sessionStorage.removeItem(key); } catch {} }
+  try {
+    localStorage.setItem(key,value);
+    sharedDraft = value;
+    if (!tabSaved) notice('草稿仅保留共享副本，多页编辑可能覆盖，请导出 JSON。');
+  } catch { notice(tabSaved ? '草稿仅保留在本标签页，关闭前请导出 JSON。' : '无法保存本地草稿，请导出 JSON 备份。'); }
 }
 function conflict() {
   $('conflict').hidden = false;
@@ -428,8 +450,7 @@ async function load(discard = false) {
     let draft;
     try {
       const key = draftKey+':'+preset;
-      if (discard) localStorage.removeItem(key);
-      const stored = JSON.parse(localStorage.getItem(key));
+      const stored = readDraft(key,discard);
       if (stored) {
         draft = {...decode(stored),selected:stored.selected};
         $('status').textContent = '已恢复本地草稿';
@@ -469,7 +490,7 @@ $('save').onclick = async () => {
     else {
       $('status').textContent = `已保存 · 版本 ${rev}`;
       notice();
-      try { localStorage.removeItem(draftKey+':'+preset); } catch { notice('本地草稿清理失败。'); }
+      clearDraft(draftKey+':'+preset);
     }
   } catch (e) {
     if (e.message==='conflict') conflict();

@@ -180,7 +180,7 @@ const VIEWS = {
       if (await ev(`localStorage.getItem(${JSON.stringify(draftKey)})`)!==draft || JSON.stringify(original)!==JSON.stringify(await api('GET','/api/board'))) throw Error('original changed');
     } finally {
       await send('Emulation.clearDeviceMetricsOverride');
-      await ev(`localStorage.removeItem(${JSON.stringify(draftKey)})`);
+      await ev(`localStorage.removeItem(${JSON.stringify(draftKey)});sessionStorage.removeItem(${JSON.stringify(draftKey)})`);
     }
   },
   async cross_window_art() {
@@ -212,6 +212,42 @@ const VIEWS = {
     await waitFor(`document.querySelector('#actorId').value.startsWith('venti@') &&
       document.querySelector('#person').naturalWidth===1024 && !document.querySelector('#person').hidden`, 'pinned look survived');
     await ev(`document.querySelector('#gallery').remove();document.querySelector('#stageCopy').remove()`);
+  },
+  async tab_drafts() {
+    const r=await api('GET','/api/board');
+    const key=JSON.stringify('director.draft.v1:'+r.preset);
+    const opened=await send('Runtime.evaluate',{userGesture:true,expression:`!!(window.peer=window.open('/director','_blank'))`});
+    if (!opened.result?.value) throw Error('second editor window blocked');
+    try {
+      const ready=`window.peer?.document.querySelector('main')?.inert===false`;
+      await waitFor(ready,'second editor',30000);
+      const type=(doc,value)=>ev(`{const el=${doc}.querySelector('#dialogue');el.value='${value}';el.dispatchEvent(new Event('input',{bubbles:true}))}`);
+      await type('document','第一页保存');
+      await type('peer.document','第二页保留');
+      await click('#save');
+      await waitFor(`document.querySelector('#status').textContent.includes('已保存')`,'first editor saved');
+      if (!await ev(`localStorage.getItem(${key})?.includes('第二页保留')`)) throw Error('peer copy cleared');
+      await type('document','第一页继续编辑');
+      await ev(`peer.location.reload()`);
+      await waitFor(`${ready} && peer.document.querySelector('#conflict').hidden===false && peer.document.querySelector('#dialogue').value==='第二页保留'`,'peer conflict restored',30000);
+      await type('peer.document','第二页续写');
+      await ev(`peer.beforeRefresh=true;peer.location.reload()`);
+      await waitFor(`!peer.beforeRefresh && ${ready} && !peer.document.querySelector('#conflict').hidden && peer.document.querySelector('#save').disabled && peer.document.querySelector('#dialogue').value==='第二页续写'`,'peer conflict after further edits',30000);
+      for (const [target,line] of [['window','第一页继续编辑'],['peer','第二页续写']]) {
+        const text=await ev(`(async w=>{
+          const proto=w.HTMLAnchorElement.prototype, click=proto.click;
+          let url;
+          try {
+            proto.click=function(){url=this.href};
+            w.document.querySelector('#export').click();
+            return await (await w.fetch(url)).text();
+          } finally {proto.click=click;}
+        })(${target})`);
+        if (!JSON.parse(text).board.shots.some(s=>s.text===line)) throw Error('incorrect draft export '+target);
+      }
+      const saved=await api('GET','/api/board');
+      if (saved.rev!==r.rev+1 || !JSON.stringify(saved.board).includes('第一页保存')) throw Error('wrong saved revision');
+    } finally { await ev(`window.peer?.close();localStorage.removeItem(${key});sessionStorage.removeItem(${key})`); }
   },
   async draft_recovery() {
     const type = (selector,value) => ev(`{const d=document.querySelector('${selector}');d.focus();d.value=${JSON.stringify(value)};
