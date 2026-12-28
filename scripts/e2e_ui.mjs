@@ -961,6 +961,24 @@ const VIEWS = {
     await click('#ss-redo');
     await scene('花语花店', 'floral_whisper');
   },
+  async work_media_scope() {
+    const project=id=>api('POST','/api/projects/import',{id,name:id});
+    await project('media_a');
+    const {preset,projectId}=await api('GET','/api/works?catalog=1');
+    const source=await api('GET','/api/board');
+    const copy=await api('POST','/api/works',{preset,projectId,op:'copy',title:'跨窗口',text:source.text,board:source.board});
+    await send('Page.navigate',{url:`${base}/director?workId=${copy.workId}`});
+    await waitFor(`document.querySelector('#work-list')?.value==='${copy.workId}' && !document.querySelector('main').inert`, 'scope A');
+    await ev(`{const d=document.querySelector('#dialogue');d.value='保留当前台词';d.dispatchEvent(new Event('input',{bubbles:true}))}`);
+    const signal=()=>ev(`{const c=new BroadcastChannel('p1-art-v1');c.postMessage({preset:'${preset}'});c.close()}`);
+    await project('media_b');
+    await signal();
+    await waitFor(`document.querySelector('#mediaHint').textContent.includes('暂停同步')`, 'reject media B');
+    await api('POST','/api/projects/switch',{id:'media_a'});
+    await signal();
+    await waitFor(`document.querySelector('#mediaHint').textContent.includes('配乐来自')`, 'resume media A');
+    if (!await ev(`document.querySelector('#dialogue').value==='保留当前台词'`)) throw Error('lost dialogue after scope change');
+  },
 };
 
 const tmp = mkdtempSync(join(tmpdir(), 'p1-e2e-ui-'));

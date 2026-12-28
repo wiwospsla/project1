@@ -37,7 +37,7 @@ export async function handleGallery({method,request,response,ctx}) {
       actors.push({...entry.base,archived:true,location:'尚未入场',profile:entry.profile || {},looks:entry.looks || [],
         activeLookId:'',portrait:entry.looks?.[0]?.url || '',rev:entry.rev});
     }
-    return {...snap,actors};
+    return {...snap,actors,projectId:ctx.getKv('rp_projects_index')?.activeId || 'default'};
   }
   if (!body) return send(200,view(st));
   if (body.preset !== preset) return fail('STALE_PRESET','剧本已切换，请重新读取',409);

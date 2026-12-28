@@ -17,6 +17,7 @@ export async function handleSubjects({method,pathname,request,response,ctx}) {
   const rev = st.studioRev || 0;
   const preset = rp.preset || 'windblume';
   const view = state => ({ok:true,studioRev:state.studioRev || 0,...indexSubjects(state,rp,ctx.getAssetSlots(),ctx.portraitSlotFor),
+    projectId:ctx.getKv('rp_projects_index')?.activeId || 'default',preset,
     policies:INFLUENCE_TEMPLATES.map(({id,label})=>({id,label})),
     enabledRules:(state.cube?.influences || []).filter(r=>r.preset===preset && r.enabled).map(r=>r.id),
     impacts:(state.cube?.influenceLog || []).filter(r=>r.preset===preset && r.target!=='judgment').slice(-32)});

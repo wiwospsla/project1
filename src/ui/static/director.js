@@ -344,8 +344,11 @@ async function loadAssets(refresh = false) {
   const seq = ++assetRequest;
   const [subjects,gallery] = await Promise.allSettled(['/api/subjects','/api/gallery'].map(path => request(path)));
   if (seq !== assetRequest) return;
-  if (refresh && (subjects.status !== 'fulfilled' || gallery.value?.preset !== preset)) {
-    notice('作品保留原素材。请核对当前剧本及连接。');
+  const mixed = [subjects,gallery].some(({value}) => value && (
+    (value.projectId && projectId && value.projectId !== projectId) || (value.preset && value.preset !== preset) ||
+    (workId && (!value.projectId || !value.preset))));
+  if (mixed || (refresh && (subjects.status !== 'fulfilled' || gallery.value?.preset !== preset))) {
+    $('mediaHint').textContent = '素材暂停同步，已保留原画面。请切回作品所在工程后刷新。';
     return;
   }
   for (const map of Object.values(assets)) for (const id of map.keys()) if (id !== 'example:awei') map.delete(id);
@@ -541,7 +544,7 @@ async function load(discard = false) {
   transport.pause();
   try {
     const path = workId === null ? '/api/board' : `/api/works?workId=${encodeURIComponent(workId)}`;
-    const [remote,catalog] = await Promise.all([request(path),request('/api/works?catalog=1').catch(()=>null),loadAssets()]);
+    const [remote,catalog] = await Promise.all([request(path),request('/api/works?catalog=1').catch(()=>null)]);
     if (workId !== null && (!workId || remote.workId !== workId || remote.projectId !== catalog?.projectId ||
         remote.preset !== catalog?.preset || !catalog?.works?.some(w=>w.workId===workId))) throw Error('scope');
     const data = decode({...remote,board:remote.board ?? makeBoard('')});
@@ -550,6 +553,7 @@ async function load(discard = false) {
     workTitle = remote.title || '';
     if (workTitle) document.title = `${workTitle} · 演出制作`;
     showCatalog(catalog);
+    await loadAssets();
     $('save').disabled = false;
     $('conflict').hidden = true;
     $('status').textContent = `版本 ${rev}`;
