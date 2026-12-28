@@ -24,6 +24,20 @@ const directions = {
   open: '场面仍然开放。承接当前动作，允许观望、停留或离开。',
 };
 
+function refusalScope(text) {
+  let proxy=false, other=false, invited=false;
+  for (const part of text.split(/[，,。；;！？\n]|但是|但|不过|而是/)) {
+    const clause=part.trim();
+    if (!clause) continue;
+    const direct=/^我?(?:拒绝|不愿|不会|不肯|不同意)/.test(clause) && forged.test(clause);
+    const reply=invited && /^我?(?:拒绝了?|不愿意|不答应)$/.test(clause);
+    if (direct || reply) proxy=true;
+    else if (refuse.test(clause)) other=true;
+    invited=forged.test(clause) && /(?:让|请|要|叫)我/.test(clause);
+  }
+  return {proxy,other};
+}
+
 // A refusal to sign for someone else and an offer to sign for oneself can coexist.
 function signatureIntent(history, action) {
   let declinedProxy=false, declinedSignature=false, state='';
@@ -32,6 +46,7 @@ function signatureIntent(history, action) {
     if (row.role!=='player') continue;
     state='';
     if (privateAction(row.content)) continue;
+    if (refusalScope(row.content).proxy) declinedProxy=true;
     for (const raw of row.content.split(/[，,。；;！\n]|但是|但|不过|而是/)) {
       const clause=raw.trim();
       const hypothetical=uncertain.test(clause) || /不确定|未必|不一定|能不能|吗|要是/.test(clause);
@@ -68,7 +83,11 @@ function scene(view, action) {
     if (row.role === 'player') {
       if (conceal.test(text) && !/不再隐瞒/.test(text)) hidden = true;
       else if (!uncertain.test(text) && disclose.test(text)) hidden = false;
-      if (refuse.test(text)) declined = true;
+      // A previous proxy refusal constrains signatures, without closing unrelated scenes.
+      if (refuse.test(text)) {
+        const scope=refusalScope(text);
+        if (scope.other || (scope.proxy && text===action)) declined = true;
+      }
       else if (consent.test(text)) declined = false;
     }
     if (!hidden && !uncertain.test(text) && revealed.test(text) && !privateText.test(text)) known = true;
@@ -84,7 +103,7 @@ function scene(view, action) {
   const signature = introduction ? '' : forged.test(action) || own.test(action) ? action : priorSignature || '';
   const {declinedProxy,state}=signatureIntent(history,action);
   const signatureIntentNow=hidden ? '' : state;
-  if (declinedProxy || signatureIntentNow==='withheld') declined=true;
+  if (signatureIntentNow==='withheld' || (declinedProxy && forged.test(action))) declined=true;
   const phase = signatureIntentNow==='withheld' ? 'refusal'
     : signatureIntentNow==='record' ? 'open'
     : signatureIntentNow==='question' ? 'dialogue' : signatureIntentNow ? 'realName'
