@@ -1026,6 +1026,24 @@ const VIEWS = {
       await click('#btn-orange-send');
       await waitFor(`document.querySelector('#orange-input').value===''`,'retry original project',30000);
       if((await api('GET','/api/rp/state')).state.turn!==aTurn+1) throw Error('retry did not advance once');
+      await ev(`window.realFetch=window.fetch;window.actions=[];
+        window.fetch=async (path,opts)=>{
+          if(path!=='/api/rp/turn')return window.realFetch(path,opts);
+          const response=await window.realFetch(path,opts);
+          window.actions.push(JSON.parse(opts.body).commandId);
+          if(window.actions.length===1 && response.ok)throw Error('response lost');
+          return response;
+        };void 0`);
+      try {
+        for(const n of [1,2,3]){
+          await ev(`document.querySelector('#orange-input').value='等一拍'`);
+          await click('#btn-orange-send');
+          await waitFor(`actions.length===${n} && !document.querySelector('#btn-orange-send').disabled`, 'response '+n,30000);
+          if(!await ev(`document.querySelector('#orange-input').value==='${n===1?'等一拍':''}'`))throw Error('input lost '+n);
+          if((await api('GET','/api/rp/state')).state.turn!==aTurn+(n===3?3:2))throw Error('incorrect turn '+n);
+        }
+        if(!await ev('actions[0] && actions[0]===actions[1] && actions[2]!==actions[1]'))throw Error('retry id');
+      } finally {await ev('window.fetch=window.realFetch;void 0');}
     } finally {await ev('window.peer?.close()');}
   },
 };

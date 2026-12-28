@@ -14,6 +14,7 @@ import { callStructuredLlm } from '../../infrastructure/llm_gateway.mjs';
 import { storyStyle, chooseStyle } from './story_style.mjs';
 import { planScene, guardScene, renderLocal, privateAction } from '../../core/story_compass.mjs';
 
+import {checkTurn,persistReceipt,rotateEpoch,runEpoch} from './turn_receipts.mjs';
 const SAVE_SLOT_IDS = [0, 1, 2, 3];
 const runtimeKeys = {
   studio: 'unified_studio_state', story: 'story_process_state', oc: 'oc_mind_graph_state',
@@ -63,7 +64,8 @@ export function normalizeSavedWorld(ctx, world) {
   return missing ? { ...ctx.freshRpRuntime(), ...world } : world;
 }
 
-function commitWorld(ctx, frame, undo, { resetHistory = false, auto = false, history } = {}) {
+function commitWorld(ctx, frame, undo, { resetHistory = false, auto = false, history, command } = {}) {
+  let receipt;
   const { rpState, simState, world } = frame;
   const revision = Number(ctx.getKv(runtimeKeys.studio)?.studioRev || 0) + 1;
   const next = { ...normalizeSavedWorld(ctx, world), studio: { ...world.studio, studioRev: revision } };
@@ -87,8 +89,11 @@ function commitWorld(ctx, frame, undo, { resetHistory = false, auto = false, his
     if (history) ctx.setKv('unified_studio_history', history);
     else if (resetHistory) ctx.setKv('unified_studio_history', { undo: [], redo: [] });
     if (auto) ctx.setKv('rp_quicksave_0', { ...buildSaveSlotRecord(0, rpState, simState, new Date().toISOString()), world: next });
+    if (resetHistory || history) rotateEpoch(ctx);
+    receipt = persistReceipt(ctx,command,rpState.turn);
   });
   ctx.syncRpRuntime(next);
+  return receipt;
 }
 function loadFrame(ctx, saved, undo) {
   const { rpState } = saved;
@@ -147,7 +152,11 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
   const undoStack = () => getKv('rp_undo_revision') === getKv(runtimeKeys.studio)?.studioRev
     ? getKv('rp_undo_stack', []) : [];
   // Handlers below reply via 'return sendJson(...)'; make that signal handled.
-  const sendJson = (res, status, payload) => { ctx.sendJson(res, status, payload); return true; };
+  const sendJson = (res, status, payload) => {
+    if (payload.ok && payload.state) payload.epoch = runEpoch(ctx);
+    ctx.sendJson(res, status, payload);
+    return true;
+  };
 
   const activeProject = () => getKv('rp_projects_index')?.activeId || 'default';
   const scoped = request.headers?.['x-p1-project'];
@@ -357,7 +366,7 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       playerName: typeof body?.playerName === 'string' && body.playerName.trim() ? body.playerName.trim() : '旅者',
       companion: typeof body?.companion === 'string' && body.companion.trim() ? body.companion.trim() : '温迪',
     });
-    setKv('rp_mainline_state', fresh);
+    ctx.transaction(()=>{setKv('rp_mainline_state', fresh);rotateEpoch(ctx);});
     const liveUi = buildLiveStageUi({ rpState: fresh, simState: simCur, storyProcess: spCur, turn: null });
     return sendJson(response, 200, {
       ok: true, mode: null, state: fresh, locations: DEFAULT_LOCATIONS, npcs: DEFAULT_NPCS,
@@ -367,6 +376,9 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
   }
 
   if (method === 'POST' && pathname === '/api/rp/turn') {
+    const command = checkTurn(ctx,activeProject(),body);
+    if (command.error) return sendJson(response,409,{ok:false,code:command.error});
+    if (command.prior) return sendJson(response,200,{ok:true,replayed:true,receipt:command.prior});
     const emergenceState = getEmergence();
     const directorState = getDirectorState();
     const trustBelief = getTrustBelief();
@@ -510,14 +522,14 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     const world = { ...before.world, studio: studioSync.state || rawStudio, gear: bus.gearState,
       director: bus.directorState || directorState, emergence: bus.emergenceState || emergenceState };
     const undo = [...undoStack().slice(-9), before];
-    commitWorld(ctx, { rpState: nextState, simState: bus.simState || simCur, world }, undo, { auto: true });
+    const receipt=commitWorld(ctx, { rpState: nextState, simState: bus.simState || simCur, world }, undo, { auto:true,command });
     const lastHist = nextState.history[nextState.history.length - 1];
     const liveUi = buildLiveStageUi({
       rpState: nextState, simState: bus.simState || simCur, storyProcess: spCur, turn: turnResult,
     });
     return sendJson(response, 200, {
       ok: true, mode, projectId:activeProject(), preset: isDsmp ? 'dsmp_s2' : 'windblume',
-      llmError, turn: turnResult, state: nextState, phases: isDsmp ? DSMP_PHASES : [],
+      receipt, llmError, turn: turnResult, state: nextState, phases: isDsmp ? DSMP_PHASES : [],
       storyPlan: { phase:plan.phase, reason:plan.reason, choices:plan.choices, selected:plan.selected },
       inventoryDelta: lastHist?.inventoryDelta || [],
       activeLore, locations: locs, npcs,

@@ -45,7 +45,7 @@ async function req(path, opts) {
   if (data.error) throw new Error(fmt(data.error));
   return data;
 }
-let stageProject;
+let stageProject, stageEpoch, pendingTurn;
 const stageHeaders = () => stageProject ? {'X-P1-Project':stageProject} : {};
 const staleStageMessage = '工程已切换，本次操作未提交。请切回原工程，输入仍保留。';
 function post(path, body = {}) {
@@ -1366,9 +1366,10 @@ function initFontScale() {
   if ($('btn-p1-font-lg')) onClick($('btn-p1-font-lg'), () => apply(20));
 }
 function renderRpState(payload) {
-  if (payload?.activeId) stageProject = payload.activeId;
+  if (payload?.activeId) { stageProject = payload.activeId; stageEpoch = payload.epoch; }
   if (payload?.projectId && stageProject && payload.projectId !== stageProject) return;
   stageProject ??= payload?.projectId;
+  if (payload?.epoch) stageEpoch = payload.epoch;
   renderLiveOrangeStage(payload);
   const audience = $('rp-lore-audience');
   if (audience) {
@@ -1475,17 +1476,22 @@ async function sendRpTurn(action = '', delta = {}) {
   try {
     const hdrs = { 'Content-Type': 'application/json', ...stageHeaders() };
     if (key) hdrs.Authorization = `Bearer ${key}`;
+    const input = {action, delta, llmBaseUrl:key ? llmBaseUrl : '', model, storyStyle:window.p1StoryStyle?.() || 'auto',
+      offline:delta?.offline !== undefined ? !!delta.offline : isRpOffline(), epoch:stageEpoch};
+    const signature = JSON.stringify([stageProject,input]);
+    if (pendingTurn?.signature !== signature) pendingTurn = {signature,commandId:crypto.randomUUID()};
+    const attempt = pendingTurn;
     const res = await fetch('/api/rp/turn', {
-      method: 'POST', headers: hdrs,
-      body: JSON.stringify({
-        action, delta, llmBaseUrl: key ? llmBaseUrl : '', model, storyStyle:window.p1StoryStyle?.() || 'auto',
-        offline: delta?.offline !== undefined ? !!delta.offline : isRpOffline(),
-      }),
+      method:'POST', headers:hdrs, body:JSON.stringify({...input,commandId:attempt.commandId}),
     });
     const r = await res.json();
     if (r.code === 'STALE_PROJECT') throw new Error(staleStageMessage);
+    if (r.code === 'STALE_RUN') throw new Error('进度已变，请先核对当前存档。');
     if (!res.ok || !r.ok) throw new Error(r.code || `HTTP ${res.status}`);
-    renderRpState(r);
+    const view = r.replayed ? await req('/api/rp/state',{cache:'no-store'}) : r;
+    if (view.projectId && view.projectId !== stageProject) throw new Error('原工程已提交，请切回查看。');
+    renderRpState(view);
+    if (pendingTurn === attempt) pendingTurn = null;
     if (r.storyPlan) window.dispatchEvent(new CustomEvent('p1:story-plan',{detail:r.storyPlan}));
     if ($('rp-free-input')?.value.trim() === action) $('rp-free-input').value = '';
     if (btn) btn.textContent = '发送自由行动';
