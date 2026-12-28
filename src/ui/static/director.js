@@ -6,6 +6,7 @@ const slots = new Map(Object.entries({default:'默认',morning:'清晨',afternoo
 const assets = {sceneId:new Map(), actorId:new Map([['example:awei',{name:'修钟师 · 示例',url:'/awei.png'}]]), sound:new Map()};
 const blank = {sceneId:'无背景',actorId:'无人物',sound:'无配乐'};
 const demo = new URLSearchParams(location.search).get('example') === 'awei';
+if (demo) document.body.classList.add('story-demo');
 const draftKey = demo ? 'director.example.awei.v1' : 'director.draft.v1';
 let board = makeBoard(''), selected = -1, rev = null, preset = '', generation = 0;
 const current = () => board.shots[selected];

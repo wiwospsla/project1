@@ -153,6 +153,36 @@ const VIEWS = {
     }
     if (JSON.stringify(old)!==JSON.stringify((await api('GET','/api/rp/state')).state)) throw Error('preview mutated world');
   },
+  async first_use_mobile() {
+    const original = await api('GET','/api/board');
+    const draftKey = 'director.draft.v1:'+original.preset;
+    const go = path => send('Page.navigate',{url:base+path});
+    await go('/director');
+    await waitFor(`document.querySelector('#status')?.textContent.includes('版本')`, 'original board');
+    await ev(`{const el=document.querySelector('#dialogue');el.value='未保存的尾声';el.dispatchEvent(new Event('input',{bubbles:true}))}`);
+    const draft = await ev(`localStorage.getItem(${JSON.stringify(draftKey)})`);
+    if (!draft?.includes('未保存的尾声') || !original.board?.shots[1]?.locked) throw Error('missing draft or locked original');
+    try {
+      await send('Emulation.setDeviceMetricsOverride',{width:360,height:740,deviceScaleFactor:1,mobile:true});
+      await go('/start');
+      await waitFor(`!!document.querySelector('a.play')`, 'home');
+      await click('a.play');
+      await waitFor(`document.querySelector('#play')?.textContent==='暂停'`, 'demo started');
+      const bounds = await ev(`['#stage','.controls'].map(s=>document.querySelector(s).getBoundingClientRect().bottom)`);
+      if (bounds.some(y=>y>740) || await ev('document.documentElement.scrollWidth>360')) throw Error('mobile preview clipped '+bounds);
+      await waitFor(`document.querySelector('#resume').hidden===false`, 'story pause',30000);
+      await click('#resume');
+      await waitFor(`document.querySelector('#seek').value===document.querySelector('#seek').max && document.querySelector('#line').textContent.includes('那一拍')`, 'ending',30000);
+      await click('header a');
+      await waitFor(`!!document.querySelector('a[href="/director"]')`, 'return home');
+      await click('a[href="/director"]');
+      await waitFor(`document.querySelector('#dialogue')?.value==='未保存的尾声'`, 'restored local edits');
+      if (await ev(`localStorage.getItem(${JSON.stringify(draftKey)})`)!==draft || JSON.stringify(original)!==JSON.stringify(await api('GET','/api/board'))) throw Error('original changed');
+    } finally {
+      await send('Emulation.clearDeviceMetricsOverride');
+      await ev(`localStorage.removeItem(${JSON.stringify(draftKey)})`);
+    }
+  },
   async cross_window_art() {
     await send('Page.navigate',{url:`${base}/director`});
     await waitFor(`document.querySelector('#status')?.textContent.includes('版本')`, 'editor ready',30000);
