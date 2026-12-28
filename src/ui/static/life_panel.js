@@ -208,7 +208,8 @@ function startLifePanel() {
   window.addEventListener('p1:media', e => editImage(e.detail));
 
   const notes = new Map();
-  note.addEventListener('input', () => { if (actor) notes.set(actor.id, note.value); });
+  const noteKey = id => JSON.stringify([state?.projectId,state?.preset,id]);
+  note.addEventListener('input', () => { if (actor) notes.set(noteKey(actor.id), note.value); });
   function openGallery(actorId) {
     const gallery = document.getElementById('oc-gallery');
     if (!gallery || saving) return;
@@ -229,7 +230,7 @@ function startLifePanel() {
     const sameActor = next && next.id === actor?.id;
     const expanded = sameActor && journal.querySelector('details')?.open;
     const previousTop = sameActor ? journal.scrollTop : 0;
-    if (!sameActor) note.value = notes.get(next?.id) || '';
+    if (!sameActor) note.value = notes.get(noteKey(next?.id)) || '';
     actor = next;
     if (actor) target = { id: actor.id };
     picker.replaceChildren(...people.map(a => new Option(text(a.name), a.id)));
@@ -318,15 +319,23 @@ function startLifePanel() {
       status.textContent = saving ? '正在保存…' : '正在读取…';
     }
     try {
+      if (payload) Object.assign(payload,{projectId:state.projectId,preset:state.preset});
       const response = await fetch('/api/life', payload ? {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
       } : { cache: 'no-store' });
       const data = await response.json();
       if (seq !== version || !panel.open) return;
+      const changed = state && (data.projectId !== state.projectId || data.preset !== state.preset);
+      if (data.code === 'STALE_PROJECT' || (silent && response.ok && changed)) {
+        retry.hidden = false;
+        status.textContent = '工程已切换，当前输入已保留。切回原工程或重新读取。';
+        return;
+      }
       if (!response.ok || !data.ok || !Array.isArray(data.actors)) throw new Error();
+      if (changed) actor = null;
       state = data;
       if (['interact', 'talk'].includes(payload?.op)) {
-        notes.delete(payload.actorId);
+        notes.delete(noteKey(payload.actorId));
         note.value = '';
       }
       render();

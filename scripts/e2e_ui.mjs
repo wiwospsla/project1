@@ -979,6 +979,39 @@ const VIEWS = {
     await waitFor(`document.querySelector('#mediaHint').textContent.includes('配乐来自')`, 'resume media A');
     if (!await ev(`document.querySelector('#dialogue').value==='保留当前台词'`)) throw Error('lost dialogue after scope change');
   },
+  async stale_project() {
+    await send('Page.navigate',{url:`${base}/`});
+    await waitFor(`document.querySelector('#btn-enter-stage')`, 'stage loaded',30000);
+    await dismissSplash();
+    await waitFor(`document.querySelector('.ss-tree-item')`, 'shell loaded',30000);
+    await openView('play');await click('#orange-speaker');
+    const note=`document.querySelector('#life-panel[open] textarea[aria-label="互动备注"]')`;
+    await waitFor(`${note} && !${note}.disabled`, 'life note');
+    await ev(`{const d=${note};d.value='只在甲工程';d.dispatchEvent(new Event('input',{bubbles:true}))}`);
+    const opened=await send('Runtime.evaluate',{userGesture:true,expression:`!!(window.peer=window.open('/oc-gallery?actorId=venti','_blank'))`});
+    if (!opened.result?.value) throw Error('gallery blocked');
+    try {
+      await waitFor(`peer.document.querySelector('[data-oc-tab="looks"]')`,'gallery in original project',30000);
+      await ev(`peer.document.querySelector('[data-oc-tab="looks"]').click()`);
+      await ev(`peer.document.querySelector('[data-oc-look]:not([data-oc-look=""])').click()`);
+      await api('POST','/api/projects/switch',{id:'media_b'});
+      const before=await api('GET','/api/life');
+      await click('[data-life-plan="train"]');
+      await ev(`peer.document.querySelector('#oc-wear').click()`);
+      await waitFor(`peer.document.querySelector('#oc-status').textContent.includes('工程已切换')`, 'blocked stale wear');
+      await waitFor(`document.querySelector('#life-panel .life-status').textContent.includes('工程已切换')`, 'blocked stale plan');
+      if(!await ev(`${note}.value==='只在甲工程'`) || JSON.stringify(before)!==JSON.stringify(await api('GET','/api/life'))) {
+        throw Error('state changed or input lost');
+      }
+      await click('#life-retry');
+      await waitFor(`${note}.value===''`, 'other project note empty');
+      await api('POST','/api/projects/switch',{id:'media_a'});
+      await click('[data-life-plan="train"]');
+      await waitFor(`!document.querySelector('#life-retry').hidden`, 'return prompt');
+      await click('#life-retry');
+      await waitFor(`${note}.value==='只在甲工程'`, 'note recovered');
+    } finally {await ev('window.peer?.close()');}
+  },
 };
 
 const tmp = mkdtempSync(join(tmpdir(), 'p1-e2e-ui-'));

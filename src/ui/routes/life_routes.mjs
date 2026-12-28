@@ -21,7 +21,7 @@ export function createLifeController(ctx, testInterval) {
       actor.portraitSlot = slot;
       actor.portrait = mediaAt(st.cube?.mediaBindings,player.preset,slot,'image','default',slots[slot]?.url).url || null;
     }
-    return { ...snapshot, ...config(), fault };
+    return { ...snapshot, ...config(), fault, projectId:getKv('rp_projects_index')?.activeId || 'default' };
   }
   function perform(body) {
     const current = raw();
@@ -74,6 +74,10 @@ export function createLifeController(ctx, testInterval) {
       if (method === 'GET') return sendJson(response,200,view());
       if (method !== 'POST') return sendJson(response,405,{ok:false,code:'METHOD_NOT_ALLOWED'});
       const body = await readBody(request);
+      if ((body.projectId !== undefined && body.projectId !== (getKv('rp_projects_index')?.activeId || 'default')) ||
+          (body.preset !== undefined && body.preset !== (rp().preset || 'windblume'))) {
+        return sendJson(response,409,{ok:false,code:'STALE_PROJECT'});
+      }
       if (body.op === 'configure') {
         const intervalMs = body.intervalMs ?? config().intervalMs;
         if (typeof body.enabled !== 'boolean' || ![10000,30000,60000].includes(intervalMs)) {

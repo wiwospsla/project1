@@ -111,6 +111,7 @@ function mountGallery() {
     } : {}) });
     const data = await res.json();
     if (!res.ok || !data.ok || !Array.isArray(data.actors)) {
+      if (data.code === 'STALE_PROJECT') throw new Error('工程已切换，未提交。请切回原工程或刷新人物馆。');
       throw new Error(res.status === 409 ? '版本已变动，请先复制草稿，再刷新人物。' : data.message || data.code || '读取失败，请刷新重试。');
     }
     return data;
@@ -124,6 +125,7 @@ function mountGallery() {
     say(payload ? '正在提交…' : '正在翻开画册…');
     let committed = false;
     try {
+      if (payload) Object.assign(payload,{projectId:state.projectId,preset:state.preset});
       if (life) {
         await api('/api/life', { ...payload, actorId:actor.id }, signal);
         committed = true;

@@ -40,6 +40,9 @@ export async function handleGallery({method,request,response,ctx}) {
     return {...snap,actors,projectId:ctx.getKv('rp_projects_index')?.activeId || 'default'};
   }
   if (!body) return send(200,view(st));
+  if (body.projectId !== undefined && body.projectId !== (ctx.getKv('rp_projects_index')?.activeId || 'default')) {
+    return fail('STALE_PROJECT','工程已切换，未提交。请切回原工程或刷新人物馆。',409);
+  }
   if (body.preset !== preset) return fail('STALE_PRESET','剧本已切换，请重新读取',409);
   function commit(next) {
     const snapshot = {...next,studioRev:(st.studioRev || 0)+1};
