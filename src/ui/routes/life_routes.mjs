@@ -6,6 +6,11 @@ import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { createRpWorldState } from '../../core/rp_engine.mjs';
 import { lifeAction, lifeWorld, lifeSnapshot, waitingFor } from '../../core/life.mjs';
 
+export function simulateLife(ctx,studio,player,body) {
+  const sim=ctx.getKv('world_sim_plus_state') || createDefaultWorldSim();
+  return lifeAction(lifeWorld(studio,player),body,{rp:player,sim});
+}
+
 export function createLifeController(ctx, testInterval) {
   const { getKv, setKv, sendJson, readBody } = ctx;
   let timer, stopped = false, busy = 0, fault = '';
@@ -28,7 +33,7 @@ export function createLifeController(ctx, testInterval) {
   function perform(body) {
     const current = raw();
     const player = rp();
-    const result = lifeAction(lifeWorld(current,player),body,{rp:player,sim:simulation()});
+    const result = simulateLife(ctx,current,player,body);
     if (!result.ok) return result;
     const applied = body.op === 'step' && result.state.cube?.influences?.length
       ? applyInfluence({...result.state,preset:player.preset || 'windblume',slot:player.slot}) : result.state;

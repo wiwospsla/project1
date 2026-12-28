@@ -3,7 +3,8 @@ import { createRpWorldState } from '../../core/rp_engine.mjs';
 import { indexSubjects, mediaKey, timeSlots } from '../../core/subject_index.mjs';
 import { recordHistoryStep } from '../../core/sharded_history.mjs';
 import { INFLUENCE_TEMPLATES, previewInfluence } from '../../core/world_influence.mjs';
-import { lifeWorld, lifeAction } from '../../core/life.mjs';
+import { lifeWorld } from '../../core/life.mjs';
+import { simulateLife } from './life_routes.mjs';
 import { createSceneCard } from '../../core/entity_cards.mjs';
 import { uploadAsset } from './asset_routes.mjs';
 
@@ -38,7 +39,7 @@ export async function handleSubjects({method,pathname,request,response,ctx}) {
     if (body.enabled) influences.push({...template,id:ruleId,sceneIds:[sceneId],preset});
     const next = {...st,studioRev:rev+1,cube:{...st.cube,influences}};
     if (body.preview) {
-      const tick = lifeAction(lifeWorld(next,rp),{op:'step'});
+      const tick = simulateLife(ctx,next,rp,{op:'step'});
       const time = timeSlots.includes(slot) && slot!=='default' ? slot : rp.slot;
       const changes = tick.ok ? previewInfluence({...tick.state,preset,slot:time}) : [];
       return send(200,{...view(st),blocked:!tick.ok,changes:changes.filter(c=>c.ruleId===ruleId)});

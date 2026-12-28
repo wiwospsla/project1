@@ -10,6 +10,9 @@ export const INFLUENCE_TEMPLATES = [
   { id: 'shortage', label: '供给紧张', enabled: true, when: { sceneStock: { key: 'supplies', max: 30 } }, effects: [
     { target: 'actor', key: 'safety', delta: -5 }, { target: 'scene', key: 'rumor', delta: 4 },
   ] },
+  { id:'patrol', label:'巡防扩大耳目覆盖', enabled:true, when:{activity:'巡防'}, effects:[
+    {target:'scene',key:'surveillance',delta:5},
+  ] },
   { id: 'watch', label: '巡查带动戒备', enabled: true, when: { activity: '留意周围' }, effects: [
     { target: 'scene', key: 'surveillance', delta: 5 },
   ] },

@@ -413,7 +413,38 @@ const VIEWS = {
       }
     }
     if(!(await dutyRead()).state.includes('已完成巡防（西风骑士团戒律）'))throw Error('duty journal missing');
+    await dutyPerform('安排巡防');
+    await waitFor(`!!document.querySelector('#life-duty-cancel')`, 'second patrol queued');
     await click('#life-close');
+    await openView('play');
+    await click('.ss-topbar [data-ss-subjects]');
+    const place='#subject-panel [data-action="select"][data-id="favonius_plaza"]';
+    await waitFor(`!!document.querySelector('${place}')`, 'duty scene');
+    await click(place);
+    const row='#subject-detail [data-policy="patrol"]';
+    const readImpact=()=>ev(`(()=>{
+      const line=document.querySelector('${row}'),subjectId=document.querySelector('#subject-detail').dataset.id;
+      const actual=!line.closest('details').open?'收起':line.querySelector('small').textContent ||
+        line.querySelector('[data-action="toggle-policy"]').textContent;
+      return {subjectId,actual,state:JSON.stringify([subjectId,actual,line.innerText])};
+    })()`);
+    const controls={'展开制度':'#subject-detail .sp-policies summary','预览巡防':row+' [data-action="preview-policy"]',
+      '启用巡防反馈':row+' [data-action="toggle-policy"]'};
+    const performImpact=async action=>{
+      if(!Object.hasOwn(controls,action))throw Error('unknown impact action');
+      await click(controls[action]);
+      if(action==='预览巡防')await waitFor(`!!document.querySelector('${row} small').textContent`,action);
+      if(action==='启用巡防反馈')await waitFor(`document.querySelector('${controls[action]}').textContent==='停用'`,action);
+    };
+    if(process.env.P1_IMPACT_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_IMPACT_JOURNEY);
+      const receipt=await runPlayerJourney({read:readImpact,perform:performImpact});
+      if(!receipt.ok)throw Error(JSON.stringify(receipt));
+    }else for(const action of Object.keys(controls))await performImpact(action);
+    await click('#subject-panel [data-action="close"]');
+    await api('POST','/api/life',{op:'step'});
+    const hit=(await api('GET','/api/subjects')).impacts.find(c=>c.activity==='巡防');
+    if(hit?.actorId!=='jean'||hit.sceneId!=='favonius_plaza'||hit.delta!==5)throw Error('missing impact');
     await api('POST','/api/studio/action',{op:'reset_empty'});
     await ev(`window.dispatchEvent(new Event('p1:studio-changed'))`);
   },
