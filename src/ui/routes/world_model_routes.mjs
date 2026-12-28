@@ -8,6 +8,7 @@ import {
 } from '../../core/world_sim_plus.mjs';
 import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { predictHierarchy } from '../../core/timescale_engine.mjs';
+import {forecastWorld} from '../../core/world_forecast.mjs';
 import { previewMandate } from '../../core/world_retention.mjs';
 import { resolveNorm } from '../../core/world_norms.mjs';
 import { applyMacroConstraints } from '../../core/oc_mind_engine.mjs';
@@ -216,8 +217,12 @@ export async function handleWorldModelRoute({ method, pathname, request, respons
     const mc = applyMacroConstraints(getOcGraph(), wmMacroState(candidate), { dryRun: true });
     const { graph: dryGraph, ...macroConstraintPreview } = mc;
     void dryGraph;
+    const texts=run.interventions.map(i=>i.text).filter(Boolean);
+    const comparison=texts.length?forecastWorld(simCur,texts,Math.min(20,Math.max(1,Math.trunc(Number(body.ticks)||30)))):null;
+    const worldComparison=comparison?.ok?{ok:true,start:comparison.start,end:comparison.end,inputs:comparison.inputs,
+      differences:comparison.differences}:comparison;
     sendJson(response, 200, {
-      ok: true, patch, baseline, candidate, diff, stackedSteps, macroConstraintPreview,
+      ok: true, patch, baseline, candidate, diff, stackedSteps, macroConstraintPreview,worldComparison,
       horizon, delayExceedsHorizon: horizon.delayExceedsHorizon,
     });
     return true;

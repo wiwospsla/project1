@@ -581,6 +581,16 @@ function wmRenderStacked(box, steps) {
 function wmRenderPrediction(box, d) {
   box.replaceChildren();
   const { baseline, candidate, diff, macroConstraintPreview: mc } = d;
+  if(d.worldComparison?.ok){
+    const w=d.worldComparison;
+    const details=el('details',{id:'wm-world-comparison',class:'ss-note'});
+    details.append(el('summary',{},`按世界规则试走 ${w.end-w.start} 拍 · ${w.differences.length} 个节点有差异`),
+      el('p',{},'假设文字干预立即生效。下方宏观预测另算延迟和趋势，两种推演都不改存档。'));
+    for(const row of w.differences){
+      details.append(el('div',{},`${row.label} · 压力 ${row.before??'新增'} → ${row.after}`));
+    }
+    box.append(details);
+  }
   const hw = wmHorizonWarn(d);
   if (hw) box.append(hw);
   const grid = el('div', { class: 'ss-grid' });
@@ -946,9 +956,9 @@ function renderWorldModelPanel(panel, head, ctx) {
       const r = await wmFetch('POST', '/api/world-model/predict', predictBody());
       if (!r.ok) throw new Error(r.data.code || `HTTP_${r.status}`);
       const stacked = queue.length && Array.isArray(r.data.stackedSteps) ? r.data.stackedSteps : null;
-      store.setNotice('');
       wmLastCommit = null;
       wmLastPredict = { data: r.data, stacked };
+      // Publishing a store notice rebuilds this panel and drops its local intervention queue.
       wmRenderPrediction(resultBox, r.data);
       if (stacked) wmRenderStacked(resultBox, stacked);
     } catch (e) {

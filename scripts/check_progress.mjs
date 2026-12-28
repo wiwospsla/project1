@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {readScope,scopeBrief} from './scope_review.mjs';
 
 const checks = {
   // Keep wall-clock benchmarks isolated from other test workers on the same machine.
@@ -35,6 +36,9 @@ export function resumePlan(record, version) {
 
 function main(mode) {
   const root = resolve(import.meta.dirname, '..');
+  const scope=readScope(root);
+  if(mode==='scope'){console.log(scopeBrief(scope));return;}
+  if(scope.review && mode!=='status')console.error(scopeBrief(scope));
   const git = spawnSync('git', ['rev-parse', '--git-path', 'p1-checks'], { cwd: root, encoding: 'utf8' });
   if (git.status !== 0) throw new Error('无法确定本地验收目录');
   const dir = resolve(root, git.stdout.trim());
@@ -51,7 +55,7 @@ function main(mode) {
   }
   const plan = resumePlan(prior, version);
   if (mode === 'status') {
-    console.log(JSON.stringify({ version, ...plan, lastRun: prior, roadmap: 'docs/P1_REPAIR_PLAN.md' }, null, 2));
+    console.log(JSON.stringify({ version, ...plan, scope, lastRun: prior, roadmap: 'docs/P1_MIGRATION.md' }, null, 2));
     return;
   }
   if (mode === 'task') {

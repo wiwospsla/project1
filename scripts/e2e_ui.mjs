@@ -714,8 +714,13 @@ const VIEWS = {
     await click('#wm-mandate summary');
     await queueIntervention('全面禁酒令导致地下黑市抬头');
     await queueIntervention('北境粮车断供危机爆发');
-    if (!(await clickCard('预览'))) throw new Error('预览 button not found');
-    await sleep(300);
+    await click('#ss-wm-preview');
+    await waitFor(`!document.querySelector('#ss-wm-preview')?.disabled && document.querySelector('#ss-wm-result')`, 'preview done');
+    if(!await ev(`!!document.querySelector('#wm-world-comparison summary')`)){
+      throw Error('missing real projection: '+await ev(`document.querySelector('#ss-wm-result')?.textContent.slice(0,160)`));
+    }
+    await click('#wm-world-comparison summary');
+    await waitFor(`document.querySelector('#wm-world-comparison').innerText.includes('压力')`, 'changed world nodes');
     if (!(await clickCard('存为对照世界线'))) throw new Error('存为对照世界线 button not found');
     await sleep(600);
     for (const t of ['逐条增量', '不发（基线）', '世界模型分支_']) await waitFor(cardHas(t), `wm text: ${t}`);
@@ -1190,7 +1195,10 @@ const VIEWS = {
     await waitFor(`document.querySelector('#btn-enter-stage')`, 'stage loaded',30000);
     await dismissSplash();
     await waitFor(`document.querySelector('.ss-tree-item')`, 'shell loaded',30000);
-    await openView('play');await click('#orange-speaker');
+    await openView('play');
+    await waitFor(`document.querySelector('#life-panel') && document.querySelector('#orange-speaker')?.offsetWidth &&
+      !document.querySelector('dialog[open]')`, 'stage ready for life');
+    await click('#orange-speaker');
     const note=`document.querySelector('#life-panel[open] textarea[aria-label="互动备注"]')`;
     await waitFor(`${note} && !${note}.disabled`, 'life note');
     await ev(`{const d=${note};d.value='只在甲工程';d.dispatchEvent(new Event('input',{bubbles:true}))}`);
