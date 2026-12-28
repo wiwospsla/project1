@@ -667,6 +667,7 @@ function renderWorldModelPanel(panel, head, ctx) {
   const capacity=field('capacity','每日运力','number',4);
   const blocked=field('blocked','道路中断','checkbox',false);
   const late=field('late','报告晚一天到','checkbox',false);
+  const isolated=field('isolated','高地无法到领取点','checkbox',false);
   async function run(){
     const ticket=++requestId;
     const subjectId=institution.value;
@@ -678,13 +679,21 @@ function renderWorldModelPanel(panel, head, ctx) {
     result.textContent='推演中…';
     try {
       const r=await wmFetch('POST','/api/world-model/mandate',{subjectId,duty:duty.checked,authorized:authorized.checked,
-        stock:+stock.value,demand:+demand.value,capacity:+capacity.value,blocked:blocked.checked,late:late.checked});
+        stock:+stock.value,demand:+demand.value,capacity:+capacity.value,blocked:blocked.checked,late:late.checked,isolated:isolated.checked});
       if(ticket!==requestId)return;
       if(!r.ok || r.data.subjectId!==subjectId)throw Error();
       const days=r.data.steps;
       result.replaceChildren(el('strong',{},`${r.data.label} · 次日 `),el('strong',{id:'wm-decision'},days[1].decision));
       const reports=r.data.deliveries;
       result.append(el('div',{},'次日中央所知'),el('strong',{id:'wm-report'},reports[1].central));
+      const access=r.data.access;
+      if(access){
+        const [river,hill]=access.groups;
+        result.append(el('div',{},'首批分发 · 次日中央判断'),el('strong',{id:'wm-access'},access.decision),
+          el('div',{},`领取点实况 · 河岸领到 ${river.issued}/${river.need} 箱，高地领到 ${hill.issued}/${hill.need} 箱，余 ${access.left} 箱`),
+          el('small',{},'按河岸、高地顺序分发，每区各半，奇数时河岸多一箱。'));
+        if(access.totalOnly && access.left>0)result.append(el('p',{class:'ss-note'},'总量足够，仍有人没领到。请核对各区通路。'));
+      }
       for(const [i,d] of days.entries()){
         const report=reports[i];
         result.append(el('div',{class:'ss-note'},

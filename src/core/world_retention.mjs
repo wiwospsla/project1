@@ -20,7 +20,33 @@ export function previewMandate(sim, input) {
   const {blocked=false,late=false}=input;
   if(typeof blocked!=='boolean'||typeof late!=='boolean')return {ok:false,code:'INVALID_ROUTE'};
   const deliveries=projectDelivery(steps,{blocked,late});
-  return {ok:true,subjectId:node.id,label:node.label,tick:sim.tick,steps,deliveries};
+  const {isolated=false}=input;
+  if(typeof isolated!=='boolean')return {ok:false,code:'INVALID_ACCESS'};
+  const groups=[{id:'river',need:Math.ceil(demand/2),reachable:true},{id:'hill',need:Math.floor(demand/2),reachable:!isolated}];
+  const distribution=allocateBatch(deliveries[1].arrived,groups);
+  const gap=distribution.groups.find(g=>g.missing);
+  const known=deliveries[1].central!=='等待首批报告';
+  const decision=!demand?'无需配送':!known?'等待分区核查':!deliveries[1].arrived?'核查发运和道路':
+    !gap?'各区已领足':gap.id==='hill'?'高地仍有缺口':'河岸仍有缺口';
+  const access={...distribution,decision,totalOnly:deliveries[1].arrived>=demand,known};
+  return {ok:true,subjectId:node.id,label:node.label,tick:sim.tick,steps,deliveries,access};
+}
+
+// Allocate whole units in explicit priority order. Inaccessible allocations stay at the depot.
+export function allocateBatch(quantity,groups) {
+  const ids=new Set();
+  let left=quantity;
+  if(!Number.isSafeInteger(quantity)||quantity<0||!Array.isArray(groups))throw Error('INVALID_BATCH');
+  const allocation=groups.map(({id,need,reachable})=>{
+    if(typeof id!=='string'||!id||ids.has(id)||!Number.isSafeInteger(need)||need<0||typeof reachable!=='boolean'){
+      throw Error('INVALID_GROUP');
+    }
+    ids.add(id);
+    const issued=reachable?Math.min(need,left):0;
+    left-=issued;
+    return {id,need,reachable,issued,missing:need-issued};
+  });
+  return {groups:allocation,left,issued:quantity-left};
 }
 
 // Each dispatch reaches the checkpoint the following day. An obstruction holds the load there.

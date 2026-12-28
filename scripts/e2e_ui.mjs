@@ -565,6 +565,32 @@ const VIEWS = {
         if((await observe()).actual!==expected[i])throw Error(action);
       }
     }
+    await changeRoute('中断道路'); // toggle the road back to open before comparing last-mile access
+    const access={'查看首批分配':'#wm-run','阻断高地领取':'#wm-isolated','延迟领取报告':'#wm-late','恢复领取报告':'#wm-late'};
+    const readAccess=()=>ev(`(()=>{
+      const subjectId=document.querySelector('#wm-agency').value;
+      const state=JSON.stringify([subjectId,document.querySelector('#wm-isolated').checked,
+        document.querySelector('#wm-late').checked,document.querySelector('#wm-result').innerText]);
+      return {subjectId,state,actual:document.querySelector('#wm-access')?.innerText || ''};
+    })()`);
+    const applyAccess=async action=>{
+      if(!Object.hasOwn(access,action))throw Error('unexpected access action');
+      await click(access[action]);
+      await waitFor(`!!document.querySelector('#wm-access')`,action);
+    };
+    if(process.env.P1_ACCESS_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_ACCESS_JOURNEY);
+      const receipt=await runPlayerJourney({read:readAccess,perform:applyAccess});
+      if(!receipt.ok)throw Error(JSON.stringify(receipt));
+      console.log('access journey',receipt);
+    }else{
+      const expected=['各区已领足','高地仍有缺口','等待分区核查','高地仍有缺口'];
+      for(const [i,action] of Object.keys(access).entries()){
+        await applyAccess(action);
+        if((await readAccess()).actual!==expected[i])throw Error(action);
+      }
+    }
+    if(!(await readAccess()).state.includes('高地领到 0/2'))throw Error('access counts lost');
     const after=await api('GET','/api/world-model/hierarchy');
     if(JSON.stringify(before.hierarchy)!==JSON.stringify(after.hierarchy))throw Error('mandate mutated world');
     await click('#wm-mandate summary');
