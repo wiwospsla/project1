@@ -7,7 +7,12 @@ const assets = {sceneId:new Map(), actorId:new Map([['example:awei',{name:'修�
 const blank = {sceneId:'无背景',actorId:'无人物',sound:'无配乐'};
 const demo = new URLSearchParams(location.search).get('example') === 'awei';
 if (demo) document.body.classList.add('story-demo');
-const draftKey = demo ? 'director.example.awei.v1' : 'director.draft.v1';
+const workId = demo ? null : new URLSearchParams(location.search).get('workId');
+const draftKey = demo ? 'director.example.awei.v1' : workId === null ? 'director.draft.v1' : `director.work.v1:${workId}`;
+let projectId, workTitle = '', draftUnsafe = false;
+const boardEndpoint = workId === null ? '/api/board' : '/api/works';
+const scope = () => workId === null ? {} : {projectId,workId};
+const workPath = id => id ? `/director?workId=${encodeURIComponent(id)}` : '/director';
 let board = makeBoard(''), selected = -1, rev = null, preset = '', generation = 0;
 const current = () => board.shots[selected];
 const shotFile = value => typeof value === 'string' && /^\/assets\/asset_[a-f0-9]+\.(png|webp|gif|jpg)$/.test(value);
@@ -177,7 +182,7 @@ function showShotArt(s) {
             const reader=new FileReader(); reader.onload=()=>resolve(reader.result); reader.onerror=reject;reader.readAsDataURL(file);
           });
           if (!valid()) throw Error('镜头已切换');
-          const asset = await request('/api/board',{op:'shotImage',field,preset,expectedRev:rev,dataUrl,filename:file.name});
+          const asset = await request(boardEndpoint,{op:'shotImage',field,preset,...scope(),expectedRev:rev,dataUrl,filename:file.name});
           if (!valid()) throw Error('镜头已变化，图片未应用');
           change({type:'patch',patch:{[field]:asset.url}});
         }});
@@ -470,6 +475,7 @@ function dirty() {
   let tabSaved = false;
   try { sessionStorage.setItem(key,value); tabSaved = true; }
   catch { try { sessionStorage.removeItem(key); } catch {} }
+  draftUnsafe = !tabSaved;
   try {
     localStorage.setItem(key,value);
     sharedDraft = value;
@@ -481,16 +487,69 @@ function conflict() {
   $('save').disabled = true;
   $('status').textContent = '版本冲突';
 }
+function showCatalog(catalog) {
+  $('works').hidden = true;
+  if (!Array.isArray(catalog?.works) || catalog.preset !== preset || !catalog.projectId) return;
+  projectId = catalog.projectId;
+  const list = $('work-list');
+  list.replaceChildren(new Option(demo ? '修钟师 · 独立示例' : '原分镜 · 按预设保存',''));
+  if (demo) list.add(new Option('原分镜 · 按预设保存','legacy'));
+  for (const w of catalog.works) {
+    list.add(new Option(`${w.title} · ${w.workId.slice(-6)}`,w.workId));
+  }
+  list.value = workId || '';
+  $('works').hidden = false;
+}
+$('work-list').onchange = e => {
+  const id = e.target.value;
+  e.target.value = workId || '';
+  if (draftUnsafe && !confirm('草稿未能在本页独立保存，建议先导出 JSON。仍要切换？')) return;
+  location.assign(workPath(id==='legacy' ? '' : id));
+};
+$('copy-work').onclick = () => {
+  transport.pause();
+  $('copy-title').value = (workTitle ? `${workTitle} · 副本` : demo ? '第十一响之后' : '').slice(0,48);
+  $('copy-dialog').showModal();
+  $('copy-title').select();
+};
+$('copy-cancel').onclick = () => $('copy-dialog').close();
+$('copy-form').onsubmit = async e => {
+  e.preventDefault();
+  const title = $('copy-title').value.trim();
+  if (!title) return $('copy-title').focus();
+  const submit = $('copy-form').querySelector('[type=submit]');
+  if (submit.disabled) return;
+  submit.disabled = true;
+  const token = generation;
+  try {
+    const saved = await request('/api/works',{...snapshot(),op:'copy',projectId,title});
+    if (!saved.workId || saved.projectId !== projectId || saved.preset !== preset) throw Error('invalid copy');
+    if (generation === token && $('copy-dialog').open) location.assign(workPath(saved.workId));
+    else {
+      showCatalog(await request('/api/works?catalog=1'));
+      notice('已另存提交时的内容，可在作品列表中打开。');
+    }
+  } catch (error) {
+    $('copy-dialog').close();
+    notice(error.message==='conflict' ? '工程或预设已切换。请导出当前稿，再重新打开原工程。' : '未确认副本是否保存。请先检查作品列表，原稿仍保留。');
+  } finally { submit.disabled = false; }
+};
 async function load(discard = false) {
   const main = document.querySelector('main');
   main.inert = true;
   document.querySelector('nav').inert = true;
   transport.pause();
   try {
-    const [remote] = await Promise.all([request('/api/board'),loadAssets()]);
+    const path = workId === null ? '/api/board' : `/api/works?workId=${encodeURIComponent(workId)}`;
+    const [remote,catalog] = await Promise.all([request(path),request('/api/works?catalog=1').catch(()=>null),loadAssets()]);
+    if (workId !== null && (!workId || remote.workId !== workId || remote.projectId !== catalog?.projectId ||
+        remote.preset !== catalog?.preset || !catalog?.works?.some(w=>w.workId===workId))) throw Error('scope');
     const data = decode({...remote,board:remote.board ?? makeBoard('')});
     rev = remote.rev;
     preset = remote.preset;
+    workTitle = remote.title || '';
+    if (workTitle) document.title = `${workTitle} · 演出制作`;
+    showCatalog(catalog);
     $('save').disabled = false;
     $('conflict').hidden = true;
     $('status').textContent = `版本 ${rev}`;
@@ -522,6 +581,14 @@ async function load(discard = false) {
       install(draft || data);
     }
   } catch {
+    if (workId !== null) {
+      $('status').textContent = '作品未载入';
+      $('save').disabled = true;
+      notice('请检查连接及当前工程。可刷新重试，或回到原分镜查看作品列表。');
+      const back=node('a','返回原分镜');
+      back.href='/director'; back.style.color='inherit'; $('notice').append(back);
+      return;
+    }
     $('status').textContent = '离线编辑';
     notice('无法读取服务器版本，可编辑和导出 JSON。请备份后刷新。');
     if (rev === null) {
@@ -531,8 +598,8 @@ async function load(discard = false) {
       } catch { draw(); }
     }
   } finally {
-    main.inert = false;
-    document.querySelector('nav').inert = false;
+    main.inert = workId !== null && rev === null;
+    document.querySelector('nav').inert = main.inert;
   }
 }
 $('reload').onclick = () => { if (confirmReplacement('丢弃本地草稿并读取服务器新版？')) load(true); };
@@ -540,7 +607,8 @@ $('save').onclick = async () => {
   const token = generation, savedBatch = batch;
   $('save').disabled = true;
   try {
-    const saved = await request('/api/board',{...snapshot(),expectedRev:rev});
+    const saved = await request(boardEndpoint,{...snapshot(),...scope(),expectedRev:rev});
+    if (workId && (saved.workId !== workId || saved.projectId !== projectId)) throw Error('scope');
     rev = saved.rev;
     try { sessionStorage.setItem(savedBatchKey(rev),savedBatch); } catch {}
     if (token !== generation) dirty();

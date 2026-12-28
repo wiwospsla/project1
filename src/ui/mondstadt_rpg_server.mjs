@@ -1075,7 +1075,9 @@ export function createMondstadtRpgServer({
       if (rpHandled) return;
 
       if (pathname === '/api/art/generate') return await generateArt(request,response,routeCtx);
-      if (pathname === '/api/board') return await handleBoard({method,request,response,ctx:routeCtx});
+      if (pathname === '/api/board' || pathname === '/api/works') {
+        return await handleBoard({method,request,response,ctx:routeCtx,independent:pathname === '/api/works'});
+      }
       if (pathname === '/api/gallery') return await handleGallery({method,request,response,ctx:routeCtx});
       if (pathname === '/api/story/style') return await handleStyle({method,request,response,ctx:routeCtx});
       if (pathname === '/api/subjects' || pathname === '/api/subjects/media') {

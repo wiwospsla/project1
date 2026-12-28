@@ -33,7 +33,9 @@ function auditScope(getKv) {
   const studio = getKv('unified_studio_state', null) || createEmptyStudioState();
   const saves = [0, 1, 2, 3].map(i => getKv(`rp_quicksave_${i}`)?.world?.studio);
   const undo = getKv('rp_undo_stack', []).map(ref => typeof ref === 'string' ? getKv(ref) : ref);
+  // `works` is the independent board index (metadata + asset refs); board_routes owns that key.
   return { ...studio, gallery:getKv('oc_gallery_v1'), boards:getKv('director_boards'), directorImages:getKv('director_images'),
+    works: getKv('director_work_index'),
     restoreSources: [getKv('unified_studio_history'), ...undo, ...saves] };
 }
 

@@ -221,6 +221,31 @@ const VIEWS = {
     if (!await ev(`document.querySelector('#shot-art .art-accept').disabled && document.querySelector('#shot-art .art-result').hidden &&
       !document.querySelector('#shot-art .art-original').hasAttribute('src')`)) throw Error('new shot preview not empty');
   },
+  async work_copy() {
+    const original=await api('GET','/api/board');
+    const turn=(await api('GET','/api/rp/state')).state.turn;
+    await send('Page.navigate',{url:`${base}/director`});
+    await waitFor(`!location.search && document.querySelector('#works')?.hidden===false`, 'work catalog');
+    const type=value=>ev(`{const d=document.querySelector('#dialogue');d.value=${JSON.stringify(value)};
+      d.dispatchEvent(new Event('input',{bubbles:true}))}`);
+    await type('原稿未保存');
+    await click('#copy-work');
+    await ev(`document.querySelector('#copy-title').value='雨夜剪辑'`);
+    await click('#copy-form [type=submit]');
+    await waitFor(`location.search.includes('workId=') && document.querySelector('#dialogue')?.value==='原稿未保存'`, 'copy snapshot');
+    const id=await ev(`document.querySelector('#work-list').value`);
+    await type('独立结尾');await click('#save');
+    await waitFor(`document.querySelector('#status').textContent.includes('已保存')`,'save copy');
+    const copy=await api('GET','/api/works?workId='+id);
+    if(copy.board.shots[0].text!=='独立结尾'||!copy.board.shots[1].locked) throw Error('copy lost edit or lock');
+    await ev(`{const list=document.querySelector('#work-list');list.value='';list.dispatchEvent(new Event('change'))}`);
+    await waitFor(`!location.search && document.querySelector('#dialogue')?.value==='原稿未保存'`, 'old draft retained');
+    if(JSON.stringify(original)!==JSON.stringify(await api('GET','/api/board')) || turn!==(await api('GET','/api/rp/state')).state.turn){
+      throw Error('copy changed original or world');
+    }
+    const key=JSON.stringify('director.draft.v1:'+original.preset);
+    await ev(`localStorage.removeItem(${key});sessionStorage.removeItem(${key})`);
+  },
   async cross_window_art() {
     await send('Page.navigate',{url:`${base}/director`});
     await waitFor(`document.querySelector('#status')?.textContent.includes('版本')`, 'editor ready',30000);

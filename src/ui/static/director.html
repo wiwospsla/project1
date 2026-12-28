@@ -12,6 +12,18 @@
 <header><a href="/start" style="color:inherit">首页</a><h1>演出制作</h1><span id="status" role="status">读取中…</span>
 <nav><button id="import">导入 JSON</button><input type="file" id="file" accept=".json,application/json" hidden>
 <button id="export">导出 JSON</button><button id="share">分享成品</button><button id="save" class="primary" disabled>保存作品</button></nav></header>
+<div id="works" hidden>
+  <label for="work-list">切换作品</label><select id="work-list"></select>
+  <button id="copy-work">另存为独立作品</button>
+</div>
+<dialog id="copy-dialog" aria-labelledby="copy-heading">
+  <form id="copy-form">
+    <h2 id="copy-heading">另存为独立作品</h2>
+    <label>作品名<input id="copy-title" maxlength="48" required autocomplete="off"></label>
+    <p>复制当前剧本、镜头和已选素材。原稿和未采用的图片留在原处。跟随人物的镜头仍会随换装更新。</p>
+    <div class="row"><button type="button" id="copy-cancel">取消</button><button class="primary" type="submit">创建并打开</button></div>
+  </form>
+</dialog>
 <div id="notice" role="alert" hidden></div>
 <div id="conflict" hidden>服务器版本有变化。请先导出本地作品，再读取新版。 <button id="reload">读取新版</button></div>
 <main inert>
