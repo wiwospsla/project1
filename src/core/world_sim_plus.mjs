@@ -166,24 +166,33 @@ export function injectTextIntoSim(sim, rawText = '') {
 }
 
 // Low-compute deterministic tick: propagates pressure, detects threshold flashpoints & equilibrium shifts.
-export function stepWorldSim(sim, ticks = 1) {
+export function stepWorldSim(sim, ticks = 1, {trace=false}={}) {
+  const frames=[];
   const steps = Math.max(1, Math.min(20, Math.trunc(Number(ticks) || 1)));
   let cur = sim;
   const flashpoints = [];
   for (let s = 0; s < steps; s += 1) {
     const delta = Object.fromEntries(cur.nodes.map((n) => [n.id, 0]));
+    const sources = new Map(cur.nodes.map(n=>[n.id,n]));
+    const inputs = new Map();
     for (const e of cur.edges) {
-      const src = cur.nodes.find((n) => n.id === e.from);
-      if (!src || !src.active) continue;
+      const src = sources.get(e.from);
+      if (!src || !src.active || !sources.has(e.to)) continue;
       const push = Math.max(1, Math.round((e.weight * Math.max(20, src.pressure)) / 120));
-      if (e.kind === 'tensions' || e.kind === 'initiates') delta[e.to] = (delta[e.to] || 0) + push;
-      else if (e.kind === 'terminates' || e.kind === 'supports') delta[e.to] = (delta[e.to] || 0) - Math.ceil(push / 2);
-      else if (e.kind === 'governs') delta[e.to] = (delta[e.to] || 0) + Math.ceil(push / 3);
+      const value = e.kind==='tensions'||e.kind==='initiates' ? push : e.kind==='terminates'||e.kind==='supports'
+        ? -Math.ceil(push/2) : e.kind==='governs' ? Math.ceil(push/3) : 0;
+      delta[e.to]+=value;
+      if(trace && value){
+        if(!inputs.has(e.to))inputs.set(e.to,[]);
+        inputs.get(e.to).push({edge:e.id,from:e.from,kind:e.kind,value});
+      }
     }
     const nextTick = cur.tick + 1;
     const nodes = cur.nodes.map((n) => {
       const natural = n.pressure > 55 ? -2 : (n.pressure < 20 ? 1 : 0);
       const nextP = Math.max(0, Math.min(100, n.pressure + (delta[n.id] || 0) + natural));
+      if(trace)frames.push({tick:nextTick,id:n.id,before:n.pressure,after:nextP,natural,
+        limit:nextP-n.pressure-natural-delta[n.id],inputs:inputs.get(n.id)||[]});
       if (n.pressure < 75 && nextP >= 75) {
         flashpoints.push({ tick: nextTick, nodeId: n.id, label: n.label, kind: n.kind, pressure: nextP });
       }
@@ -198,7 +207,7 @@ export function stepWorldSim(sim, ticks = 1) {
     }
     cur = freezeSim({ ...cur, tick: nextTick, nodes, log: newLogs });
   }
-  return { ok: true, sim: cur, flashpoints };
+  return { ok: true, sim: cur, flashpoints, ...(trace?{frames}:{}) };
 }
 
 // God's-Eye Focus Projection: zoom into ANY movable node (actor / event / institution) to inspect

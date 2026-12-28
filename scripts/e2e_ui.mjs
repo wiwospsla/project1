@@ -719,8 +719,23 @@ const VIEWS = {
     if(!await ev(`!!document.querySelector('#wm-world-comparison summary')`)){
       throw Error('missing real projection: '+await ev(`document.querySelector('#ss-wm-result')?.textContent.slice(0,160)`));
     }
-    await click('#wm-world-comparison summary');
-    await waitFor(`document.querySelector('#wm-world-comparison').innerText.includes('压力')`, 'changed world nodes');
+    const panel='#wm-world-comparison';
+    const subject=`${panel} [data-world-subject]`;
+    const readTrace=()=>ev(`(()=>{
+      const p=document.querySelector('${panel}'),d=p.querySelector('[data-world-subject]');
+      const actual=!p.open?p.querySelector('summary').innerText:d.querySelector(d.open?'strong':'summary').innerText;
+      return {subjectId:d.dataset.worldSubject,state:JSON.stringify([p.open,d.open,p.innerText]),actual};
+    })()`);
+    const traceSteps={'展开变化依据':panel+' > summary','查看第一处差异':subject+' > summary'};
+    const performTrace=async action=>{
+      if(!Object.hasOwn(traceSteps,action)||!await click(traceSteps[action]))throw Error(action);
+    };
+    if(process.env.P1_TRACE_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_TRACE_JOURNEY);
+      const receipt=await runPlayerJourney({read:readTrace,perform:performTrace});
+      if(!receipt.ok)throw Error(JSON.stringify(receipt));
+    }else for(const action of Object.keys(traceSteps))await performTrace(action);
+    await waitFor(`document.querySelector('${subject}').innerText.includes('首次差异')`, 'changed world nodes');
     if (!(await clickCard('存为对照世界线'))) throw new Error('存为对照世界线 button not found');
     await sleep(600);
     for (const t of ['逐条增量', '不发（基线）', '世界模型分支_']) await waitFor(cardHas(t), `wm text: ${t}`);

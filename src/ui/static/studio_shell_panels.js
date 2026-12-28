@@ -587,7 +587,18 @@ function wmRenderPrediction(box, d) {
     details.append(el('summary',{},`按世界规则试走 ${w.end-w.start} 拍 · ${w.differences.length} 个节点有差异`),
       el('p',{},'假设文字干预立即生效。下方宏观预测另算延迟和趋势，两种推演都不改存档。'));
     for(const row of w.differences){
-      details.append(el('div',{},`${row.label} · 压力 ${row.before??'新增'} → ${row.after}`));
+      details.append(el('div',{},`${row.label} · 末拍压力 ${row.before??'新增'} → ${row.after}${row.converged?'（中途不同，末拍相同）':''}`));
+      const trace=row.trace;
+      if(!trace)continue;
+      const reason=el('details',{'data-world-subject':row.id});
+      const labels={tensions:'施压',initiates:'触发',terminates:'终止',supports:'支持',governs:'管辖'};
+      reason.append(el('summary',{},'变化来源'),el('strong',{},`第 ${trace.offset} 拍`),
+        el('span',{},` · 首次差异，压力相差 ${wmSigned(trace.delta)}`));
+      for(const cause of trace.causes)reason.append(el('div',{},`${cause.label} · ${labels[cause.kind]} ${wmSigned(cause.value)}`));
+      for(const [label,value] of [['初始变化',trace.prior],['自然调整',trace.natural],['上下限修正',trace.limit]]){
+        if(value)reason.append(el('div',{},`${label} ${wmSigned(value)}`));
+      }
+      details.append(reason);
     }
     box.append(details);
   }
