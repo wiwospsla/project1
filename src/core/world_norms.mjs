@@ -1,6 +1,27 @@
+// A pending obligation is bound to its original actor, institution and edge.
+export function reviewDuty(sim,actorId,prior) {
+  if(!prior || !Array.isArray(sim?.nodes) || !Array.isArray(sim?.edges) || sim.partial)return 'unknown';
+  if(!actorId || actorId!==prior.actorId)return 'identity';
+  const people=sim.nodes.filter(n=>n.id===actorId && n.kind==='actor');
+  const issuers=sim.nodes.filter(n=>n.id===prior.institution && n.kind==='institution');
+  const links=sim.edges.filter(e=>e.id===prior.edge);
+  if(!people.length || !issuers.length || !links.length)return 'unknown';
+  if(people.length!==1 || issuers.length!==1 || links.length!==1)return 'ambiguous';
+  const link=links[0];
+  if(link.active===false || link.kind!=='governs' || link.from!==prior.institution || link.to!==actorId)return 'withdrawn';
+  if(people[0].active===false || issuers[0].active===false)return 'inactive';
+  const rule=resolveNorm(sim,prior.institution,prior.action);
+  if(rule.status==='forbid')return 'withdrawn';
+  if(rule.status==='unknown')return 'unknown';
+  if(rule.status==='permit')return 'withdrawn';
+  return resolveDuty(sim,actorId,prior.action)?.edge===prior.edge?'valid':'ambiguous';
+}
+
 // Resolve only explicit, local rules. Missing evidence confers no authority.
 export function resolveDuty(sim,actorId,action) {
-  if (!actorId || !sim?.nodes?.some(n=>n.kind==='actor' && n.active!==false && n.id===actorId)) return null;
+  if(!actorId || sim?.partial || !Array.isArray(sim?.nodes) || !Array.isArray(sim?.edges)) return null;
+  const matches=sim.nodes.filter(n=>n.id===actorId);
+  if(matches.length!==1 || matches[0].kind!=='actor' || matches[0].active===false)return null;
   const sources=[];
   for(const edge of sim.edges || []){
     if(edge.kind!=='governs' || edge.to!==actorId || edge.active===false) continue;

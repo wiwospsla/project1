@@ -1,13 +1,18 @@
 import { createActorCard, createSceneCard, interactWithActor, SOLO_INTERACTION_CATALOG } from './entity_cards.mjs';
 import { injectPulse, stepTimescale } from './timescale_engine.mjs';
 import { matchIdentity } from './actor_identity.mjs';
-import { resolveDuty } from './world_norms.mjs';
+import { resolveDuty, reviewDuty } from './world_norms.mjs';
 
-function patrolSource(card,context) {
-  if (!context?.sim || (context.rp?.preset || 'windblume')!=='windblume') return null;
-  const people=Object.keys(context.rp?.relationships || {}).map(id=>({id}));
+function dutyActor(card,context) {
+  if (!context?.rp || (context.rp.preset || 'windblume')!=='windblume') return null;
+  const people=Object.keys(context.rp.relationships || {}).map(id=>({id}));
   const person=matchIdentity(card,context.cards,people,{requireId:true});
-  return person ? resolveDuty(context.sim,`act_${person.id}`,'巡防') : null;
+  if(!person)return null;
+  const matches=context.cards.filter(c=>matchIdentity(c,context.cards,people,{requireId:true})?.id===person.id);
+  return matches.length===1 ? `act_${person.id}` : null;
+}
+function patrolSource(card,context) {
+  return resolveDuty(context.sim,dutyActor(card,context),'巡防');
 }
 function sameDuty(current,prior){
   return current && prior && ['actorId','edge','institution','action'].every(k=>current[k]===prior[k]);
@@ -175,8 +180,8 @@ export function lifeAction(state, body, context={}) {
       let request = card.life?.request;
       const { tired, investigate } = lifePriority(card,sc);
       const pending=card.life?.dutyPlan;
-      const valid=pending && sameDuty(source(card),pending);
-      const patrol=valid && !tired && !investigate;
+      const review=pending && reviewDuty(context.sim,dutyActor(card,{...context,cards:Object.values(state.actors)}),pending);
+      const patrol=review==='valid' && pending.action==='巡防' && !tired && !investigate;
       const plan = investigate ? 'observe' : patrol ? 'work' : card.life?.plan || 'auto';
       const routine = routines.find(([pattern]) => pattern.test(card.archetype));
       const schedule = routine?.[1] || ['work','train','observe','rest'];
@@ -197,11 +202,17 @@ export function lifeAction(state, body, context={}) {
         entry = `委托回报 · ${request.report}`;
       }
       const dutyPatch={};
-      if (pending && (patrol || !valid)) {
+      if (pending && (patrol || review==='withdrawn')) {
         dutyPatch.dutyPlan=null;
         dutyPatch.dutyResult={...pending,status:patrol?'done':'withdrawn',tick,sceneId:sc.id};
         entry+=patrol?` · 已完成巡防（${pending.label}）`:' · 巡防依据已失效，取消原安排';
-      } else if(pending) entry+=tired?' · 巡防等体力恢复':' · 巡防等委托完成';
+      } else if(pending && review!=='valid') {
+        dutyPatch.dutyPlan={...pending,review};
+        entry+=' · 巡防依据待核实，保留安排';
+      } else if(pending) {
+        dutyPatch.dutyPlan={...pending,review:'valid'};
+        entry+=tired?' · 巡防等体力恢复':' · 巡防等委托完成';
+      }
       actors[id] = mark({...card,dynamics:stepTimescale(d,1).state},tick,entry,
         {activity,reason,practice,request,lastTick:tick,...dutyPatch,
           plan:tired || investigate || patrol ? card.life?.plan || 'auto' : 'auto'});
