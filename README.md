@@ -1,6 +1,8 @@
 # project1
 
-救济机构 30 分钟危机：一个事件溯源的叙事模拟内核，附带命令行玩法。
+P1 是本地优先的世界、人物与互动作品创作引擎。保留救济机构 30 分钟危机模拟和命令行玩法。
+
+开发从[工程架构设计书](docs/P1_ARCHITECTURE.md)和[迁移、回退与验收](docs/P1_MIGRATION.md)开始。规格描述目标约束，实际支持范围以对应版本的验证记录为准。
 
 - 协议：MIT
 - 原生 Node.js ESM，零外部 npm 依赖（使用内置 `node:sqlite`、`node:crypto`、`node:test`）
