@@ -665,6 +665,8 @@ function renderWorldModelPanel(panel, head, ctx) {
   const stock=field('stock','库存（箱）','number',8);
   const demand=field('demand','每日需求','number',4);
   const capacity=field('capacity','每日运力','number',4);
+  const blocked=field('blocked','道路中断','checkbox',false);
+  const late=field('late','报告晚一天到','checkbox',false);
   async function run(){
     const ticket=++requestId;
     const subjectId=institution.value;
@@ -676,13 +678,20 @@ function renderWorldModelPanel(panel, head, ctx) {
     result.textContent='推演中…';
     try {
       const r=await wmFetch('POST','/api/world-model/mandate',{subjectId,duty:duty.checked,authorized:authorized.checked,
-        stock:+stock.value,demand:+demand.value,capacity:+capacity.value});
+        stock:+stock.value,demand:+demand.value,capacity:+capacity.value,blocked:blocked.checked,late:late.checked});
       if(ticket!==requestId)return;
       if(!r.ok || r.data.subjectId!==subjectId)throw Error();
       const days=r.data.steps;
       result.replaceChildren(el('strong',{},`${r.data.label} · 次日 `),el('strong',{id:'wm-decision'},days[1].decision));
-      for(const d of days)result.append(el('div',{class:'ss-note'},
-        `第 ${d.day} 天 · ${d.decision} · 发出 ${d.sent} 箱，余 ${d.remaining} 箱，当日缺口 ${d.shortfall} 箱`));
+      const reports=r.data.deliveries;
+      result.append(el('div',{},'次日中央所知'),el('strong',{id:'wm-report'},reports[1].central));
+      for(const [i,d] of days.entries()){
+        const report=reports[i];
+        result.append(el('div',{class:'ss-note'},
+          `第 ${d.day} 天 · ${d.decision} · 发出 ${d.sent} 箱，余 ${d.remaining} 箱，发运缺口 ${d.shortfall} 箱`),
+          el('div',{},`地方 · ${report.local}，在途 ${report.inTransit} 箱，累计收到 ${report.received} 箱`),
+          el('div',{},`中央 · ${report.central}，${report.response}`));
+      }
     }catch{if(ticket===requestId)result.textContent='未能推演，请刷新机构列表后重试。';}
   }
   start.onclick=run;institution.onchange=run;

@@ -17,5 +17,26 @@ export function previewMandate(sim, input) {
     remaining-=sent;
     return {day,order,intent,permitted,decision,before,sent,remaining,shortfall:demand-sent};
   });
-  return {ok:true,subjectId:node.id,label:node.label,tick:sim.tick,steps};
+  const {blocked=false,late=false}=input;
+  if(typeof blocked!=='boolean'||typeof late!=='boolean')return {ok:false,code:'INVALID_ROUTE'};
+  const deliveries=projectDelivery(steps,{blocked,late});
+  return {ok:true,subjectId:node.id,label:node.label,tick:sim.tick,steps,deliveries};
+}
+
+// Each dispatch reaches the checkpoint the following day. An obstruction holds the load there.
+// A delayed report is information in transit, never extra cargo or a second dispatch.
+export function projectDelivery(steps,{blocked,late}) {
+  let inTransit=0,received=0;
+  return steps.map(({day,sent,remaining},i)=>{
+    const due=steps[i-1]?.sent || 0;
+    const arrived=blocked?0:due;
+    inTransit+=sent-arrived;
+    received+=arrived;
+    const first=steps[0].sent;
+    const local=!first?'首日未发运':day<2?'首批在途':blocked?'首批在途受阻':'首批已签收';
+    const central=!first?'首日未发运':day<2+Number(late)?'等待首批报告':local;
+    const response=central==='首批在途受阻'?'协调改道':central==='首批已签收'?'核对分发':
+      central==='首日未发运'?'核实发运条件':'查询进度';
+    return {day,remaining,inTransit,arrived,received,local,central,response};
+  });
 }

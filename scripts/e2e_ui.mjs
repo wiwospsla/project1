@@ -541,6 +541,30 @@ const VIEWS = {
         if((await read()).actual!==expected[i])throw Error(action);
       }
     }
+    const routes={'推演直达':'#wm-run','中断道路':'#wm-blocked','延迟上报':'#wm-late','恢复上报':'#wm-late'};
+    const observe=()=>ev(`(()=>{
+      const subjectId=document.querySelector('#wm-agency').value;
+      const state=JSON.stringify([subjectId,document.querySelector('#wm-blocked').checked,
+        document.querySelector('#wm-late').checked,document.querySelector('#wm-result').innerText]);
+      return {subjectId,state,actual:document.querySelector('#wm-report')?.innerText || ''};
+    })()`);
+    const changeRoute=async action=>{
+      if(!Object.hasOwn(routes,action))throw Error('unexpected delivery action');
+      await click(routes[action]);
+      await waitFor(`!!document.querySelector('#wm-report')`,action);
+    };
+    if(process.env.P1_DELIVERY_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_DELIVERY_JOURNEY);
+      const receipt=await runPlayerJourney({read:observe,perform:changeRoute});
+      if(!receipt.ok)throw Error(JSON.stringify(receipt));
+      console.log('delivery journey',receipt);
+    }else{
+      const expected=['首批已签收','首批在途受阻','等待首批报告','首批在途受阻'];
+      for(const [i,action] of Object.keys(routes).entries()){
+        await changeRoute(action);
+        if((await observe()).actual!==expected[i])throw Error(action);
+      }
+    }
     const after=await api('GET','/api/world-model/hierarchy');
     if(JSON.stringify(before.hierarchy)!==JSON.stringify(after.hierarchy))throw Error('mandate mutated world');
     await click('#wm-mandate summary');
