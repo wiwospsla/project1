@@ -643,6 +643,32 @@ function renderWorldModelPanel(panel, head, ctx) {
   const overview = el('div', { class: 'ss-note', id: 'ss-wm-overview' }, '尚未加载三层总览。');
   panel.append(overview);
 
+  const rules=el('details',{class:'ss-panel',id:'wm-norms'});
+  const agency=el('select',{class:'ss-select',id:'wm-norm-agency','aria-label':'规则来源'});
+  const activity=el('select',{class:'ss-select',id:'wm-norm-action','aria-label':'要查的行动'});
+  const answer=el('div',{role:'status','aria-live':'polite',id:'wm-norm-answer'});
+  const check=el('button',{type:'button',class:'ss-btn',id:'wm-norm-check'},'查询依据');
+  rules.append(el('summary',{},'查一项行动的制度依据'),el('p',{class:'ss-note'},'只查所选机构的明确条款。实际执行还需核对资源、时间和当事人意愿。'),
+    agency,activity,check,answer);
+  panel.append(rules);
+  let normSeq=0;
+  async function lookup(){
+    const ticket=++normSeq;
+    const subjectId=agency.value,action=activity.value;
+    if(!subjectId || !action)return;
+    answer.textContent='查询中…';
+    try {
+      const r=await wmFetch('POST','/api/world-model/norm',{subjectId,action});
+      if(ticket!==normSeq)return;
+      if(!r.ok||r.data.subjectId!==subjectId||r.data.action!==action)throw Error();
+      const names={obliged:'有履行义务',permit:'明确许可',forbid:'明确禁止',unknown:'未找到适用依据',conflict:'条款冲突'};
+      const data=r.data;
+      answer.replaceChildren(el('strong',{id:'wm-norm-status'},names[data.status]),
+        el('div',{},`${data.label} · ${action} · ${data.options.join(' / ')}`));
+      for(const e of data.evidence)answer.append(el('div',{class:'ss-note'},`${names[e.kind]} · ${action}（${e.source}）`));
+    }catch{if(ticket===normSeq)answer.textContent='无法核对当前条款，请刷新三层总览。';}
+  }
+  check.onclick=lookup;activity.onchange=agency.onchange=lookup;
   const mandate=el('details',{class:'ss-panel',id:'wm-mandate'});
   mandate.append(el('summary',{},'调令到期后，谁还会送粮？'),
     el('p',{class:'ss-note'},'独立试演 · 首日调令有效，之后由地方决定。以下假设只用于对照，不改存档。'));
@@ -730,6 +756,15 @@ function renderWorldModelPanel(panel, head, ctx) {
         + ` ｜ 压缩比 ${h.compressionRatio} ｜ 守恒压力总和 ${h.invariants.totalPressureSum} ｜ 当前拍 ${hierTick}`;
       const previous=institution.value;
       const agencies=h.micro.nodes.filter(n=>n.kind==='institution');
+      const oldAgency=agency.value,oldAction=activity.value;
+      const topics=new Set(agencies.flatMap(n=>(n.deontic||[]).map(raw=>/^(?:permit|obliged|forbid):(.+)$/.exec(raw)?.[1].trim()).filter(Boolean)));
+      agency.replaceChildren(...agencies.map(n=>el('option',{value:n.id},n.label || n.id)));
+      activity.replaceChildren(...[...topics].map(name=>el('option',{value:name},name)));
+      if(agencies.some(n=>n.id===oldAgency))agency.value=oldAgency;
+      if(topics.has(oldAction))activity.value=oldAction;
+      normSeq++;
+      check.disabled=!agency.value || !activity.value;
+      answer.textContent=check.disabled?'当前世界没有可查的机构条款。':'选择一项行动查看依据。';
       institution.replaceChildren(...agencies.map(n=>el('option',{value:n.id},n.label || n.id)));
       if(agencies.some(n=>n.id===previous))institution.value=previous;
       start.disabled=!agencies.length;

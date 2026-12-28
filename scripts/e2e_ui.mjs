@@ -514,6 +514,38 @@ const VIEWS = {
   async world_model() {
     await openView('world_model');
     await waitFor('document.querySelector("#ss-card-host input")', 'wm input');
+    await click('#wm-norms summary');
+    await waitFor(`document.querySelector('#wm-norm-agency')?.value`, 'institution rules loaded');
+    const selectRule=async (selector,value)=>{
+      await ev(`{const field=document.querySelector('${selector}');field.value=${JSON.stringify(value)};
+        field.dispatchEvent(new Event('change',{bubbles:true}))}`);
+      await waitFor(`!!document.querySelector('#wm-norm-status')`,'institution response');
+    };
+    await selectRule('#wm-norm-agency','inst_knights');
+    const topics={'查询巡防':'巡防','查询夜闹':'夜闹','查询自由交易':'自由交易','返回巡防':'巡防'};
+    const performRule=action=>selectRule('#wm-norm-action',topics[action]);
+    const readRule=()=>ev(`(()=>{
+      const subjectId=document.querySelector('#wm-norm-agency').value;
+      const state=JSON.stringify([subjectId,document.querySelector('#wm-norm-action').value,
+        document.querySelector('#wm-norm-answer').innerText]);
+      return {subjectId,state,actual:document.querySelector('#wm-norm-status')?.innerText || ''};
+    })()`);
+    if(process.env.P1_NORMS_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_NORMS_JOURNEY);
+      const receipt=await runPlayerJourney({read:readRule,perform:performRule});
+      if(!receipt.ok)throw Error(JSON.stringify(receipt));
+      console.log('norms journey',receipt);
+    }else{
+      const expected=['有履行义务','明确禁止','未找到适用依据','有履行义务'];
+      for(const [i,action] of Object.keys(topics).entries()){
+        await performRule(action);
+        if((await readRule()).actual!==expected[i])throw Error(action);
+      }
+    }
+    await performRule('查询自由交易');
+    await selectRule('#wm-norm-agency','inst_guild');
+    if((await readRule()).actual!=='明确许可')throw Error('guild permission missing');
+    await click('#wm-norms summary');
     await click('#wm-mandate summary');
     await waitFor(`document.querySelector('#wm-agency')?.value`, 'institution loaded');
     const before=await api('GET','/api/world-model/hierarchy');
