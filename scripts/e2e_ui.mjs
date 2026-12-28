@@ -1043,7 +1043,17 @@ const VIEWS = {
           if((await api('GET','/api/rp/state')).state.turn!==aTurn+(n===3?3:2))throw Error('incorrect turn '+n);
         }
         if(!await ev('actions[0] && actions[0]===actions[1] && actions[2]!==actions[1]'))throw Error('retry id');
-      } finally {await ev('window.fetch=window.realFetch;void 0');}
+        await ev(`window.actions=[];document.querySelector('#orange-input').value='刷新前的一句话'`);
+        await click('#btn-orange-send');
+        await waitFor(`actions.length===1 && !document.querySelector('#btn-orange-send').disabled`, 'lost before refresh');
+        const saved=await ev(`JSON.parse(sessionStorage.getItem('p1.pending-turn.v1'))`);
+        if(!saved || Object.keys(saved).sort().join(',')!=='commandId,epoch,projectId')throw Error('pending receipt fields');
+        await ev('window.peer?.close();window.oldTurn=true');
+        await send('Page.reload',{ignoreCache:true});
+        await waitFor(`!window.oldTurn && document.querySelector('#vn-toast')?.textContent.includes('已确认上次行动')`, 'confirmed receipt');
+        if(await ev(`sessionStorage.getItem('p1.pending-turn.v1')`))throw Error('receipt not cleared');
+        if((await api('GET','/api/rp/state')).state.turn!==aTurn+4)throw Error('reloaded twice');
+      } finally {await ev('if(window.realFetch)window.fetch=window.realFetch;void 0');}
     } finally {await ev('window.peer?.close()');}
   },
 };

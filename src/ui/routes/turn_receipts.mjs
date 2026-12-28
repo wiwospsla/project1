@@ -3,6 +3,14 @@ import {createHash,randomUUID} from 'node:crypto';
 export const runEpoch = ctx => ctx.getKv('rp_run_epoch') || 'initial';
 export const rotateEpoch = ctx => ctx.setKv('rp_run_epoch',randomUUID());
 
+export function lookupReceipt(ctx,projectId,headers) {
+  const commandId=headers?.['x-p1-receipt'];
+  if (!commandId || headers['x-p1-project']!==projectId || headers['x-p1-epoch']!==runEpoch(ctx)) return;
+  if (!/^[a-zA-Z0-9_-]{1,96}$/.test(commandId)) return;
+  const saved=ctx.getKv(JSON.stringify(['turn-receipt-v1',projectId,commandId]));
+  return saved?.receipt?.epoch===runEpoch(ctx) ? saved.receipt : null;
+}
+
 function digest(body) {
   const data = JSON.stringify(body,(_,v)=>{
     if (!v || typeof v!=='object' || Array.isArray(v)) return v;

@@ -1463,6 +1463,28 @@ function initOfflineToggle() {
   });
   syncOfflineBtn();
 }
+const receiptKey = 'p1.pending-turn.v1';
+function readPending() {
+  try {
+    const saved=JSON.parse(sessionStorage.getItem(receiptKey));
+    if (saved && [saved.projectId,saved.epoch,saved.commandId].every(v=>typeof v==='string' && /^[\w-]{1,96}$/.test(v))) return saved;
+  } catch {}
+}
+function clearPending(commandId) {
+  try { if (readPending()?.commandId===commandId) sessionStorage.removeItem(receiptKey); } catch {}
+}
+async function restoreStage() {
+  const saved=readPending();
+  const headers=saved ? {'X-P1-Project':saved.projectId,'X-P1-Epoch':saved.epoch,'X-P1-Receipt':saved.commandId} : {};
+  const view=await req('/api/rp/state',{cache:'no-store',headers});
+  renderRpState(view);
+  if (!saved || view.projectId!==saved.projectId || stageProject!==saved.projectId) return;
+  if (saved.epoch!==view.epoch) return clearPending(saved.commandId);
+  if (view.previousReceipt?.commandId===saved.commandId) {
+    clearPending(saved.commandId);
+    vnToast(`已确认上次行动 · 第 ${view.previousReceipt.turn} 回合`);
+  } else vnToast('暂未查到上次行动的回执，请核对进度后再操作。');
+}
 async function sendRpTurn(action = '', delta = {}) {
   const btn = $('btn-rp-send');
   const vnBtn = $('btn-orange-send');
@@ -1481,6 +1503,9 @@ async function sendRpTurn(action = '', delta = {}) {
     const signature = JSON.stringify([stageProject,input]);
     if (pendingTurn?.signature !== signature) pendingTurn = {signature,commandId:crypto.randomUUID()};
     const attempt = pendingTurn;
+    if (stageProject && stageEpoch) {
+      try { sessionStorage.setItem(receiptKey,JSON.stringify({projectId:stageProject,epoch:stageEpoch,commandId:attempt.commandId})); } catch {}
+    }
     const res = await fetch('/api/rp/turn', {
       method:'POST', headers:hdrs, body:JSON.stringify({...input,commandId:attempt.commandId}),
     });
@@ -1491,6 +1516,7 @@ async function sendRpTurn(action = '', delta = {}) {
     const view = r.replayed ? await req('/api/rp/state',{cache:'no-store'}) : r;
     if (view.projectId && view.projectId !== stageProject) throw new Error('原工程已提交，请切回查看。');
     renderRpState(view);
+    clearPending(attempt.commandId);
     if (pendingTurn === attempt) pendingTurn = null;
     if (r.storyPlan) window.dispatchEvent(new CustomEvent('p1:story-plan',{detail:r.storyPlan}));
     if ($('rp-free-input')?.value.trim() === action) $('rp-free-input').value = '';
@@ -1526,7 +1552,7 @@ function initRpMainline() {
       if (seq === branchRefresh && r?.ok) renderRpState(r);
     } catch (e) { vnToast(`分支画面同步失败：${e.message}`); }
   });
-  req('/api/rp/state', { cache: 'no-store' }).then((r) => { if (r?.ok) renderRpState(r); }).catch(() => {});
+  restoreStage().catch(()=>vnToast('读取舞台失败，请刷新核对进度。'));
   if ($('btn-preset-wind')) {
     onClick($('btn-preset-wind'), () => post('/api/rp/preset', { preset: 'windblume' }).then((r) => {
       renderRpState(r);

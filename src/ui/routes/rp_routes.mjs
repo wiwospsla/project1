@@ -14,7 +14,7 @@ import { callStructuredLlm } from '../../infrastructure/llm_gateway.mjs';
 import { storyStyle, chooseStyle } from './story_style.mjs';
 import { planScene, guardScene, renderLocal, privateAction } from '../../core/story_compass.mjs';
 
-import {checkTurn,persistReceipt,rotateEpoch,runEpoch} from './turn_receipts.mjs';
+import {checkTurn,persistReceipt,rotateEpoch,runEpoch,lookupReceipt} from './turn_receipts.mjs';
 const SAVE_SLOT_IDS = [0, 1, 2, 3];
 const runtimeKeys = {
   studio: 'unified_studio_state', story: 'story_process_state', oc: 'oc_mind_graph_state',
@@ -288,6 +288,7 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     const liveUi = buildLiveStageUi({ rpState, simState: simCur, storyProcess: spCur, turn: turnObj });
     return sendJson(response, 200, {
       ok: true, mode, projectId:activeProject(), preset: isDsmp ? 'dsmp_s2' : 'windblume',
+      previousReceipt:lookupReceipt(ctx,activeProject(),request.headers),
       state: rpState, phases: isDsmp ? DSMP_PHASES : [],
       inventoryDelta: lastNarrator?.inventoryDelta || [],
       locations: locs, npcs,
