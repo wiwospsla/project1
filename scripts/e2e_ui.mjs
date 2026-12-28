@@ -84,7 +84,7 @@ async function dismissSplash() {
 async function queueIntervention(text) {
   const ok = await ev(`(() => {
     const root = document.querySelector('#ss-card-host');
-    const inp = root && root.querySelector('input');
+    const inp = root && root.querySelector('#ss-wm-text');
     if (!inp) return false;
     inp.value = ${JSON.stringify(text)};
     inp.dispatchEvent(new Event('input', { bubbles: true }));
@@ -514,6 +514,36 @@ const VIEWS = {
   async world_model() {
     await openView('world_model');
     await waitFor('document.querySelector("#ss-card-host input")', 'wm input');
+    await click('#wm-mandate summary');
+    await waitFor(`document.querySelector('#wm-agency')?.value`, 'institution loaded');
+    const before=await api('GET','/api/world-model/hierarchy');
+    const read=()=>ev(`(()=>{
+      const subjectId=document.querySelector('#wm-agency').value;
+      const state=JSON.stringify([subjectId,document.querySelector('#wm-authorized').checked,
+        document.querySelector('#wm-duty').checked,document.querySelector('#wm-result').innerText]);
+      return {subjectId,state,actual:document.querySelector('#wm-decision')?.innerText || ''};
+    })()`);
+    const steps={'推演调令到期':'#wm-run','撤去地方授权':'#wm-authorized','恢复地方授权':'#wm-authorized','关闭地方承诺':'#wm-duty'};
+    const perform=async action=>{
+      if(!Object.hasOwn(steps,action))throw Error('unexpected mandate action');
+      await click(steps[action]);
+      await waitFor(`!!document.querySelector('#wm-decision')`,action);
+    };
+    if(process.env.P1_MANDATE_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_MANDATE_JOURNEY);
+      const receipt=await runPlayerJourney({read,perform});
+      if(!receipt.ok)throw Error(JSON.stringify(receipt));
+      console.log('mandate journey',receipt);
+    }else{
+      const expected=['地方继续履约','请求授权','地方继续履约','等待新调令'];
+      for(const [i,action] of Object.keys(steps).entries()){
+        await perform(action);
+        if((await read()).actual!==expected[i])throw Error(action);
+      }
+    }
+    const after=await api('GET','/api/world-model/hierarchy');
+    if(JSON.stringify(before.hierarchy)!==JSON.stringify(after.hierarchy))throw Error('mandate mutated world');
+    await click('#wm-mandate summary');
     await queueIntervention('全面禁酒令导致地下黑市抬头');
     await queueIntervention('北境粮车断供危机爆发');
     if (!(await clickCard('预览'))) throw new Error('预览 button not found');

@@ -643,6 +643,50 @@ function renderWorldModelPanel(panel, head, ctx) {
   const overview = el('div', { class: 'ss-note', id: 'ss-wm-overview' }, '尚未加载三层总览。');
   panel.append(overview);
 
+  const mandate=el('details',{class:'ss-panel',id:'wm-mandate'});
+  mandate.append(el('summary',{},'调令到期后，谁还会送粮？'),
+    el('p',{class:'ss-note'},'独立试演 · 首日调令有效，之后由地方决定。以下假设只用于对照，不改存档。'));
+  const institution=el('select',{id:'wm-agency',class:'ss-select','aria-label':'试演机构'});
+  const controls=el('div',{class:'ss-row'});
+  const result=el('div',{id:'wm-result',role:'status','aria-live':'polite'});
+  const start=el('button',{type:'button',id:'wm-run',class:'ss-btn'},'推演调令到期');
+  let requestId=0;
+  function field(id,title,type,value) {
+    const input=el('input',{type,id:`wm-${id}`});
+    if(type==='checkbox') input.checked=value;
+    else {input.min='0';input.max='1000000';input.value=value;input.style.width='6em';}
+    const label=el('label',{},title+' ');
+    label.append(input);controls.append(label);
+    input.onchange=run;
+    return input;
+  }
+  const duty=field('duty','地方有长期承诺','checkbox',true);
+  const authorized=field('authorized','地方有调配权','checkbox',true);
+  const stock=field('stock','库存（箱）','number',8);
+  const demand=field('demand','每日需求','number',4);
+  const capacity=field('capacity','每日运力','number',4);
+  async function run(){
+    const ticket=++requestId;
+    const subjectId=institution.value;
+    result.replaceChildren();
+    if(!subjectId){result.textContent='当前世界没有可用机构。';return;}
+    if([stock,demand,capacity].some(n=>!n.value || !n.validity.valid)){
+      result.textContent='请填写 0 到 1000000 之间的整数。';return;
+    }
+    result.textContent='推演中…';
+    try {
+      const r=await wmFetch('POST','/api/world-model/mandate',{subjectId,duty:duty.checked,authorized:authorized.checked,
+        stock:+stock.value,demand:+demand.value,capacity:+capacity.value});
+      if(ticket!==requestId)return;
+      if(!r.ok || r.data.subjectId!==subjectId)throw Error();
+      const days=r.data.steps;
+      result.replaceChildren(el('strong',{},`${r.data.label} · 次日 `),el('strong',{id:'wm-decision'},days[1].decision));
+      for(const d of days)result.append(el('div',{class:'ss-note'},
+        `第 ${d.day} 天 · ${d.decision} · 发出 ${d.sent} 箱，余 ${d.remaining} 箱，当日缺口 ${d.shortfall} 箱`));
+    }catch{if(ticket===requestId)result.textContent='未能推演，请刷新机构列表后重试。';}
+  }
+  start.onclick=run;institution.onchange=run;
+  mandate.append(institution,controls,start,result);panel.append(mandate);
   const povSel = el('select', { class: 'ss-select', id: 'ss-wm-node' });
   let hierTick = null;
 
@@ -656,6 +700,13 @@ function renderWorldModelPanel(panel, head, ctx) {
       hierTick = h.invariants?.simTick ?? null;
       overview.textContent = `Micro ${h.micro.nodes.length} 节点 · Meso ${mesoKinds} 类 · Macro 1 摘要（张力 ${h.macro.macroTension} / 秩序 ${h.macro.macroOrder} / 压力 ${h.macro.macroStress}）`
         + ` ｜ 压缩比 ${h.compressionRatio} ｜ 守恒压力总和 ${h.invariants.totalPressureSum} ｜ 当前拍 ${hierTick}`;
+      const previous=institution.value;
+      const agencies=h.micro.nodes.filter(n=>n.kind==='institution');
+      institution.replaceChildren(...agencies.map(n=>el('option',{value:n.id},n.label || n.id)));
+      if(agencies.some(n=>n.id===previous))institution.value=previous;
+      start.disabled=!agencies.length;
+      requestId++;
+      result.textContent=agencies.length?'选择机构后试演三天。':'请先在世界中添加机构。';
       const keep = povSel.value;
       povSel.replaceChildren();
       h.micro.nodes.forEach((n) => povSel.append(el('option', { value: n.id }, `${n.label || n.id}（${n.kind} · 压力${n.pressure}）`)));

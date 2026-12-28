@@ -8,6 +8,7 @@ import {
 } from '../../core/world_sim_plus.mjs';
 import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { predictHierarchy } from '../../core/timescale_engine.mjs';
+import { previewMandate } from '../../core/world_retention.mjs';
 import { applyMacroConstraints } from '../../core/oc_mind_engine.mjs';
 import { routeResidualToWake } from '../../core/emergence_engine.mjs';
 import { redactSecrets } from '../../infrastructure/security_guards.mjs';
@@ -193,6 +194,12 @@ export async function handleWorldModelRoute({ method, pathname, request, respons
     return true;
   }
 
+  if (method === 'POST' && pathname === '/api/world-model/mandate') {
+    const input=await readBody(request);
+    const result=previewMandate(getKv('world_sim_plus_state') || createDefaultWorldSim(),input);
+    sendJson(response,result.ok?200:400,result);
+    return true;
+  }
   if (method === 'POST' && pathname === '/api/world-model/predict') {
     const body = await readBody(request, true);
     const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
