@@ -1,6 +1,6 @@
 import { DEFAULT_LOCATIONS, companionIdentity } from './rp_engine.mjs';
 import { DSMP_LOCATIONS } from './presets.mjs';
-import { lifeWorld } from './life.mjs';
+import { lifeWorld, trainingStatus } from './life.mjs';
 import { matchIdentity } from './actor_identity.mjs';
 
 export const timeSlots = ['default','morning','afternoon','dusk','night'];
@@ -104,7 +104,7 @@ export function indexSubjects(studio,rp,slots,portraitSlotFor) {
     const actor = graph.get(key('actor',a.id));
     const sc = occupants.get(a.id);
     mode(actor,'私下交谈',{'所在地点':sc,'同场交谈对象':sc?.occupants.some(id=>id!==a.id && s.actors[id])});
-    mode(actor,'安排训练',{'所在地点':sc,'体力恢复':a.dynamics.stocks[`${a.id}.fatigue`]?.value < 65});
+    actor.modes.push({label:'安排训练',available:true,missing:[],...trainingStatus(s,a,sc)});
     for (const id of Object.keys(a.relations || {})) relate(actor,graph.get(key('actor',id)),'关系','关联人物');
   }
   // Only unique names identify a possible mention. No narrative fact or participation is inferred.

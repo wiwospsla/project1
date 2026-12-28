@@ -56,6 +56,22 @@ function requestView(request, scene, scenes) {
   return { ...request, delay };
 }
 
+function lifePriority(card, scene) {
+  const request = card.life?.request;
+  return {
+    tired:stock(card,'fatigue') >= 65,
+    investigate:!!scene && request?.status === 'pending' && request.sceneId === scene.id,
+  };
+}
+
+export function trainingStatus(state, card, scene) {
+  const { tired, investigate } = lifePriority(card,scene);
+  const waiting = waitingFor(state);
+  const delay = waiting || (!scene ? '等待入场' : tired ? '先休息，恢复体力后再练' : investigate ? '先完成当前地点的委托' : '');
+  const planned = card.life?.plan === 'train';
+  return { planned, ready:!delay, delay, detail:`${planned ? '已安排' : '可安排'} · ${delay || '下一刻训练'}` };
+}
+
 export function lifeSnapshot(s, rp) {
   const people = Object.entries(rp.relationships || {}).map(([id,n]) => ({...n,id}));
   const cards = Object.values(s.actors);
@@ -68,7 +84,7 @@ export function lifeSnapshot(s, rp) {
       activity:a.life?.activity || '自由活动', reason:a.life?.reason || '还没有安排', plan:a.life?.plan || 'auto',
       practice:a.life?.practice || 0, lifeLog:a.life?.log || [], fatigue:stock(a,'fatigue'), safety:stock(a,'safety'),
       arousal:stock(a,'arousal'), relations:{ player:a.relations.player }, linkedOcId:n?.id || null, skills:a.skills,
-      request:requestView(a.life?.request,scene,s.scenes),
+      training:trainingStatus(s,a,scene), request:requestView(a.life?.request,scene,s.scenes),
       memories: n ? companionView({...rp, companion:n.name}).history
         .filter(h => h.witness === n.id && h.role === 'narrator' && !h.obsolete)
         .slice(-6).map(h => ({turn:h.turn, text:h.content})) : [] };
@@ -132,9 +148,8 @@ export function lifeAction(state, body) {
       const card = actors[id];
       if (!card || card.life?.lastTick === tick) continue;
       let request = card.life?.request;
-      const investigate = request?.status === 'pending' && request.sceneId === sc.id;
+      const { tired, investigate } = lifePriority(card,sc);
       const plan = investigate ? 'observe' : card.life?.plan || 'auto';
-      const tired = stock(card,'fatigue') >= 65;
       const routine = routines.find(([pattern]) => pattern.test(card.archetype));
       const schedule = routine?.[1] || ['work','train','observe','rest'];
       const job = tired ? 'rest' : plan !== 'auto' ? plan : alert ? 'observe' : schedule[(tick - 1) % schedule.length];

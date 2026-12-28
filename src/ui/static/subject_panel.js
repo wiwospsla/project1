@@ -361,7 +361,7 @@
         for (const mode of s.modes) {
           const line = el('div', 'sp-mode');
           line.append(el('strong', '', mode.label), el('span', mode.available ? 'sp-effective' : 'sp-missing',
-            mode.available ? '可用' : mode.missing?.length ? `缺少 ${mode.missing.join('、')}` : '暂不可用'));
+            mode.detail || (mode.available ? '可用' : mode.missing?.length ? `缺少 ${mode.missing.join('、')}` : '暂不可用')));
           body.append(line);
         }
       }

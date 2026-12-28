@@ -331,7 +331,7 @@ const VIEWS = {
     await click('#orange-speaker');
     await waitFor(`document.querySelector('#life-panel[open] .life-profile h3')?.textContent==='温迪'`, 'companion life');
     await click('[data-life-plan="train"]');
-    await waitFor(`document.querySelector('#life-panel').innerText.includes('下一拍：训练') || document.querySelector('#life-panel').innerText.includes('下一拍：练习')`, 'plan');
+    await waitFor(`document.querySelector('#life-panel').innerText.includes('训练已安排 · 下一刻训练')`, 'plan');
     await click('#life-step');
     await waitFor(`document.querySelector('.life-entry')?.innerText.includes('练习')`, 'training');
     await click('[data-life-interact="tend_quiet"]');

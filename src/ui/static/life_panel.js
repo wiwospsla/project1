@@ -254,7 +254,8 @@ function startLifePanel() {
     const meta = [a.id === state.companionId ? '同行' : '', text(a.role), text(a.location)].filter(Boolean);
     intro.append(node('small', '', meta.join('  ·  ')), node('h3', '', text(a.name)),
       node('strong', '', Object.hasOwn(planNames, a.activity) ? planNames[a.activity] : text(a.activity)));
-    if (text(a.reason)) intro.append(node('p', '', text(a.reason)));
+    if (a.training?.planned) intro.append(node('p', '', `训练${a.training.detail}`));
+    else if (text(a.reason)) intro.append(node('p', '', text(a.reason)));
     const skills = list(a.skills).map(s => text(s.name) || text(s.label) || text(s)).filter(Boolean);
     if (skills.length) intro.append(node('p', '', `技能 · ${skills.join('、')}`));
     if (text(a.practice)) intro.append(node('p', '', `练习 · ${text(a.practice)}`));
