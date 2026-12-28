@@ -32,8 +32,10 @@ export async function callStructuredLlm({
   if (!Array.isArray(messages) || messages.length === 0) return fail(0, 'NO_MESSAGES', 'messages required');
   try {
     const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, ...extraHeaders };
-    const res = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/v1/chat/completions`, {
-      method: 'POST',
+    const base = baseUrl.trim().replace(/\/+$/, '');
+    const endpoint = base.endsWith('/v1') ? base : `${base}/v1`;
+    const res = await fetchImpl(`${endpoint}/chat/completions`, {
+      method: 'POST', redirect: 'error',
       headers,
       body: JSON.stringify({ model, messages, max_tokens: maxTokens, temperature }),
       signal: AbortSignal.timeout(timeoutMs),

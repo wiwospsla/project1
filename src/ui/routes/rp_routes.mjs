@@ -1,17 +1,104 @@
 import { DEFAULT_LOCATIONS, DEFAULT_NPCS, createRpWorldState, retrieveActiveLore, buildRpPrompt, parseRpTurnOutput,
-  synthesizeLocalFallbackTurn, applyRpTurn } from '../../core/rp_engine.mjs';
+  synthesizeLocalFallbackTurn, applyRpTurn, companionIdentity, companionView, resolveTurnAudience } from '../../core/rp_engine.mjs';
 import { createDefaultWorldSim, projectNodeFocus } from '../../core/world_sim_plus.mjs';
 import { redactSecrets } from '../../infrastructure/security_guards.mjs';
 import { createStoryProcessState } from '../../core/story_process.mjs';
 import { buildLiveStageUi } from '../../core/live_ui_schema.mjs';
 import { DSMP_LOCATIONS, DSMP_NPCS, DSMP_PHASES, createDsmpRpState, createDsmpSimNodes } from '../../core/presets.mjs';
 import { runGearBusTurn } from '../../core/gear_bus.mjs';
-import { createDefaultOcGraph, summarizeOcGraphForSteering } from '../../core/oc_mind_engine.mjs';
+import { createDefaultOcGraph } from '../../core/oc_mind_engine.mjs';
 import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { compileStudioSteeringForRp, syncRpTurnIntoStudio } from '../../core/studio_rp_bridge.mjs';
 import { callStructuredLlm } from '../../infrastructure/llm_gateway.mjs';
 
+import { storyStyle, chooseStyle } from './story_style.mjs';
+import { planScene, guardScene, renderLocal, privateAction } from '../../core/story_compass.mjs';
+
 const SAVE_SLOT_IDS = [0, 1, 2, 3];
+const runtimeKeys = {
+  studio: 'unified_studio_state', story: 'story_process_state', oc: 'oc_mind_graph_state',
+  emergence: 'emergence_state', director: 'director_state', trust: 'director_trust', gear: 'gear_bus_state',
+  festival: 'festival_state', duel: 'duel_state', settlement: 'last_settlement', daily: 'daily_rhythm_state',
+};
+function snapshot(ctx, rpState, simState) {
+  const preset = rpState.preset || 'windblume';
+  const world = {
+    ...ctx.getSideRuntime(),
+    studio: ctx.getKv(runtimeKeys.studio) || createEmptyStudioState(),
+    story: ctx.getKv(runtimeKeys.story) || createStoryProcessState(preset), oc: ctx.getOcGraph(preset),
+    emergence: ctx.getEmergence(), director: ctx.getDirectorState(), trust: ctx.getTrustBelief(), gear: ctx.getGearState(),
+  };
+  return { rpState, simState, world };
+}
+function withoutEncounters(studio) {
+  return { ...studio, activeGamelet: null, pendingGamelets: [] };
+}
+export function captureBranch(ctx) {
+  const rp = ctx.getKv('rp_mainline_state') || createRpWorldState();
+  const frame = snapshot(ctx, rp, ctx.getKv('world_sim_plus_state') || createDefaultWorldSim());
+  delete frame.world.studio;
+  frame.rpState = { ...rp, lorebook: rp.lorebook.filter(l => l.origin === 'branch') };
+  return frame;
+}
+
+export function restoreBranch(ctx, frame, studio, history) {
+  const live = ctx.getKv('rp_mainline_state') || createRpWorldState();
+  if ((live.preset || 'windblume') !== (frame.rpState.preset || 'windblume')) return 'BRANCH_PRESET_MISMATCH';
+  const shared = live.lorebook.filter(l => l.origin !== 'branch');
+  const ids = new Set(shared.map(l => l.id));
+  const local = frame.rpState.lorebook.map(l => {
+    let id = l.id;
+    while (ids.has(id)) id = `b_${id}`;
+    ids.add(id);
+    return { ...l, id };
+  });
+  const rpState = { ...frame.rpState, lorebook: [...shared, ...local] };
+  const world = { ...frame.world, studio: { ...studio, storyProcess: frame.world.story } };
+  commitWorld(ctx, { ...frame, rpState, world }, [], { history, auto: true });
+  return null;
+}
+
+export function normalizeSavedWorld(ctx, world) {
+  const missing = ['festival', 'duel', 'daily', 'settlement'].some(k => !Object.hasOwn(world, k));
+  return missing ? { ...ctx.freshRpRuntime(), ...world } : world;
+}
+
+function commitWorld(ctx, frame, undo, { resetHistory = false, auto = false, history } = {}) {
+  const { rpState, simState, world } = frame;
+  const revision = Number(ctx.getKv(runtimeKeys.studio)?.studioRev || 0) + 1;
+  const next = { ...normalizeSavedWorld(ctx, world), studio: { ...world.studio, studioRev: revision } };
+  ctx.transaction(() => {
+    ctx.setKv('rp_mainline_state', rpState);
+    ctx.setKv('world_sim_plus_state', simState);
+    for (const [field, key] of Object.entries(runtimeKeys)) ctx.setKv(key, next[field]);
+    const index = undo.map((item, i) => {
+      if (typeof item === 'string') return item;
+      const key = `rp_frame_${revision}_${i}`;
+      ctx.setKv(key, item);
+      return key;
+    });
+    for (const old of ctx.getKv('rp_undo_stack', [])) {
+      if (typeof old === 'string' && /^rp_frame_\d+_\d+$/.test(old) && !index.includes(old)) {
+        ctx.db.prepare('DELETE FROM rp_kv WHERE key = ?').run(old);
+      }
+    }
+    ctx.setKv('rp_undo_stack', index);
+    ctx.setKv('rp_undo_revision', revision);
+    if (history) ctx.setKv('unified_studio_history', history);
+    else if (resetHistory) ctx.setKv('unified_studio_history', { undo: [], redo: [] });
+    if (auto) ctx.setKv('rp_quicksave_0', { ...buildSaveSlotRecord(0, rpState, simState, new Date().toISOString()), world: next });
+  });
+  ctx.syncRpRuntime(next);
+}
+function loadFrame(ctx, saved, undo) {
+  const { rpState } = saved;
+  const preset = rpState.preset || 'windblume';
+  const simState = saved.simState || (preset === 'dsmp_s2' ? { ...createDsmpSimNodes(), tick: 0, log: [] } : createDefaultWorldSim());
+  const world = saved.world || { ...ctx.freshRpRuntime(), story: createStoryProcessState(preset),
+    oc: createDefaultOcGraph(preset), studio: withoutEncounters(ctx.getKv(runtimeKeys.studio) || createEmptyStudioState()) };
+  commitWorld(ctx, { rpState, simState, world }, undo, { resetHistory: true, auto: true });
+  return { story: world.story, simState };
+}
 const SLOT_SUMMARY_MAX = 80;
 
 function summarizeRpNarration(rpState) {
@@ -57,7 +144,8 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
   if (!pathname.startsWith('/api/rp/')) return false;
   const { diag, readBody, getKv, setKv, getOcGraph, resolveStageVisuals, nextTraceId } = ctx;
   const { getEmergence, getDirectorState, getTrustBelief, getFestivalState, getDuelState, getGearState } = ctx;
-  const { saveEmergence, saveDirector, saveGear } = ctx;
+  const undoStack = () => getKv('rp_undo_revision') === getKv(runtimeKeys.studio)?.studioRev
+    ? getKv('rp_undo_stack', []) : [];
   // Handlers below reply via 'return sendJson(...)'; make that signal handled.
   const sendJson = (res, status, payload) => { ctx.sendJson(res, status, payload); return true; };
 
@@ -76,7 +164,7 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     const simState = getKv('world_sim_plus_state') || createDefaultWorldSim();
     const savedAt = new Date().toISOString();
     const record = buildSaveSlotRecord(slot, rpState, simState, savedAt);
-    setKv(`rp_quicksave_${slot}`, record);
+    setKv(`rp_quicksave_${slot}`, { ...record, world: snapshot(ctx, rpState, simState).world });
     return sendJson(response, 200, {
       ok: true, slot, isAuto: slot === 0, savedTurn: record.savedTurn, scene: record.scene,
       slotTime: record.slotTime, preset: record.preset, companion: record.companion,
@@ -92,11 +180,8 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     }
     const saved = getKv(`rp_quicksave_${slot}`);
     if (!saved?.rpState) return sendJson(response, 404, { ok: false, code: 'EMPTY_SAVE_SLOT' });
-    setKv('rp_mainline_state', saved.rpState);
-    if (saved.simState) setKv('world_sim_plus_state', saved.simState);
-    const spCur = getKv('story_process_state') || createStoryProcessState(saved.rpState.preset === 'dsmp_s2' ? 'dsmp_s2' : 'windblume');
+    const { story: spCur, simState: simCur } = loadFrame(ctx, saved, []);
     const rpState = saved.rpState;
-    const simCur = saved.simState || createDefaultWorldSim();
     const lastNarr = [...(rpState.history || [])].reverse().find((h) => h.role === 'narrator');
     const turnObj = lastNarr ? { speaker: lastNarr.speaker, narration: lastNarr.content,
       choices: lastNarr.choices || [], mode: lastNarr.mode } : null;
@@ -111,17 +196,13 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
   }
 
   if (method === 'POST' && pathname === '/api/rp/undo') {
-    const rpState = getKv('rp_mainline_state');
-    if (!rpState || !Array.isArray(rpState.history) || rpState.history.length === 0) {
-      return sendJson(response, 400, { ok: false, code: 'NOTHING_TO_UNDO' });
-    }
-    const hist = [...rpState.history];
-    if (hist.at(-1)?.role === 'narrator') hist.pop();
-    if (hist.at(-1)?.role === 'player') hist.pop();
-    const nextRp = { ...rpState, history: hist, turn: Math.max(0, hist.filter((h) => h.role === 'narrator').length) };
-    setKv('rp_mainline_state', nextRp);
-    const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
-    const spCur = getKv('story_process_state') || createStoryProcessState(nextRp.preset === 'dsmp_s2' ? 'dsmp_s2' : 'windblume');
+    const undo = undoStack();
+    const ref = undo.pop();
+    const frame = typeof ref === 'string' ? getKv(ref) : ref;
+    if (!frame) return sendJson(response, 400, { ok: false, code: 'NOTHING_TO_UNDO' });
+    const nextRp = frame.rpState;
+    const hist = nextRp.history;
+    const { story: spCur, simState: simCur } = loadFrame(ctx, frame, undo);
     const lastNarr = [...hist].reverse().find((h) => h.role === 'narrator');
     const turnObj = lastNarr ? { speaker: lastNarr.speaker, narration: lastNarr.content,
       choices: lastNarr.choices || [], mode: lastNarr.mode } : null;
@@ -156,10 +237,9 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     }
     const nextSp = createStoryProcessState(presetId === 'dsmp_s2' ? 'dsmp_s2' : 'windblume');
     const nextOcGraph = createDefaultOcGraph(presetId === 'dsmp_s2' ? 'dsmp_s2' : 'windblume');
-    setKv('rp_mainline_state', fresh);
-    setKv('world_sim_plus_state', nextSim);
-    setKv('story_process_state', nextSp);
-    setKv('oc_mind_graph_state', nextOcGraph);
+    const world = { ...ctx.freshRpRuntime(), story: nextSp, oc: nextOcGraph,
+      studio: withoutEncounters(getKv('unified_studio_state') || createEmptyStudioState()) };
+    commitWorld(ctx, { rpState: fresh, simState: nextSim, world }, [], { resetHistory: true });
     const lastNarr = [...(fresh.history || [])].reverse().find((h) => h.role === 'narrator');
     const turnObj = lastNarr ? {
       speaker: lastNarr.speaker, narration: lastNarr.content,
@@ -236,17 +316,34 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
 
   if (method === 'POST' && pathname === '/api/rp/lore') {
     const body = await readBody(request);
-    const cur = createRpWorldState(getKv('rp_mainline_state') || {});
+    const cur = getKv('rp_mainline_state') || createRpWorldState();
     const keys = Array.isArray(body?.keys)
       ? body.keys.map((k) => String(k || '').trim()).filter(Boolean)
       : String(body?.keys || '').split(/[,，\s]+/).map((k) => k.trim()).filter(Boolean);
     const content = String(body?.content || '').trim().slice(0, 400);
     if (!keys.length || !content) return sendJson(response, 400, { ok: false, code: 'INVALID_LORE_ENTRY' });
-    const id = String(body?.id || `lore_${cur.lorebook.length + 1}`).trim().slice(0, 48);
-    const nextLore = [...cur.lorebook.filter((l) => l.id !== id), { id, keys, content }].slice(-40);
-    const nextState = createRpWorldState({ ...cur, lorebook: nextLore });
+    const usedIds = new Set(cur.lorebook.map(l => l.id));
+    let index = cur.lorebook.length + 1;
+    while (usedIds.has(`lore_${index}`)) index++;
+    const id = String(body?.id || '').trim().slice(0, 48) || `lore_${index}`;
+    const prior = cur.lorebook.find(l => l.id === id);
+    const visibility = body.visibility ?? prior?.visibility ?? 'public';
+    const actorId = visibility === 'actor' ? String(body.actorId ?? prior?.actorId ?? '') : '';
+    if (!['public', 'actor', 'author'].includes(visibility) || (visibility === 'actor' && !Object.hasOwn(cur.relationships, actorId))) {
+      return sendJson(response, 400, { ok: false, code: 'INVALID_LORE_AUDIENCE' });
+    }
+    const origin = body.origin ?? prior?.origin ?? 'background';
+    const source = String(body.source ?? prior?.source ?? '').trim().slice(0, 160);
+    if (!['background', 'canon', 'hypothesis', 'branch'].includes(origin) || (origin === 'canon' && !source)) {
+      return sendJson(response, 400, { ok: false, code: 'INVALID_LORE_ORIGIN' });
+    }
+    const factId = String(body.factId ?? prior?.factId ?? '').trim();
+    if (factId.length > 96) return sendJson(response, 400, { ok: false, code: 'INVALID_FACT_ID' });
+    const entry = { id, keys, content, visibility, actorId, origin, source, factId };
+    const nextLore = prior ? cur.lorebook.map(l => l.id === id ? entry : l) : [...cur.lorebook, entry];
+    const nextState = { ...cur, lorebook: nextLore };
     setKv('rp_mainline_state', nextState);
-    return sendJson(response, 200, { ok: true, entry: { id, keys, content }, state: nextState });
+    return sendJson(response, 200, { ok: true, entry, state: nextState });
   }
 
   if (method === 'POST' && pathname === '/api/rp/reset') {
@@ -284,8 +381,10 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     const playerAction = typeof body?.action === 'string' ? body.action.trim() : '';
     const delta = body?.delta && typeof body.delta === 'object' ? body.delta : {};
     // Low-compute deterministic Gear Bus runs BEFORE the LLM so all existing engines co-drive the turn.
+    const audience = resolveTurnAudience(cur, playerAction);
+    const companionId = companionIdentity(audience);
     const bus = runGearBusTurn({
-      rpState: cur,
+      rpState: audience,
       simState: simCur,
       emergenceState,
       directorState,
@@ -294,9 +393,16 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       duelState,
       gearState,
       playerAction,
-      actorId: body?.actorId || '',
+      actorId: companionId,
     });
-    const prompt = buildRpPrompt(cur, playerAction, bus.simState || simCur);
+    const view = companionView(audience);
+    const profile = storyStyle(ctx,cur);
+    const style = chooseStyle(body.storyStyle,profile);
+    const plan = planScene({view,action:playerAction,style});
+    const privateMove = privateAction(playerAction);
+    const visibleAction = privateMove ? '玩家没有公开这次行动的细节。' : playerAction;
+    const safeView = { ...view, inventory:[], history:view.history.filter(h=>!privateAction(h.content)) };
+    const prompt = buildRpPrompt(safeView, visibleAction);
     if (isDsmp && prompt[0]?.role === 'system') {
       const ph = DSMP_PHASES[cur.phaseIndex ?? 0] || DSMP_PHASES[0];
       prompt[0] = {
@@ -308,23 +414,30 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     // Apply unified gear steering block (Story Grid / BDI / switches / event page / Studio / External Ego).
     const rawStudio = getKv('unified_studio_state', null) || createEmptyStudioState();
     const studioCur = { ...rawStudio, storyProcess: spCur, preset: isDsmp ? 'dsmp_s2' : 'windblume' };
-    const studioSteer = compileStudioSteeringForRp(studioCur);
-    const ocDigest = summarizeOcGraphForSteering(getOcGraph(), body?.actorId || cur.companion || '');
-    if (prompt[0]?.role === 'system' && bus.compactSteeringBlock) {
-      const extraParts = [bus.compactSteeringBlock, ocDigest, studioSteer].filter(Boolean);
+    const studioSteer = compileStudioSteeringForRp(studioCur, { rpState: audience, locations: locs });
+    const speaker = spCur.characters?.[companionId];
+    const role = speaker && speaker.name === audience.companion
+      ? `当前角色 ${speaker.name} · 立场 ${speaker.philosophy} · 信念 ${speaker.belief.join('；')} · 意图 ${speaker.intention}` : '';
+    const oc = getOcGraph()?.nodes?.filter(n => n.kind === 'oc' && n.id === companionId && n.label === audience.companion) || [];
+    const ocDigest = oc.length === 1 ? `当前角色防御方式 ${oc[0].defense}` : '';
+    const baseVersion = ctx.getRuntimeVersion();
+    if (prompt[0]?.role === 'system') {
+      const extraParts = [role, ocDigest, studioSteer, plan.steering, ...(spCur.authorOverrides || [])].filter(Boolean);
       prompt[0] = { role: 'system', content: `${prompt[0].content}\n${extraParts.join('\n')}` };
     }
-    const activeLore = retrieveActiveLore(cur.lorebook, [playerAction, ...cur.history.slice(-2).map((h) => h.content)]);
+    const recent = companionView(audience).history.slice(-2).map(h => h.content);
+    const activeLore = retrieveActiveLore(cur.lorebook, [playerAction, ...recent]);
     const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
     const llmKey = process.env.P1_LLM_API_KEY || '';
-    const llmModel = process.env.P1_LLM_MODEL || 'gemini-4-hydrogen';
+    const llmModel = process.env.P1_LLM_MODEL || 'gemini-helium';
     let turnResult = null;
     let mode = 'offline_fallback';
     let llmError = null;
     const authHdr = typeof request.headers.authorization === 'string' && request.headers.authorization.trim()
       ? request.headers.authorization.trim()
       : (llmKey ? `Bearer ${llmKey}` : '');
-    const targetBase = typeof body?.llmBaseUrl === 'string' && /^https?:\/\//.test(body.llmBaseUrl)
+    const custom = Boolean(request.headers.authorization?.trim());
+    const targetBase = custom && typeof body?.llmBaseUrl === 'string' && /^https?:\/\//.test(body.llmBaseUrl)
       ? body.llmBaseUrl.replace(/\/+$/, '') : llmBase;
     const llmTimeout = Math.min(30000, Math.max(1000,
       Number(body?.timeoutMs) || Number(process.env.P1_RP_LLM_TIMEOUT_MS) || 4500));
@@ -343,7 +456,8 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       });
       if (llmRes.ok || llmRes.errorCode === 'EMPTY_CONTENT') {
         const parsed = parseRpTurnOutput(llmRes.content);
-        if (parsed.ok) { turnResult = parsed; mode = 'llm_live'; }
+        if (parsed.ok && !guardScene(plan,parsed)) llmError = 'STORY_BOUNDARY';
+        else if (parsed.ok) { turnResult = parsed; mode = 'llm_live'; }
         else llmError = parsed.code;
       } else {
         llmError = redactSecrets(llmRes.errorCode === 'NETWORK_ERROR' ? llmRes.errorMessage : llmRes.errorCode);
@@ -356,6 +470,18 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     if (!turnResult) {
       turnResult = synthesizeLocalFallbackTurn(cur, playerAction);
       mode = 'offline_fallback';
+    }
+    if (audience !== cur && (turnResult.speaker !== audience.companion || turnResult.companion !== audience.companion)) {
+      if (turnResult.speaker && turnResult.speaker !== audience.companion) {
+        turnResult = synthesizeLocalFallbackTurn(cur, playerAction);
+        llmError = 'SPEAKER_MISMATCH';
+        mode = 'offline_fallback';
+      }
+      turnResult = { ...turnResult, companion: audience.companion, speaker: audience.companion };
+    }
+    if (mode === 'offline_fallback') {
+      if (privateMove) turnResult = {...turnResult,narration:'四周依然如常。',memoryAdd:'',promiseAdd:'',usedLore:[]};
+      turnResult = renderLocal(plan,turnResult);
     }
     const rawNext = applyRpTurn(cur, { playerAction, delta, turnResult, mode });
     // Guard against LLM returning a scene ID from the wrong preset (e.g. favonius_hq inside dsmp_s2).
@@ -370,22 +496,19 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       phaseIndex: nextPhaseIdx,
       phaseLabel: DSMP_PHASES[nextPhaseIdx].label,
     } : { ...rawNext, scene: safeScene };
-    setKv('rp_mainline_state', nextState);
-    // Slot 0 autosave: best-effort only so a storage hiccup can never fail a turn.
-    try {
-      const autoSim = bus.simState || simCur;
-      setKv('rp_quicksave_0', buildSaveSlotRecord(0, nextState, autoSim, new Date().toISOString()));
-    } catch { /* autosave is best-effort */ }
-    if (bus.simState) setKv('world_sim_plus_state', bus.simState);
-    if (bus.emergenceState) saveEmergence(bus.emergenceState);
-    if (bus.directorState) saveDirector(bus.directorState, trustBelief);
-    saveGear(bus.gearState);
+    if (baseVersion !== ctx.getRuntimeVersion()) {
+      return sendJson(response, 409, { ok: false, code: 'STALE_RP_TURN' });
+    }
+    const before = snapshot(ctx, cur, simCur);
     const studioSync = syncRpTurnIntoStudio(studioCur, {
-      playerAction,
+      rpState: nextState, locations: locs, playerAction:visibleAction,
       delta,
-      note: playerAction || turnResult?.narration?.slice(0, 48) || '',
+      note: visibleAction || turnResult?.narration?.slice(0, 48) || '',
     });
-    if (studioSync.ok && studioSync.state) setKv('unified_studio_state', studioSync.state);
+    const world = { ...before.world, studio: studioSync.state || rawStudio, gear: bus.gearState,
+      director: bus.directorState || directorState, emergence: bus.emergenceState || emergenceState };
+    const undo = [...undoStack().slice(-9), before];
+    commitWorld(ctx, { rpState: nextState, simState: bus.simState || simCur, world }, undo, { auto: true });
     const lastHist = nextState.history[nextState.history.length - 1];
     const liveUi = buildLiveStageUi({
       rpState: nextState, simState: bus.simState || simCur, storyProcess: spCur, turn: turnResult,
@@ -393,12 +516,14 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     return sendJson(response, 200, {
       ok: true, mode, preset: isDsmp ? 'dsmp_s2' : 'windblume',
       llmError, turn: turnResult, state: nextState, phases: isDsmp ? DSMP_PHASES : [],
+      storyPlan: { phase:plan.phase, reason:plan.reason, choices:plan.choices, selected:plan.selected },
       inventoryDelta: lastHist?.inventoryDelta || [],
       activeLore, locations: locs, npcs,
       liveUi,
       gearTrace: bus.gearTrace,
       studioSync: {
         interactionId: studioSync.interactionId,
+        unbound: studioSync.unbound || [],
         triggeredCount: studioSync.triggered?.length || 0,
         egoFired: studioSync.egoFired || 0,
         topAnchor: studioSync.state?.lastResult?.topAnchor || 'steady_state',

@@ -28,11 +28,43 @@ function inferInteractionId(action = '', delta = {}) {
   return null;
 }
 
-export function compileStudioSteeringForRp(studioState) {
+import { matchIdentity } from './actor_identity.mjs';
+
+function playerView(studio, rp, locations) {
+  if (!rp) return studio;
+  const match = (cards, id, name) => {
+    if (id && Object.hasOwn(cards, id)) return id;
+    const exact = Object.values(cards).filter(c => name && c.name === name);
+    return exact.length === 1 ? exact[0].id : null;
+  };
+  const actors = Object.entries(rp.relationships || {}).filter(([, a]) => a.name === rp.companion);
+  const actorId = actors.length === 1 ? actors[0][0] : null;
+  const scene = locations?.find(l => l.id === rp.scene);
+  const cards = Object.values(studio.actors || {});
+  const candidates = Object.entries(rp.relationships || {}).map(([id, a]) => ({ id, name: a.name }));
+  const owner = actorId ? cards.find(a => matchIdentity(a, cards, candidates)?.id === actorId)?.id
+    : !actors.length ? match(studio.actors, null, rp.companion) : null;
+  return { ...studio, activeActorId: owner || null,
+    activeSceneId: match(studio.scenes, rp.scene, scene?.name) };
+}
+
+export function compileStudioSteeringForRp(studioState, { rpState, locations } = {}) {
   if (!studioState || studioState.schema !== 'p1.studio_state.v1') return '';
-  const actor = studioState.actors?.[studioState.activeActorId] || Object.values(studioState.actors || {})[0];
-  const scene = studioState.scenes?.[studioState.activeSceneId] || Object.values(studioState.scenes || {})[0];
-  if (!actor) return '';
+  studioState = playerView(studioState, rpState, locations);
+  const actor = studioState.actors?.[studioState.activeActorId];
+  const scene = studioState.scenes?.[studioState.activeSceneId] || null;
+  if (!actor) return rpState ? '' : compileCubeSteeringLines(studioState) || '';
+  if (rpState) {
+    const pov = projectActorPov(actor, scene);
+    const g = studioState.activeGamelet;
+    const local = g && !g.settled && g.actorId === actor.id && scene && g.sceneId === scene.id;
+    return [
+      `角色=${actor.name} · 防御倾向=${actor.defense}`,
+      `已知=${pov.knows.join('、') || '无'}，尚未证实=${pov.suspects.join('、') || '无'}`,
+      ...pov.visibleSceneTraces.slice(-2).map(t => `现场可见：${t.text}`),
+      local ? `当前博弈：${g.title} · ${g.log?.at(-1) || '刚开启'}` : '',
+    ].filter(Boolean).join('\n');
+  }
 
   const pov = projectActorPov(actor, scene);
   const vibe = describeVibeFromState({ actor, scene });
@@ -53,7 +85,7 @@ export function compileStudioSteeringForRp(studioState) {
   if (visibleTraces.length > 0) {
     lines.push(`可见场景痕迹：${visibleTraces.map((t) => `${t.text}(新=${Math.round(t.freshness)})`).join('；')}`);
   }
-  if (studioState.activeGamelet) {
+  if (studioState.activeGamelet && !studioState.activeGamelet.settled) {
     const g = studioState.activeGamelet;
     lines.push(`活跃博弈台：${g.title} (${g.type}) · 最近一拍=${g.log?.[g.log.length - 1] || '刚开启'}`);
   }
@@ -75,15 +107,15 @@ export function compileStudioSteeringForRp(studioState) {
   return lines.join('\n');
 }
 
-export function syncRpTurnIntoStudio(studioState, { playerAction = '', delta = {}, note = '' } = {}) {
+export function syncRpTurnIntoStudio(studioState, { playerAction = '', delta = {}, note = '', rpState, locations } = {}) {
   if (!studioState || studioState.schema !== 'p1.studio_state.v1') {
     return { ok: false, state: studioState, triggered: [], interactionId: null };
   }
-  const actorId = studioState.activeActorId || Object.keys(studioState.actors || {})[0];
-  const sceneId = studioState.activeSceneId || Object.keys(studioState.scenes || {})[0];
-  const actor = studioState.actors?.[actorId];
-  const scene = studioState.scenes?.[sceneId] || null;
-  if (!actor) return { ok: false, state: studioState, triggered: [], interactionId: null };
+  const editor = { activeActorId: studioState.activeActorId, activeSceneId: studioState.activeSceneId };
+  studioState = playerView(studioState, rpState, locations);
+  const actor = studioState.actors?.[studioState.activeActorId];
+  const scene = studioState.scenes?.[studioState.activeSceneId] || null;
+  const unbound = [!actor && 'actor', !scene && 'scene'].filter(Boolean);
 
   const txt = String(playerAction || note || '').trim();
   const interactionId = inferInteractionId(txt, delta);
@@ -91,7 +123,9 @@ export function syncRpTurnIntoStudio(studioState, { playerAction = '', delta = {
   let nextScene = scene;
   let triggered = [];
 
-  if (interactionId) {
+  if (!actor) {
+    if (scene) nextScene = tickSceneBackground(scene, 1);
+  } else if (interactionId) {
     const inter = interactWithActor(actor, interactionId, { scene, note: txt });
     if (inter.ok) {
       nextActor = inter.actor;
@@ -119,7 +153,8 @@ export function syncRpTurnIntoStudio(studioState, { playerAction = '', delta = {
   const baseState = {
     ...studioState,
     tick: (studioState.tick || 0) + 1,
-    actors: { ...studioState.actors, [nextActor.id]: nextActor },
+    activeActorId: actor?.id || '__unbound_actor__', activeSceneId: scene?.id || '__unbound_scene__',
+    actors: nextActor ? { ...studioState.actors, [nextActor.id]: nextActor } : studioState.actors,
     scenes: nextScene ? { ...studioState.scenes, [nextScene.id]: nextScene } : studioState.scenes,
   };
   const reg = ensurePluginRegistry(baseState);
@@ -139,13 +174,14 @@ export function syncRpTurnIntoStudio(studioState, { playerAction = '', delta = {
 
   return {
     ok: true,
-    interactionId,
+    unbound,
+    interactionId: actor ? interactionId : null,
     triggered,
     hookTrace,
     egoFired: (egoRes?.fired || []).length,
     causalTrace: contract.inferenceTrace,
     state: {
-      ...finalState,
+      ...finalState, ...editor,
       pluginRegistry: reg,
       lastResult: {
         kind: 'rp_turn_sync',

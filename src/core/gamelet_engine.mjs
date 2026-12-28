@@ -16,6 +16,38 @@ const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, Math.round(Numb
 export const GAMELET_TYPES = Object.freeze(['progress_clocks', 'wits_duel', 'beat_tension', 'tactical_duel']);
 
 // Recommend the best non-binary gamelet from live scene/actor context (zero binary gate).
+export function launchGamelet({ type, title } = {}, actorId = null, sceneId = null) {
+  const factories = { progress_clocks: createClocksGamelet, wits_duel: createWitsDuelGamelet,
+    beat_tension: createBeatTensionGamelet, tactical_duel: createTacticalDuelGamelet };
+  const create = Object.hasOwn(factories, type) ? factories[type] : createClocksGamelet;
+  return { ...create({ title }), actorId, sceneId };
+}
+
+// Automatic launches keep the live encounter; explicit starts park it for later resumption.
+export function scheduleGamelets(state, requests, actorId, sceneId, manual = false) {
+  const pendingGamelets = [...(state.pendingGamelets || [])];
+  let activeGamelet = state.activeGamelet;
+  let nextGameletSeq = state.nextGameletSeq || 1;
+  const identify = g => g.instanceId ? g : { ...g, instanceId: `enc_${nextGameletSeq++}` };
+  for (const request of requests) {
+    if (activeGamelet && !activeGamelet.settled) activeGamelet = identify(activeGamelet);
+    const incoming = identify(launchGamelet(request, actorId, sceneId));
+    if (manual && activeGamelet && !activeGamelet.settled) pendingGamelets.push(identify(activeGamelet));
+    if (manual || (!pendingGamelets.length && (!activeGamelet || activeGamelet.settled))) activeGamelet = incoming;
+    else pendingGamelets.push(incoming);
+  }
+  return { activeGamelet, pendingGamelets, nextGameletSeq };
+}
+
+export function resumeGamelet(state, instanceId) {
+  const queue = [...(state.pendingGamelets || [])];
+  const index = queue.findIndex(g => g.instanceId === instanceId && !g.settled);
+  if (!instanceId || index < 0) return { ok: false, code: 'UNKNOWN_ENCOUNTER' };
+  const [activeGamelet] = queue.splice(index, 1);
+  if (state.activeGamelet && !state.activeGamelet.settled) queue.push(state.activeGamelet);
+  return { ok: true, state: { ...state, activeGamelet, pendingGamelets: queue } };
+}
+
 export function recommendGamelet({ actors = [], scene = null, intentText = '' } = {}) {
   const txt = String(intentText || '');
   if (/潜入|倒计时|追查|排查|赶在|来不及|漏洞|扩散/.test(txt)) {
@@ -178,11 +210,81 @@ export function createWitsDuelGamelet({
   };
 }
 
-export function stepWitsDuel(g, { playerMove, rivalMove } = {}) {
+const witsNames = { press: '追问', guard: '防守', feint: '试探', reframe: '转移话题' };
+
+export function availableGameletMoves(g) {
+  if (!g || g.settled) return [];
+  const options = (field, labels) => Object.entries(labels).map(([key, label]) => ({ label, args: { [field]: key } }));
+  if (g.type === 'wits_duel') return options('playerMove', witsNames);
+  if (g.type === 'beat_tension') return options('mode', Object.fromEntries(Object.entries(BEAT_MODES)
+    .map(([id, mode]) => [id, mode.note.split('：')[0]])));
+  if (g.type === 'tactical_duel') return options('action', { STRIKE: '进攻', GUARD: '防御', INTERRUPT: '打断' });
+  return options('move', { push: '推进', devils_bargain: '交换筹码', flashback: '启用后手', hold_position: '稳住局面' });
+}
+
+// Opponent chooses from prior public exchanges only. Explicit moves remain available for author previews.
+function rivalPolicy(g, actor) {
+  const moves = [...WITS_MOVES];
+  const byMove = fn => Object.fromEntries(moves.map(move => [move, fn(move)]));
+  const count = p => 1 + (g.observedMoves?.[p] || 0);
+  const total = moves.reduce((n, p) => n + count(p), 0);
+  const belief = byMove(p => count(p) / total);
+  // Reawakened memories change arousal/alertness through entity_cards, not a second keyword interpreter.
+  const stock = key => actor?.dynamics?.stocks?.[`${actor.id}.${key}`];
+  const shift = key => ((stock(key)?.value ?? 0) - (stock(key)?.baseline ?? 0)) / 100;
+  // At the neutral setting (50), retain the existing valuation of losses.
+  const riskWeight = 2 ** ((clamp(actor?.riskPreference ?? 50) - 50) / 50);
+  const caution = Math.max(0.25, 1 + shift('arousal') + shift('alertness') - shift('safety')) * riskWeight;
+  const utility = (p, move) => {
+    const [player, rival] = WITS_MATRIX[p][move];
+    return Math.min(1, -player / Math.max(1, g.playerDisp)) - caution * Math.min(1, -rival / Math.max(1, g.rivalDisp));
+  };
+  const score = byMove(move => moves.reduce((v, p) => v + belief[p] * utility(p, move), 0)
+    + Math.max(0, g.rivalRegret?.[move] || 0) / (1 + g.round));
+  const selected = moves.sort((a, b) => score[b] - score[a])[0];
+  return { selected, belief, caution, utility };
+}
+
+// Hold the first rival choice fixed. Each branch independently updates the participant and public history.
+export function stepWitsDuel(g, input = {}, actor = null) {
+  const result = resolveExchange(g, input, actor);
+  if (!result.ok) return result;
+  const exchange = result.gamelet.lastExchange;
+  for (const row of exchange.comparison) {
+    const first = row.move === input.playerMove ? result
+      : resolveExchange(g, { playerMove: row.move, rivalMove: exchange.rivalMove }, actor);
+    if (first.gamelet.settled) {
+      row.followUps = [];
+      continue;
+    }
+    const participant = actor ? applyGameletVectorToActor(actor, first.costVector, { reason: g.type }).actor : null;
+    row.followUps = [...WITS_MOVES].map(playerMove => {
+      const next = resolveExchange(first.gamelet, { playerMove }, participant).gamelet;
+      const reply = next.lastExchange.rivalMove;
+      return { playerMove, label: witsNames[playerMove], reply, replyLabel: witsNames[reply],
+        playerDisp: next.playerDisp, rivalDisp: next.rivalDisp, settled: next.settled };
+    });
+  }
+  return result;
+}
+
+function resolveExchange(g, { playerMove, rivalMove }, actor) {
   if (!g || g.type !== 'wits_duel') return { ok: false, code: 'INVALID_GAMELET' };
+  if (g.settled) return { ok: false, code: 'GAMELET_SETTLED' };
+  const policy = rivalPolicy(g, actor);
+  rivalMove ??= policy.selected;
   if (!WITS_MOVES.has(playerMove) || !WITS_MOVES.has(rivalMove)) {
     return { ok: false, code: 'INVALID_WITS_MOVE' };
   }
+  const alternatives = [...WITS_MOVES].map(move => {
+    const [p, r] = WITS_MATRIX[move][rivalMove];
+    const playerLoss = Math.min(g.playerDisp, -p);
+    const rivalLoss = Math.min(g.rivalDisp, -r);
+    return { move, label: witsNames[move], playerLoss, rivalLoss, margin: rivalLoss - playerLoss,
+      exposure: move === 'press' || move === 'feint' ? 6 : -2 };
+  });
+  const chosen = alternatives.find(row => row.move === playerMove);
+  const comparison = alternatives.map(row => ({ ...row, marginGain: row.margin - chosen.margin }));
   const [pDmg, rDmg] = WITS_MATRIX[playerMove][rivalMove];
   const nextP = Math.max(0, g.playerDisp + pDmg);
   const nextR = Math.max(0, g.rivalDisp + rDmg);
@@ -196,7 +298,8 @@ export function stepWitsDuel(g, { playerMove, rivalMove } = {}) {
     else if (Math.abs(pLost - rLost) <= 1) compromiseTier = 'heavy_compromise';
     else compromiseTier = pLost < rLost ? 'concession_secured_with_cost' : 'partial_retreat_kept_edge';
   }
-  const note = `第${g.round + 1}拍 [${playerMove} ⊥ ${rivalMove}]：己方立场 ${g.playerDisp}->${nextP}，对方 ${g.rivalDisp}->${nextR}`;
+  const note = `第${g.round + 1}拍，你${witsNames[playerMove]}，对方${witsNames[rivalMove]}`
+    + `，己方立场 ${g.playerDisp}→${nextP}，对方 ${g.rivalDisp}→${nextR}`;
   const costVector = {
     arousal: Math.abs(pDmg) * 5 + Math.abs(rDmg) * 3,
     dignity: pDmg < 0 ? pDmg * 3 : 0,
@@ -211,6 +314,10 @@ export function stepWitsDuel(g, { playerMove, rivalMove } = {}) {
     gamelet: {
       ...g,
       round: g.round + 1,
+      observedMoves: { ...g.observedMoves, [playerMove]: (g.observedMoves?.[playerMove] || 0) + 1 },
+      rivalRegret: Object.fromEntries([...WITS_MOVES].map(move => [move, (g.rivalRegret?.[move] || 0)
+        + policy.utility(playerMove, move) - policy.utility(playerMove, rivalMove)])),
+      lastExchange: { playerMove, rivalMove, comparison, prior: policy.belief, caution: policy.caution },
       playerDisp: nextP,
       rivalDisp: nextR,
       compromiseTier,

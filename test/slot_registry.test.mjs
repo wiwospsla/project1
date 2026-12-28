@@ -12,7 +12,7 @@ import {
 } from '../src/core/slot_registry.mjs';
 import { createEmptyStudioState, applyStudioAction } from '../src/core/unified_studio_store.mjs';
 
-test('SLOT-1 lists all atomic slots with plain-Chinese labels and covers all 9 VM ops', () => {
+test('SLOT-1 lists all atomic slots with plain-Chinese labels and covers required VM ops including audio', () => {
   const st = createEmptyStudioState();
   const slots = listAllSlots(st);
   assert.ok(slots.some((s) => s.kind === 'actor'));
@@ -20,7 +20,10 @@ test('SLOT-1 lists all atomic slots with plain-Chinese labels and covers all 9 V
   assert.ok(slots.some((s) => s.kind === 'stock' && s.zhLabel === '当场张力' && s.layerZh === '几拍就散'));
   assert.ok(slots.some((s) => s.kind === 'switch' && s.zhLabel.includes('1号开关')));
   assert.ok(slots.some((s) => s.kind === 'rule' && s.zhLabel === '高张力防御介入'));
-  assert.equal(VM_OP_CATALOG.length, 9);
+  const ops = VM_OP_CATALOG.map(x => x.op);
+  assert.equal(new Set(ops).size, ops.length);
+  for (const op of ['pulse_stock', 'register_custom_stock', 'set_switch', 'set_self_switch', 'add_belief',
+    'add_trace', 'wake_memories', 'call_common', 'launch_gamelet', 'play_bgm']) assert.ok(ops.includes(op), op);
   assert.ok(humanizeVmOp({ op: 'wake_memories', text: '旧约' }).includes('勾起回忆'));
   assert.ok(humanizeError('EXIT_LOCKED').includes('锁住'));
 });

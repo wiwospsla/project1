@@ -36,7 +36,7 @@ function s(tag, attrs = {}, text = null) {
   return el;
 }
 
-async function api(url, opts = {}) {
+async function requestOc(url, opts = {}) {
   const r = await fetch(url, opts);
   const data = await r.json();
   if (!r.ok) throw new Error(data.code || `HTTP_${r.status}`);
@@ -48,6 +48,22 @@ function initOcLab() {
   if (!root) return;
 
   let graph = null;
+  let ocRev;
+  async function api(url, opts = {}) {
+    try {
+      if (opts.body) {
+        if (!ocRev) throw new Error('请等待人物资料加载');
+        opts.body = JSON.stringify({ ...JSON.parse(opts.body), expectedOcRev: ocRev });
+      }
+      return await requestOc(url, opts);
+    } catch (error) {
+      const conflict = error.message === 'STALE_OC_GRAPH';
+      titleBox.querySelector('#oc-tick-lbl').textContent = conflict
+        ? '其他窗口已修改人物资料。当前输入已保留，请先复制草稿，再载入最新资料。' : error.message;
+      reload.hidden = false;
+      throw error;
+    }
+  }
   let paramSchema = null;
   let futures = [];
   let lastProp = null;
@@ -69,7 +85,10 @@ function initOcLab() {
   const btnLink = h('button', { type: 'button', class: 'oc-btn', id: 'oc-btn-link' }, '＋ 连线模式');
   const btnPreset = h('button', { type: 'button', class: 'oc-btn', id: 'oc-btn-preset' }, '切蒙德/DSMP图');
   const btnReset = h('button', { type: 'button', class: 'oc-btn', id: 'oc-btn-reset' }, '复位图');
-  acts.append(btnPulse, btnLink, btnPreset, btnReset);
+  const reload = h('button', { type: 'button', class: 'oc-btn', id: 'oc-reload' }, '载入最新资料');
+  reload.hidden = true;
+  reload.onclick = () => api('/api/oc-sim/state').then(applyResp).catch(() => {});
+  acts.append(btnPulse, btnLink, btnPreset, btnReset, reload);
   bar.append(titleBox, acts);
 
   const body = h('div', { class: 'oc-lab-body' });
@@ -394,6 +413,8 @@ function initOcLab() {
   const applyResp = (res) => {
     if (!res || !res.graph) return;
     graph = res.graph;
+    ocRev = res.ocRev;
+    reload.hidden = true;
     if (res.paramSchema) paramSchema = res.paramSchema;
     if (Array.isArray(res.futures)) futures = res.futures;
     if (res.propagation) lastProp = res.propagation;

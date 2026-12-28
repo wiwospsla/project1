@@ -12,7 +12,7 @@ import { createStageAudio } from './stage_audio.js';
 import {
   renderExtendedCenterPanel, renderExtendedInspector, renderCanonicalOwnershipCard,
 } from './studio_shell_panels.js';
-import { LEGACY_DOM_PANELS, buildNavGroups, findLegacyPanelById } from './panel_registry.js';
+import { LEGACY_DOM_PANELS, buildNavGroups, findLegacyPanelById, findPanel, matchesPanel } from './panel_registry.js';
 
 const el = (tag, attrs = {}, text = null) => {
   const n = document.createElement(tag);
@@ -126,7 +126,7 @@ function initStudioShell() {
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'k' || e.key === 'K')) {
       e.preventDefault();
-      navSearch.focus();
+      openMenu();
       navSearch.select();
     }
   });
@@ -155,9 +155,92 @@ function initStudioShell() {
   monBox.append(canvas, transport);
 
   const stageSlot = el('div', { class: 'ss-stage-slot', id: 'ss-stage-slot', hidden: '' });
+  const playDrawer = el('aside', {
+    class: 'ss-play-drawer',
+    id: 'ss-play-drawer',
+    'aria-label': '舞台工具与状态抽屉',
+    hidden: '',
+  });
+  const playDrawerHead = el('div', { class: 'ss-play-drawer-head' });
+  const playDrawerTitle = el('strong', {}, '舞台工具与状态');
+  const playDrawerClose = el('button', { type: 'button', class: 'ss-btn', id: 'ss-play-drawer-close' }, '收起');
+  playDrawerHead.append(playDrawerTitle, playDrawerClose);
+  const playDrawerBody = el('div', { class: 'ss-play-drawer-body', id: 'ss-play-drawer-body' });
+  playDrawer.append(playDrawerHead, playDrawerBody);
+
   const cardHost = el('div', { id: 'ss-card-host' });
   center.append(monBox, stageSlot, legacySlot, cardHost);
   center.append(legacyHome);
+
+  // Moveable play-stage extras (status, map, quick tools, media, dock) when in play mode.
+  // They stay in the DOM inside playDrawerBody when collapsed, keeping all capabilities alive.
+  let playDrawerOpen = false;
+  let playToolsMounted = false;
+  const playRestoreAnchors = new Map();
+  const PLAY_DRAWER_SECTIONS = [
+    { key: 'presets', title: '剧本', sel: '.topbar-minimal' },
+    { key: 'story', title: '剧作', sel: '#sg-mini-hud' },
+    { key: 'debug', title: '调试', sel: '#gear-mini-hud' },
+    { key: 'mode', title: '当前模式', sel: '#orange-mode-badge' },
+    { key: 'status', title: '实时状态', sel: '#orange-nested-ui' },
+    { key: 'detail', title: '场景信息', sel: '#rm-status-bar' },
+    { key: 'map', title: '地点与事件格', sel: '#vn-event-map' },
+    { key: 'tools', title: '快捷操作与存档', sel: '.vn-quick-tools' },
+    { key: 'media', title: '换图与转场', sel: '.vn-quick-media' },
+    { key: 'dock', title: '功能图标坞', sel: '.vn-corner-dock' },
+    { key: 'lore', title: '世界书 · 资料与知情范围', sel: '#rp-lore-editor' },
+  ];
+  const syncPlayDrawer = () => {
+    const isPlay = store.getState().activeCat === 'play';
+    playDrawer.hidden = !isPlay || !playDrawerOpen;
+    app.classList.toggle('play-drawer-open', isPlay && playDrawerOpen);
+    const btn = document.getElementById('ss-btn-play-tools');
+    if (btn) {
+      btn.setAttribute('aria-expanded', String(playDrawerOpen));
+      btn.classList.toggle('primary', playDrawerOpen);
+      btn.textContent = playDrawerOpen ? '收起工具栏' : '展开工具栏';
+    }
+  };
+  const setPlayDrawerOpen = (open) => {
+    playDrawerOpen = Boolean(open);
+    syncPlayDrawer();
+  };
+  playDrawerClose.addEventListener('click', () => setPlayDrawerOpen(false));
+
+  const mountPlayToolsToDrawer = () => {
+    if (playToolsMounted) return;
+    playDrawerBody.replaceChildren();
+    for (const sec of PLAY_DRAWER_SECTIONS) {
+      const node = sec.key === 'lore' ? document.querySelector(sec.sel) : stageSlot.querySelector(sec.sel);
+      if (!node) continue;
+      if (!playRestoreAnchors.has(node)) {
+        const marker = document.createComment(`anchor:${sec.key}`);
+        node.parentNode?.insertBefore(marker, node);
+        playRestoreAnchors.set(node, marker);
+      }
+      const box = el('div', { class: 'ss-play-sec', 'data-play-sec': sec.key });
+      box.append(el('div', { class: 'ss-play-sec-title' }, sec.title), node);
+      playDrawerBody.append(box);
+    }
+    const toast = document.getElementById('vn-toast');
+    if (toast) {
+      if (!playRestoreAnchors.has(toast)) {
+        const marker = document.createComment('anchor:toast');
+        toast.parentNode?.insertBefore(marker, toast);
+        playRestoreAnchors.set(toast, marker);
+      }
+      stageSlot.querySelector('.vn-speaker-row')?.append(toast);
+    }
+    playToolsMounted = true;
+  };
+  const restorePlayToolsFromDrawer = () => {
+    if (!playToolsMounted) return;
+    for (const [node, marker] of playRestoreAnchors.entries()) {
+      if (marker.parentNode) marker.parentNode.insertBefore(node, marker);
+    }
+    playDrawerBody.replaceChildren();
+    playToolsMounted = false;
+  };
 
   const mkSplit = (cls, id, orient, title) => el('div', {
     class: cls, id, role: 'separator', 'aria-orientation': orient, title,
@@ -166,7 +249,10 @@ function initStudioShell() {
   const splitR = mkSplit('ss-split-v', 'ss-split-right', 'vertical', '拖拉调整右栏宽度');
   const splitT = mkSplit('ss-split-h', 'ss-split-tl', 'horizontal', '拖拉调整时间轴高度');
   body.append(left, splitL, center, splitR, right);
-  app.append(topbar, noticeBar, body, splitT, timeline);
+  app.append(topbar, noticeBar, body, splitT, timeline, playDrawer);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !playDrawer.hidden) setPlayDrawerOpen(false);
+  });
 
   // Draggable splitters + pane collapse, persisted in localStorage ('p1_ss_layout_v1').
   const LAYOUT_KEY = 'p1_ss_layout_v1';
@@ -242,7 +328,7 @@ function initStudioShell() {
     legacySlot.hidden = wantIds.size === 0;
     if (L.topbar) {
       L.topbar.hidden = !isPlay;
-      if (isPlay && !stageSlot.contains(L.topbar)) stageSlot.append(L.topbar);
+      if (isPlay && !playToolsMounted && !stageSlot.contains(L.topbar)) stageSlot.append(L.topbar);
     }
     if (L.shell) {
       L.shell.hidden = !isPlay;
@@ -253,8 +339,11 @@ function initStudioShell() {
     }
     if (L.status) {
       L.status.hidden = !isPlay;
-      if (isPlay && !stageSlot.contains(L.status)) stageSlot.append(L.status);
+      if (isPlay && !playToolsMounted && !stageSlot.contains(L.status)) stageSlot.append(L.status);
     }
+    if (isPlay) mountPlayToolsToDrawer();
+    else { restorePlayToolsFromDrawer(); playDrawerOpen = false; }
+    syncPlayDrawer();
     stageSlot.hidden = !isPlay;
     monBox.hidden = cat !== 'monitor';
   };
@@ -264,7 +353,8 @@ function initStudioShell() {
     const muted = !on || Boolean(p?.params?.muted?.value);
     const vol = Number.isFinite(Number(p?.params?.volume?.value)) ? Number(p.params.volume.value) : 0.35;
     audio.setConfig({ muted, volume: vol });
-    const sa = snap?.stageAudio;
+    const sceneMusic = document.getElementById('live-orange-stage')?.dataset.music;
+    const sa = sceneMusic ? { url:sceneMusic } : snap?.stageAudio || (lastBgmUrl ? {url:''} : null);
     if (sa && sa.url !== undefined) {
       const nextUrl = String(sa.url || '');
       if (nextUrl !== lastBgmUrl) {
@@ -274,6 +364,8 @@ function initStudioShell() {
       }
     }
   }
+
+  window.addEventListener('p1:stage-audio', () => syncAudio(store.getState().snap));
 
   function ensureCompositor() {
     if (compositor) return compositor;
@@ -425,7 +517,25 @@ function initStudioShell() {
       bUndo, bRedo, bDisp, bDb,
     );
 
-    topbar.append(el('span', { class: 'ss-brand' }, 'P1 故事工作台'), mid, rt);
+    if (st.activeCat === 'play') {
+      const tools = el('button', { type: 'button', class: 'ss-btn', id: 'ss-btn-play-tools', 'aria-controls': playDrawer.id });
+      tools.addEventListener('click', () => setPlayDrawerOpen(!playDrawerOpen));
+      const encounter = st.snap?.activeGamelet;
+      const menu = el('button', { type: 'button', class: 'ss-btn', id: 'ss-btn-menu', 'aria-controls': left.id,
+        'aria-expanded': String(app.classList.contains('ss-menu-open')) }, '菜单');
+      menu.addEventListener('click', () => app.classList.contains('ss-menu-open') ? closeMenu() : openMenu());
+      tools.addEventListener('click', closeMenu);
+      topbar.append(menu, bMon, subjectButton('人物与场景', 'scene'));
+      const count = st.snap?.pendingGamelets?.length || 0;
+      if ((encounter && !encounter.settled) || count) {
+        const resume = el('button', { type: 'button', class: 'ss-btn primary', id: 'ss-resume-gamelet' },
+          encounter && !encounter.settled ? `继续博弈 · ${encounter.title}${count ? `（另有 ${count} 局）` : ''}` : `待处理博弈 ${count} 局`);
+        resume.addEventListener('click', () => store.setCat('gamelet'));
+        topbar.append(resume);
+      }
+      topbar.append(tools);
+      syncPlayDrawer();
+    } else topbar.append(el('span', { class: 'ss-brand' }, 'P1 故事工作台'), mid, rt);
   }
 
   function renderNotice(st) {
@@ -456,37 +566,142 @@ function initStudioShell() {
     return '';
   }
 
-  function applyNavFilter() {
-    const q = navSearch.value.trim().toLowerCase();
-    left.querySelectorAll('.ss-tree-group').forEach((grp) => {
-      let shown = 0;
-      grp.querySelectorAll('.ss-tree-item').forEach((item) => {
-        const hit = !q || (item.dataset.label || '').toLowerCase().includes(q);
-        item.hidden = !hit;
-        if (hit) shown += 1;
-      });
-      grp.hidden = shown === 0;
+  function subjectButton(label, kind, id) {
+    if (!document.getElementById('subject-panel')) return document.createDocumentFragment();
+    const button = el('button', { type: 'button', class: 'ss-btn', 'data-ss-subjects': kind || 'all' }, label);
+    button.addEventListener('click', () => {
+      closeMenu();
+      window.dispatchEvent(new CustomEvent('p1:subjects', { detail: id ? { kind, id } : {} }));
     });
+    return button;
   }
-  function renderLeft(st) {
-    left.replaceChildren(navSearch);
-    NAV_GROUPS.forEach(([title, items]) => {
-      const grp = el('div', { class: 'ss-tree-group' });
-      grp.append(el('div', { class: 'ss-tree-title' }, title));
-      items.forEach(([id, lbl]) => {
-        const b = el('button', {
-          type: 'button',
-          class: `ss-tree-item${st.activeCat === id ? ' is-active' : ''}`,
-          'data-ss-cat': id,
-        });
-        b.dataset.label = lbl;
-        b.append(el('span', {}, lbl), el('span', { class: 'ss-tree-badge' }, badgeFor(id, st.snap)));
-        b.addEventListener('click', () => store.setCat(id));
-        grp.append(b);
-      });
-      left.append(grp);
+  function closeMenu() {
+    app.classList.remove('ss-menu-open');
+    document.getElementById('ss-btn-menu')?.setAttribute('aria-expanded', 'false');
+  }
+  function openMenu() {
+    if (store.getState().activeCat === 'play') {
+      setPlayDrawerOpen(false);
+      app.classList.add('ss-menu-open');
+      document.getElementById('ss-btn-menu')?.setAttribute('aria-expanded', 'true');
+    } else if (layout.hideLeft) togglePane('hideLeft');
+    left.scrollTop = 0;
+    navSearch.focus();
+  }
+  function navigate(cat, kind, id) {
+    if (!findPanel(cat)) return;
+    closeMenu();
+    navSearch.value = '';
+    if (kind && id && layout.hideRight) togglePane('hideRight');
+    store.setCat(cat);
+    if (kind && id) store.setSelected(kind === 'event' && cat === 'bundle' ? 'bundle' : kind, id);
+    if (cat !== 'play') {
+      center.scrollTop = 0;
+      if (kind && id) {
+        right.scrollTop = 0;
+        cardHost.querySelector('.is-selected')?.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }
+  window.addEventListener('p1:studio-jump', async ({ detail }) => {
+    const {cat,kind,id} = detail || {};
+    try {
+      const snap = await store.refresh();
+      if (kind === 'actor' || kind === 'scene') {
+        if (!snap[`${kind}s`]?.some(c=>c.id===id)) throw Error('该资料卡已变更，请重新选择');
+        if (!await runOp({op:'select_focus',[`${kind}Id`]:id,expectedRev:snap.studioRev})) return;
+      }
+      navigate(cat,kind,id);
+    } catch (err) { store.setNotice(err.message,'warn'); }
+  });
+  const spaces = el('div', { class: 'ss-spaces', role: 'group', 'aria-label': '工作空间' });
+  const resultCount = el('div', { role: 'status', class: 'ss-note' });
+  const clearSearch = el('button', { type: 'button', class: 'ss-btn' }, '清空搜索');
+  clearSearch.addEventListener('click', () => { navSearch.value = ''; applyNavFilter(); navSearch.focus(); });
+  const groups = new Map();
+  let currentSpace, currentCat;
+  left.append(subjectButton('人物、场景与事件'), navSearch, spaces, resultCount, clearSearch);
+  for (const [title, items] of NAV_GROUPS) {
+    const tab = el('button', { type: 'button', class: 'ss-btn', 'data-ss-space': title }, title);
+    tab.addEventListener('click', () => {
+      currentSpace = title;
+      navSearch.value = '';
+      applyNavFilter();
     });
+    spaces.append(tab);
+    const group = el('section', { class: 'ss-tree-group', 'aria-label': title });
+    const heading = el('div', { class: 'ss-tree-title' }, title);
+    const more = el('details', { class: 'ss-advanced' });
+    more.append(el('summary', {}, '高级工具'));
+    group.append(heading);
+    for (const [id, label] of items) {
+      const button = el('button', { type: 'button', class: 'ss-tree-item', 'data-ss-cat': id, 'data-label': label });
+      button.append(el('span', {}, label), el('span', { class: 'ss-tree-badge' }));
+      button.addEventListener('click', () => navigate(id));
+      (findPanel(id).advanced ? more : group).append(button);
+    }
+    group.append(more);
+    groups.set(title, { tab, group, heading, more });
+    left.append(group);
+  }
+  function applyNavFilter() {
+    const q = navSearch.value.trim();
+    let count = 0;
+    for (const [title, { tab, group, heading, more }] of groups) {
+      tab.setAttribute('aria-pressed', String(!q && title === currentSpace));
+      heading.hidden = !q;
+      let hits = 0;
+      for (const item of group.querySelectorAll('.ss-tree-item')) {
+        item.hidden = !!q && !matchesPanel(item.dataset.ssCat, q);
+        if (!item.hidden) hits++;
+      }
+      group.hidden = q ? !hits : title !== currentSpace;
+      count += hits;
+      if (q) {
+        if (!more.hasAttribute('data-before-search')) more.dataset.beforeSearch = String(more.open);
+        more.hidden = !more.querySelector('.ss-tree-item:not([hidden])');
+        more.open = !more.hidden;
+      } else {
+        more.hidden = false;
+        if (more.hasAttribute('data-before-search')) {
+          more.open = more.dataset.beforeSearch === 'true';
+          delete more.dataset.beforeSearch;
+        }
+      }
+    }
+    resultCount.hidden = clearSearch.hidden = !q;
+    resultCount.textContent = count ? `找到 ${count} 个工具` : '没有匹配的工具。试试“角色”“时间轴”或“事件”。';
+  }
+  navSearch.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing && navSearch.value.trim()) {
+      event.preventDefault();
+      left.querySelector('.ss-tree-item:not([hidden])')?.click();
+    }
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && app.classList.contains('ss-menu-open')) {
+      closeMenu();
+      document.getElementById('ss-btn-menu')?.focus();
+    }
+  });
+  function renderLeft(st) {
+    const active = findPanel(st.activeCat);
+    const changed = currentCat !== st.activeCat;
+    if (changed || !currentSpace) {
+      currentSpace = active?.group || '演出';
+      currentCat = st.activeCat;
+      closeMenu();
+      navSearch.value = '';
+    }
+    for (const item of left.querySelectorAll('.ss-tree-item')) {
+      const id = item.dataset.ssCat;
+      item.classList.toggle('is-active', id === currentCat);
+      if (id === currentCat) item.setAttribute('aria-current', 'page');
+      else item.removeAttribute('aria-current');
+      item.querySelector('.ss-tree-badge').textContent = badgeFor(id, st.snap);
+    }
     applyNavFilter();
+    if (changed && active?.advanced) groups.get(currentSpace).more.open = true;
   }
 
   function renderCenterCards(st) {
@@ -495,14 +710,55 @@ function initStudioShell() {
     if (!snap || st.activeCat === 'play') return;
     const cat = st.activeCat;
     const cube = snap.cube || { icebergNodes: {}, facetBundles: {}, composites: {}, timelinePlacements: [] };
-    const act = (snap.actors || []).find((a) => a.id === snap.activeActorId) || snap.actors?.[0];
-    const sc = (snap.scenes || []).find((s) => s.id === snap.activeSceneId) || snap.scenes?.[0];
+    const actorId = ['actors', 'memories'].includes(cat) && st.selected.kind === 'actor' ? st.selected.id : snap.activeActorId;
+    const act = (snap.actors || []).find(a => a.id === actorId) || snap.actors?.[0];
+    const sceneId = ['scenes', 'flows'].includes(cat) && st.selected.kind === 'scene' ? st.selected.id : snap.activeSceneId;
+    const sc = (snap.scenes || []).find(s => s.id === sceneId) || snap.scenes?.[0];
 
     const panel = el('div', { class: 'ss-panel' });
     const head = el('div', { class: 'ss-panel-head' });
+    function nextSteps(message, ...targets) {
+      const box = el('div', { class: 'ss-next' });
+      const row = el('div', { class: 'ss-row' });
+      for (const target of targets) {
+        const button = el('button', { type: 'button', class: 'ss-btn', 'data-ss-related': target }, findPanel(target).label);
+        button.addEventListener('click', () => navigate(target));
+        row.append(button);
+      }
+      if (message) box.append(el('p', {}, message));
+      box.append(row);
+      cardHost.append(box);
+      return row;
+    }
+    if (cat === 'actors') {
+      const row = nextSteps(act ? '' : '输入名字创建第一名角色，再选择一个场景让角色登场。', 'scenes', 'memories');
+      if (act) row.prepend(subjectButton(`查看人物 · ${act.name}`, 'actor', act.id));
+    } else if (cat === 'scenes') {
+      const row = nextSteps(sc ? '' : '输入地点名创建场景。建好两个地点后，可以为它们连接道路。', 'actors', 'flows');
+      if (sc) row.prepend(subjectButton(`查看场景 · ${sc.name}`, 'scene', sc.id));
+    } else if (cat === 'bundle') {
+      const selected = st.selected.kind === 'bundle' && cube.facetBundles?.[st.selected.id];
+      if (selected) nextSteps('', 'rules', 'monitor').prepend(subjectButton(`查看事件 · ${selected.label}`, 'event', selected.id));
+      else if (!Object.keys(cube.facetBundles || {}).length) nextSteps('还没有演出事件。先建立一个组合，再安排触发条件和演出内容。', 'actors', 'asset_upload');
+    } else if (cat === 'memories') {
+      const empty = !act?.memories?.length && !sc?.traces?.length;
+      nextSteps(`${act?.name || '未选角色'} · ${sc?.name || '未选场景'}${empty ? '　还没有记录。用「记经历」写下角色遇到的事，用「留痕迹」放一条能在这里发现的线索。' : ''}`,
+        'actors', 'scenes', 'chat_view', 'dossier_view');
+    } else if (cat === 'iceberg' && !Object.keys(cube.icebergNodes || {}).length) {
+      nextSteps('还没有暗线。给伏笔起个名字，例如“失踪的信”，添加后可设置它何时显露。', 'rules', 'monitor');
+    } else if (cat === 'deduce' && !snap.causalTraceCount) {
+      nextSteps('还没有可追溯的事件。先回舞台推进剧情，再来查看消息的来源和去向。', 'play', 'memories');
+    } else if (cat === 'art' && !Object.keys(cube.facetBundles || {}).length) {
+      nextSteps('还没有素材组合。先上传图片或建立组合，再来设置遮罩。', 'asset_upload', 'bundle');
+    } else if (cat === 'composite' && !Object.keys(cube.composites || {}).length) {
+      nextSteps('还没有演出分组。先准备角色和素材，再安排谁来出演。', 'actors', 'bundle');
+    }
 
     if (cat === 'monitor') {
       head.append(el('strong', {}, '快捷操作 · 总览'));
+      if (document.getElementById('oc-gallery')) {
+        head.append(el('a',{class:'ss-btn',href:'/oc-gallery'},'人物馆'),el('a',{class:'ss-btn',href:'/director'},'制作一场戏'));
+      }
       const r = el('div', { class: 'ss-row' });
       if ((cube.timelinePlacements || []).length === 0 && Object.keys(cube.icebergNodes || {}).length === 0) {
         const starter = el('button', {
@@ -547,11 +803,64 @@ function initStudioShell() {
       add.addEventListener('click', () => { if (inN.value.trim()) runOp({ op: 'create_actor', name: inN.value.trim() }); });
       const r = el('div', { class: 'ss-row' }); r.append(inN, add);
       head.append(r);
+      if (act && sc) {
+        const contact = el('div', { class: 'ss-row' });
+        contact.append(el('strong', {}, `${act.name} · ${sc.name}`));
+        const sourceRow = el('div', { class: 'ss-row' });
+        const fact = el('input', { class: 'ss-input', id: 'ss-known-fact', placeholder: '角色已知的消息', maxlength: '120' });
+        const evidence = el('input', { class: 'ss-input', id: 'ss-fact-source', placeholder: '出处编号，同一份材料填相同编号', maxlength: '96' });
+        const record = el('button', { type: 'button', class: 'ss-btn', id: 'ss-add-fact' }, '记入角色认知');
+        record.addEventListener('click', () => {
+          if (fact.value.trim()) runOp({ op: 'add_belief_slot', actorId: act.id, text: fact.value, evidenceId: evidence.value });
+        });
+        sourceRow.append(fact, evidence, record);
+        head.append(sourceRow);
+        if (!sc.occupants.includes(act.id)) {
+          const place = el('button', { class: 'ss-btn', type: 'button', id: 'ss-place-actor' }, '放入当前场景');
+          place.addEventListener('click', () => runOp({ op: 'place_actor', actorId: act.id, sceneId: sc.id }));
+          contact.append(place);
+        } else {
+          const others = snap.actors.filter(a => a.id !== act.id && sc.occupants.includes(a.id));
+          const target = el('select', { class: 'ss-select', id: 'ss-contact-target', 'aria-label': '交谈对象' });
+          for (const a of others) target.append(new Option(a.name, a.id));
+          const msg = el('select', { class: 'ss-select', id: 'ss-contact-message', 'aria-label': '私下传递的消息' });
+          msg.append(new Option('普通接触', ''));
+          for (const text of act.beliefs.knows) msg.append(new Option(text, text));
+          for (const text of act.beliefs.suspects) {
+            if (act.heard.some(r => r.text === text) && !act.beliefs.knows.includes(text)) {
+              msg.append(new Option(`转述（未证实）· ${text}`, text));
+            }
+          }
+          const send = el('button', { type: 'button', class: 'ss-btn', id: 'ss-contact-send' }, '私下交谈');
+          send.addEventListener('click', () => runOp({ op: 'actor_contact', actorId: act.id, sceneId: sc.id,
+            recipientId: target.value, message: msg.value }));
+          if (others.length) contact.append(target, msg, send);
+          else contact.append(el('span', {}, '当前场景没有其他人'));
+        }
+        head.append(contact);
+        const result = snap.lastResult;
+        if (result?.kind === 'actor_contact') {
+          const name = snap.actors.find(a => a.id === result.to)?.name;
+          head.append(el('span', { role: 'status' }, `${name} · ${result.newReport ? '听到新消息，尚未证实' : '接触完成'}`));
+        }
+      }
       const grid = el('div', { class: 'ss-grid' });
       (snap.actors || []).forEach((a) => {
         const c = el('div', { class: `ss-card${st.selected.kind === 'actor' && st.selected.id === a.id ? ' is-selected' : ''}` });
+        c.dataset.lifeActor = a.id;
         c.append(el('strong', {}, a.name), el('div', { style: 'color:#94a3b8;margin-top:3px' }, a.defense || '未设防御习惯'));
-        c.addEventListener('click', () => { store.setSelected('actor', a.id); runOp({ op: 'select_focus', actorId: a.id }); });
+        c.addEventListener('click', async () => {
+          if (right.inert) return;
+          right.inert = true;
+          right.setAttribute('aria-busy','true');
+          try {
+            const result = await runOp({ op:'select_focus', actorId:a.id });
+            if (result && store.getState().activeCat === 'actors') store.setSelected('actor',a.id);
+          } finally {
+            right.inert = false;
+            right.removeAttribute('aria-busy');
+          }
+        });
         grid.append(c);
       });
       panel.append(head, grid);
@@ -636,7 +945,7 @@ function initStudioShell() {
       head.append(el('strong', {}, '角色经历 & 场景痕迹'));
       const r = el('div', { class: 'ss-row' });
       const bM = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 记经历');
-      bM.addEventListener('click', () => openQuickAdd('memory'));
+      bM.addEventListener('click', () => openQuickAdd('memory', act?.id));
       const bT = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 留痕迹');
       bT.addEventListener('click', () => openQuickAdd('trace'));
       r.append(bM, bT); head.append(r);
@@ -655,7 +964,7 @@ function initStudioShell() {
     }
 
     if (cat === 'iceberg') {
-      head.append(el('strong', {}, '冰山暗线（水下公约数自动随拍生效）'));
+      head.append(el('strong', {}, '伏笔与暗线 · 每推进一拍，暗线都会变化'));
       const inL = el('input', { class: 'ss-input', placeholder: '新暗线名…', style: 'width:150px' });
       const bAdd = el('button', { type: 'button', class: 'ss-btn plus' }, '＋ 加暗线');
       bAdd.addEventListener('click', () => {
@@ -775,7 +1084,7 @@ function initStudioShell() {
     }
 
     if (cat === 'art') {
-      head.append(el('strong', {}, '美术遮罩（多槽位真传图 · 不覆盖 bg）'));
+      head.append(el('strong', {}, '上传遮罩图片 · 不会替换场景背景'));
       panel.append(head);
       const grid = el('div', { class: 'ss-grid' });
       Object.values(cube.facetBundles || {}).forEach((b) => {
@@ -1152,7 +1461,8 @@ function initStudioShell() {
       head.append(addFl);
       panel.append(head);
       const flows = (snap.slots || []).filter((s) => s.kind === 'flow');
-      if (!flows.length) panel.append(el('div', { class: 'ss-note' }, '暂无牵线。'));
+      if (!flows.length) panel.append(el('div', { class: 'ss-note' }, '数值之间还没有联系。添加上方示例后，角色的戒备会在下一拍影响张力。'));
+      if (!sc?.exits?.length) nextSteps('当前地点还没有出口。选择场景查看道路，或先创建另一个地点。', 'scenes', 'stocks');
       flows.forEach((f) => panel.append(el('div', { class: 'ss-note' }, `${f.zhLabel}（${f.summary}）`)));
       (sc?.exits || []).forEach((ex) => {
         const row = el('div', { class: 'ss-note', style: 'display:flex;justify-content:space-between;align-items:center' });
@@ -1189,9 +1499,13 @@ function initStudioShell() {
     }
 
     if (cat === 'pov') {
-      head.append(el('strong', {}, '真相 ⊥ 他以为'));
+      head.append(el('strong', {}, '实际发生的事与角色知道的事'));
       panel.append(head);
       const l = snap.dualLens;
+      if (!l) {
+        nextSteps('先选择一名角色，再对照角色听过的消息与场景中隐藏的线索。', 'actors', 'memories');
+        return;
+      }
       panel.append(el('div', { class: 'ss-note high' }, `全局真相盲区：${l?.godOnly?.blindSpot || '未设'} · 隐藏痕迹 ${(l?.godOnly?.hiddenTraces || []).length} 条`));
       panel.append(el('div', { class: 'ss-note' }, `「${l?.actorName || ''}」知道：${(l?.actorPov?.knows || []).join('、') || '暂无'}`));
       cardHost.append(panel);
@@ -1208,8 +1522,69 @@ function initStudioShell() {
       });
       head.append(r); panel.append(head);
       const g = snap.activeGamelet;
+      if (snap.pendingGamelets?.length) {
+        const queue = el('div', { class: 'ss-row' });
+        queue.append(el('span', {}, '等待入场 · 切换会保留未结束的进度'));
+        for (const item of snap.pendingGamelets) {
+          const button = el('button', { type: 'button', class: 'ss-btn', 'data-resume-encounter': item.instanceId },
+            `${item.title} · ${item.round ? `第${item.round}拍` : '进入'}`);
+          button.addEventListener('click', () => runOp({ op: 'resume_gamelet', instanceId: item.instanceId, expectedRev: snap.studioRev }));
+          queue.append(button);
+        }
+        panel.append(queue);
+      }
       if (g) {
-        panel.append(el('div', { class: 'ss-note' }, `${g.title} · 最近：${g.log?.[g.log.length - 1] || '刚开启'}`));
+        panel.append(el('div', { class: 'ss-note' }, `${g.title} · ${g.settled ? '已结束' : '进行中'} · ${g.log?.at(-1) || '刚开启'}`));
+        const participant = snap.actors?.find(a => a.id === g.actorId);
+        const who = g.actorId ? participant?.name || g.actorId : '未绑定角色，本局不会改写角色卡';
+        const person = el('div', { class: 'ss-note', 'data-participant': g.actorId || '' }, `本局参与者 · ${who}`);
+        if (participant && document.getElementById('life-panel')) {
+          const inspect = el('button', { class: 'ss-btn', type: 'button', id: 'ss-participant-life' }, '查看人物');
+          inspect.addEventListener('click', () => window.dispatchEvent(new CustomEvent('p1:life-open', { detail: { actorId:g.actorId } })));
+          person.append(inspect);
+        }
+        panel.append(person);
+        const actions = el('div', { class: 'ss-row' });
+        for (const move of snap.gameletMoves || []) {
+          const btn = el('button', { type: 'button', class: 'ss-btn', 'data-gamelet-move': move.label }, move.label);
+          btn.addEventListener('click', () => runOp({ op: 'step_gamelet', ...move.args }));
+          actions.append(btn);
+        }
+        panel.append(actions);
+        if (g.lastExchange?.comparison) {
+          const review = el('details', { class: 'ss-note' });
+          review.append(el('summary', {}, '复盘上一拍 · 对手出招不变时，换招会怎样？'));
+          const prior = g.lastExchange.prior;
+          if (prior) {
+            const forecast = g.lastExchange.comparison.map(row => `${row.label} ${Math.round(prior[row.move] * 100)}%`);
+            review.append(el('p', { 'data-wits-forecast': '' }, `出招前，对方根据此前交手估计你会选 · ${forecast.join('、')}`));
+          }
+          for (const row of g.lastExchange.comparison) {
+            const title = row.move === g.lastExchange.playerMove ? `你选择了${row.label}` : row.label;
+            const cost = `己方损失 ${row.playerLoss}，对方损失 ${row.rivalLoss}，暴露 ${row.exposure > 0 ? '+' : ''}${row.exposure}`;
+            review.append(el('p', { 'data-wits-review': row.move }, `${title} · ${cost}`));
+          }
+          const branches = g.lastExchange.comparison;
+          const options = branches.find(row => row.followUps?.length)?.followUps;
+          if (options) {
+            const picker = el('select', { class: 'ss-input', 'aria-label': '假设下一拍出招', 'data-wits-next': '' });
+            for (const option of options) picker.append(el('option', { value: option.playerMove }, option.label));
+            const preview = el('div', { 'aria-live': 'polite' });
+            const refresh = () => {
+              preview.replaceChildren();
+              for (const branch of branches) {
+                const next = branch.followUps.find(item => item.playerMove === picker.value);
+                const summary = next ? `对方${next.replyLabel}，剩余立场 你 ${next.playerDisp} / 对方 ${next.rivalDisp}`
+                  + (next.settled ? '（结束）' : '') : '上一拍已结束';
+                preview.append(el('p', { 'data-wits-path': branch.move }, `上拍${branch.label} → ${summary}`));
+              }
+            };
+            picker.addEventListener('change', refresh);
+            refresh();
+            review.append(el('label', {}, '再推演一拍 · 假如接下来选择'), picker, preview);
+          }
+          panel.append(review);
+        }
       }
       cardHost.append(panel);
       return;
@@ -1562,7 +1937,7 @@ function initStudioShell() {
     modalHost.append(bg);
   }
 
-  function openQuickAdd(kind) {
+  function openQuickAdd(kind, actorId) {
     modalHost.replaceChildren();
     const bg = el('div', { class: 'ss-modal-bg' });
     const box = el('div', { class: 'ss-modal', style: 'width:min(420px,100%)' });
@@ -1579,7 +1954,7 @@ function initStudioShell() {
       modalHost.replaceChildren();
       if (kind === 'stock') runOp({ op: 'add_custom_axis', scope: 'actor', key: `ax_${Date.now().toString(36).slice(-4)}`, label: txt, layer: 'L1', value: 50 });
       else if (kind === 'switch') runOp({ op: 'toggle_global_switch', key: txt, value: false });
-      else if (kind === 'memory') runOp({ op: 'add_memory', event: txt });
+      else if (kind === 'memory') runOp({ op: 'add_memory', actorId, event: txt });
       else if (kind === 'trace') runOp({ op: 'add_trace', text: txt, kind: 'clue', decayPerTick: 5 });
     });
     row.append(cBtn, okBtn);
@@ -1711,11 +2086,7 @@ function initStudioShell() {
     if (!dragState) renderTimeline(st);
   });
 
-  // Bridge from the RP play-stage F8 debug popover: jump to a Studio category or refresh after a switch toggle.
-  window.addEventListener('p1:studio-jump', (e) => {
-    const cat = String(e?.detail?.cat || '');
-    if (cat) { try { store.setCat(cat); } catch { /* ignore */ } }
-  });
+  // Refresh after a switch toggle in the RP stage's F8 popover.
   window.addEventListener('p1:studio-changed', () => {
     try { store.refresh(); } catch { /* ignore */ }
   });

@@ -6,7 +6,7 @@ Server: `src/ui/mondstadt_rpg_server.mjs`, default port 18921 (`PORT` overrides)
 
 - Start (hidden window, waits up to 10 s for `/api/health`): `scripts\start_p1.cmd` or `powershell -File scripts\start_p1.ps1 [-OpenBrowser]`.
 - The script exits 0 without starting a second server if port 18921 is already listening.
-- The script maps the user env var `OPENSKYDIVE_API_KEY` to `P1_LLM_API_KEY` and defaults `P1_LLM_BASE_URL=http://127.0.0.1:18911`, `P1_LLM_MODEL=gemini-helium`.
+- The script maps the user env var `OPENSKYDIVE_API_KEY` to `P1_LLM_API_KEY`. It uses the configured CodeKey base `https://api.codekey.ai/v1` when present in `OPENSKYDIVE_API_BASE`, otherwise the local proxy `http://127.0.0.1:18911`. Default model is `gemini-helium`, RP timeout 30 s. Explicit P1 settings take priority. Leave the web model and temporary key blank to use the server defaults. Online mode sends relevant story context to the configured provider.
 - Foreground start: `npm run start:web`.
 - Stop: `Stop-Process -Id <pid>`. The pid is printed by the start script and returned by `/api/health`.
 

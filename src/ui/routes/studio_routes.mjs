@@ -3,6 +3,9 @@ import { redactSecrets } from '../../infrastructure/security_guards.mjs';
 import { buildDispatchDraft } from '../../core/material_dispatcher.mjs';
 import { createEmptyStudioState, buildStudioSnapshot, applyStudioAction } from '../../core/unified_studio_store.mjs';
 import { createStoryProcessState } from '../../core/story_process.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { captureBranch, restoreBranch, normalizeSavedWorld } from './rp_routes.mjs';
+import { ocRevision } from './oc_revision.mjs';
 import { buildCanonicalActorProjection } from '../../core/canonical_projection.mjs';
 import { createHistory, normalizeHistory, recordHistoryStep, stepUndo, stepRedo } from '../../core/sharded_history.mjs';
 
@@ -12,7 +15,10 @@ const stripRev = ({ studioRev: _rev, ...rest }) => rest;
 // Studio routes. ctx: { sendJson, readBody, getKv, setKv, getOcGraph }.
 export async function handleStudioRoute({ method, pathname, request, response, ctx }) {
   const { readBody, getKv, setKv, getOcGraph } = ctx;
-  const send = (...args) => { ctx.sendJson(...args); return true; };
+  const send = (res, status, payload) => {
+    ctx.sendJson(res, status, payload?.canonical ? { ...payload, ocRev: ocRevision(getOcGraph()) } : payload);
+    return true;
+  };
 
   if (method === 'GET' && pathname === '/api/studio/state') {
     const saved = getKv('unified_studio_state', null) || createEmptyStudioState();
@@ -50,16 +56,40 @@ export async function handleStudioRoute({ method, pathname, request, response, c
       'export_project_bundle', 'studio_undo', 'studio_redo',
     ]);
     const hist = normalizeHistory(getKv('unified_studio_history', createHistory()));
+    const expected = opName === 'studio_undo' ? hist.undo.at(-1)?.after : opName === 'studio_redo' ? hist.redo.at(-1)?.before : null;
+    if (expected?.rpBranch) {
+      const saved = expected.rpBranch;
+      const normalized = { ...saved, world: normalizeSavedWorld(ctx, saved.world) };
+      if (!isDeepStrictEqual(normalized, captureBranch(ctx))) {
+        return send(response, 409, { ok: false, code: 'STALE_BRANCH_HISTORY' });
+      }
+    }
+    const branchOp = opName === 'load_au_branch' || opName === 'save_au_branch';
+    if (branchOp) cur.rpBranch = captureBranch(ctx);
+    const persist = (state, rev, history, restore) => {
+      const { rpBranch, ...studio } = state;
+      if (restore && rpBranch) {
+        const code = restoreBranch(ctx, rpBranch, studio, history);
+        if (code) return code;
+        state.storyProcess = rpBranch.world.story;
+      } else {
+        ctx.transaction(() => {
+          setKv('unified_studio_state', withRev(studio, rev));
+          if (history) setKv('unified_studio_history', history);
+        });
+      }
+      return null;
+    };
     if (opName === 'studio_undo') {
       const u = stepUndo(hist, cur);
       if (u.ok) {
-        setKv('unified_studio_state', withRev(u.state, curRev));
-        setKv('unified_studio_history', u.history);
+        const code = persist(u.state, curRev + 1, u.history, true);
+        if (code) return send(response, 409, { ok: false, code });
       }
       return send(response, 200, {
-        ...buildStudioSnapshot(u.state),
+        ...buildStudioSnapshot(u.state), studioRev: curRev + Number(u.ok), rpRestored: Boolean(u.state.rpBranch),
         canonical: buildCanonicalActorProjection({
-          ocGraph: getOcGraph(), studioActors: u.state.actors, storyProcess: spCur,
+          ocGraph: getOcGraph(), studioActors: u.state.actors, storyProcess: u.state.storyProcess,
         }),
         undoCount: u.history.undo.length,
         redoCount: u.history.redo.length,
@@ -69,36 +99,46 @@ export async function handleStudioRoute({ method, pathname, request, response, c
     if (opName === 'studio_redo') {
       const rd = stepRedo(hist, cur);
       if (rd.ok) {
-        setKv('unified_studio_state', withRev(rd.state, curRev));
-        setKv('unified_studio_history', rd.history);
+        const code = persist(rd.state, curRev + 1, rd.history, true);
+        if (code) return send(response, 409, { ok: false, code });
       }
       return send(response, 200, {
-        ...buildStudioSnapshot(rd.state),
+        ...buildStudioSnapshot(rd.state), studioRev: curRev + Number(rd.ok), rpRestored: Boolean(rd.state.rpBranch),
         canonical: buildCanonicalActorProjection({
-          ocGraph: getOcGraph(), studioActors: rd.state.actors, storyProcess: spCur,
+          ocGraph: getOcGraph(), studioActors: rd.state.actors, storyProcess: rd.state.storyProcess,
         }),
         undoCount: rd.history.undo.length,
         redoCount: rd.history.redo.length,
         actionResult: { redone: rd.ok, restoredSlices: rd.restoredSlices, label: rd.label || '' },
       });
     }
-    const res = applyStudioAction(cur, body || {});
+    const res = applyStudioAction(cur, body || {}, ['link_actor_oc', 'step_gamelet'].includes(opName) ? getOcGraph() : null);
     if (!res.ok) return send(response, 400, res);
     // Read-only ops keep the revision; committed mutations bump it by one.
     const nextRev = HIST_SKIP.has(opName) ? curRev : curRev + 1;
-    setKv('unified_studio_state', withRev(res.state, nextRev));
     let nextHist = hist;
     let changedSlices = [];
     if (opName && !HIST_SKIP.has(opName)) {
       const rec = recordHistoryStep(hist, stripRev(cur), stripRev(res.state), { label: opName, maxSteps: 40 });
       nextHist = rec.history;
+      if (opName === 'load_au_branch' && rec.recorded && res.state.rpBranch !== cur.rpBranch) {
+        const entry = nextHist.undo.at(-1);
+        if (!entry.slices.includes('rpBranch')) {
+          entry.slices.push('rpBranch');
+          entry.before.rpBranch = cur.rpBranch;
+          entry.after.rpBranch = res.state.rpBranch;
+        }
+      }
       changedSlices = rec.changedSlices;
-      if (rec.recorded) setKv('unified_studio_history', nextHist);
     }
+    const restore = opName === 'load_au_branch' && res.state.rpBranch !== cur.rpBranch;
+    const code = persist(res.state, nextRev, nextHist, restore);
+    if (code) return send(response, 409, { ok: false, code });
     return send(response, 200, {
-      ...buildStudioSnapshot(res.state),
+      ...buildStudioSnapshot(res.state), rpRestored: restore,
       studioRev: nextRev,
-      canonical: buildCanonicalActorProjection({ ocGraph: getOcGraph(), studioActors: res.state.actors, storyProcess: spCur }),
+      canonical: buildCanonicalActorProjection({ ocGraph: getOcGraph(), studioActors: res.state.actors,
+        storyProcess: res.state.storyProcess || spCur }),
       undoCount: nextHist.undo.length,
       redoCount: nextHist.redo.length,
       actionResult: {

@@ -11,13 +11,10 @@ import {
   SOLO_INTERACTION_CATALOG,
 } from './entity_cards.mjs';
 import {
-  createClocksGamelet,
+  scheduleGamelets, resumeGamelet, availableGameletMoves,
   stepClocksGamelet,
-  createWitsDuelGamelet,
   stepWitsDuel,
-  createBeatTensionGamelet,
   stepBeatTension,
-  createTacticalDuelGamelet,
   stepTacticalDuelGamelet,
   applyGameletVectorToActor,
 } from './gamelet_engine.mjs';
@@ -112,6 +109,7 @@ export function createEmptyStudioState() {
     activeActorId: 'oc_1',
     activeSceneId: 'sc_1',
     activeGamelet: null,
+    pendingGamelets: [], nextGameletSeq: 1,
     lastResult: null,
     vibeHistory: [],
     auBranches: [],
@@ -152,7 +150,7 @@ export function buildStudioSnapshot(state) {
         max: a.dynamics.history[a.dynamics.history.length - 1]?.tick ?? 0,
       },
       memories: a.memories,
-      beliefs: a.beliefs,
+      beliefs: a.beliefs, heard: a.heard || [],
     })),
     scenes: scenesArr.map((sc) => ({
       id: sc.id, name: sc.name, visibility: sc.visibility, occupants: sc.occupants,
@@ -170,10 +168,13 @@ export function buildStudioSnapshot(state) {
     inFlight: [...inFlight, ...actorInFlight],
     soloCatalog: Object.values(SOLO_INTERACTION_CATALOG),
     activeGamelet: st.activeGamelet,
+    pendingGamelets: (st.pendingGamelets || []).map(({ instanceId, title, type, round, actorId, sceneId }) =>
+      ({ instanceId, title, type, round, actorId, sceneId })),
+    gameletMoves: availableGameletMoves(st.activeGamelet),
     lastResult: st.lastResult,
     vibeHistory: (st.vibeHistory || []).slice(-6).reverse(),
     auBranches: (st.auBranches || []).map((b) => ({
-      id: b.id,
+      id: b.id, kind: b.kind || 'studio', hasRpFrame: Boolean(b.rpBranch),
       label: b.label,
       tick: b.tick || 0,
       actorCount: Object.keys(b.actors || {}).length,
@@ -487,7 +488,9 @@ function applyRecipeTemplate(cur, recipeId, aid) {
   return { ok: true, state: st, added };
 }
 
-export function applyStudioAction(state, body = {}) {
+import { actorBinding, bindingTaken } from './actor_identity.mjs';
+
+export function applyStudioAction(state, body = {}, ocGraph = null) {
   const cur = state && state.schema === 'p1.studio_state.v1' ? state : createEmptyStudioState();
   const op = String(body.op || '').trim();
   const actorId = String(body.actorId || cur.activeActorId || Object.keys(cur.actors)[0] || 'oc_1');
@@ -497,15 +500,30 @@ export function applyStudioAction(state, body = {}) {
     return { ok: true, state: createEmptyStudioState() };
   }
   if (op === 'load_starter_windblume') return loadStarterWindblume(cur);
+  if (op === 'link_actor_oc') {
+    const actor = cur.actors[body.actorId];
+    if (!actor?.beliefs) return { ok: false, code: 'UNKNOWN_ACTOR' };
+    const id = body.ocId;
+    if (id !== null) {
+      const nodes = (ocGraph?.nodes || []).filter(n => n.kind === 'oc');
+      if (!id || nodes.filter(n => n.id === id).length !== 1) return { ok: false, code: 'UNKNOWN_OC' };
+      if (bindingTaken(Object.values(cur.actors), id, actor.id)) return { ok: false, code: 'OC_ALREADY_LINKED' };
+    }
+    const actors = { ...cur.actors, [actor.id]: { ...actor, linkedOcId: id } };
+    return { ok: true, state: { ...cur, actors, lastResult: { kind: op, actorId: actor.id, ocId: id } } };
+  }
   if (op === 'create_actor') {
     const id = String(body.id || `oc_${Object.keys(cur.actors).length + 1}`).replace(/[^a-z0-9_]/gi, '_');
+    if (Object.hasOwn(cur.actors, id) || id === '__proto__') return { ok: false, code: 'ACTOR_ID_IN_USE' };
+    if (bindingTaken(Object.values(cur.actors), actorBinding({ id }))) return { ok: false, code: 'OC_ALREADY_LINKED' };
     const card = createActorCard({
       id,
       name: String(body.name || id).slice(0, 32),
       archetype: String(body.archetype || '').slice(0, 48),
       defense: String(body.defense || '沉默核对事实后再表态').slice(0, 100),
     });
-    return { ok: true, state: { ...cur, actors: { ...cur.actors, [id]: card }, activeActorId: id } };
+    const actor = { ...card, independent: true };
+    return { ok: true, state: { ...cur, actors: { ...cur.actors, [id]: actor }, activeActorId: id } };
   }
   if (op === 'create_scene') {
     const id = String(body.id || `sc_${Object.keys(cur.scenes).length + 1}`).replace(/[^a-z0-9_]/gi, '_');
@@ -655,16 +673,21 @@ export function applyStudioAction(state, body = {}) {
     if (!patch.ok) return patch;
     const prevA = cur.actors[actorId];
     const prevS = cur.scenes[sceneId];
-    const nextA = prevA ? createActorCard({
-      id: prevA.id, name: prevA.name, archetype: patch.matchedProfiles[0]?.label || prevA.archetype,
-      defense: patch.defenseHint || prevA.defense, memories: prevA.memories, beliefs: prevA.beliefs,
-      relations: { ...prevA.relations, player: patch.relationSeed },
-      customStocks: patch.customAxes, overrides: patch.actorOverrides,
-    }) : null;
-    const nextS = prevS ? createSceneCard({
-      id: prevS.id, name: prevS.name, visibility: prevS.visibility,
-      traces: prevS.traces, occupants: prevS.occupants, overrides: patch.sceneOverrides,
-    }) : null;
+    const tune = (card, overrides, extra = {}) => {
+      const stocks = { ...extra, ...card.dynamics.stocks };
+      for (const [key, value] of Object.entries(overrides)) {
+        const id = `${card.id}.${key}`;
+        if (stocks[id]) stocks[id] = { ...stocks[id], baseline: value, value };
+      }
+      return { ...card.dynamics, stocks };
+    };
+    const nextA = prevA ? {
+      ...prevA, archetype: patch.matchedProfiles[0]?.label || prevA.archetype,
+      defense: patch.defenseHint || prevA.defense,
+      relations: { player: patch.relationSeed, ...prevA.relations },
+      dynamics: tune(prevA, patch.actorOverrides, createActorCard({ id: prevA.id, customStocks: patch.customAxes }).dynamics.stocks),
+    } : null;
+    const nextS = prevS ? { ...prevS, dynamics: tune(prevS, patch.sceneOverrides) } : null;
     return {
       ok: true,
       patch,
@@ -678,29 +701,39 @@ export function applyStudioAction(state, body = {}) {
     };
   }
   if (op === 'launch_gamelet') {
-    const type = String(body.type || 'progress_clocks');
-    const g = type === 'wits_duel' ? createWitsDuelGamelet()
-      : (type === 'beat_tension' ? createBeatTensionGamelet()
-        : (type === 'tactical_duel' ? createTacticalDuelGamelet() : createClocksGamelet()));
-    return { ok: true, state: { ...cur, activeGamelet: g } };
+    return { ok: true, state: { ...cur, ...scheduleGamelets(cur, [body], actorId, sceneId, true) } };
+  }
+  if (op === 'resume_gamelet') {
+    return resumeGamelet(cur, body.instanceId);
   }
   if (op === 'step_gamelet') {
     const g = cur.activeGamelet;
     if (!g) return { ok: false, code: 'NO_ACTIVE_GAMELET' };
-    const r = g.type === 'wits_duel' ? stepWitsDuel(g, body)
+    const boundId = g.actorId ?? null;
+    const actor = boundId ? cur.actors[boundId] : null;
+    if (boundId && !actor) return { ok: false, code: 'GAMELET_ACTOR_MISSING' };
+    if (g.settled) return { ok: false, code: 'GAMELET_SETTLED' };
+    const oc = actor && ocGraph?.nodes?.find(n => n.kind === 'oc' && n.id === actorBinding(actor));
+    const rival = actor && oc ? { ...actor, riskPreference: oc.values?.selfProtect } : actor;
+    const r = g.type === 'wits_duel' ? stepWitsDuel(g, body, rival)
       : (g.type === 'beat_tension' ? stepBeatTension(g, body)
         : (g.type === 'tactical_duel' ? stepTacticalDuelGamelet(g, body) : stepClocksGamelet(g, body)));
     if (!r.ok) return r;
-    const actor = cur.actors[actorId];
     const applied = actor ? applyGameletVectorToActor(actor, r.costVector, { reason: g.type }) : null;
+    const scene = g.sceneId && cur.scenes[g.sceneId];
+    const aftermath = r.gamelet.settled && scene && applyAuthoringOp(cur, 'add_trace', {
+      kind: 'gamelet_outcome', text: `${g.title} · ${r.summary}`, linkedActorId: boundId,
+    }, { actorId: boundId, sceneId: g.sceneId });
     return {
       ok: true,
       step: r,
       state: {
         ...cur,
-        activeGamelet: r.gamelet,
-        actors: applied ? { ...cur.actors, [actorId]: applied.actor } : cur.actors,
-        lastResult: { kind: 'gamelet_step', summary: r.summary, costVector: r.costVector },
+        activeGamelet: { ...r.gamelet, actorId: boundId },
+        actors: applied ? { ...cur.actors, [boundId]: applied.actor } : cur.actors,
+        scenes: aftermath?.state?.scenes ?? cur.scenes,
+        lastResult: { kind: 'gamelet_step', summary: r.summary, costVector: r.costVector,
+          traceId: aftermath?.state?.lastResult?.traceId ?? null, sceneId: g.sceneId ?? null, actorId: boundId },
       },
     };
   }
@@ -721,6 +754,7 @@ export function applyStudioAction(state, body = {}) {
         actors: res.actors,
         scenes: res.scenes,
         switches: res.switches,
+        ...scheduleGamelets(cur, res.launchedGamelets, actorId, sceneId),
         stageAudio: res.stageAudio || cur.stageAudio || null,
         lastVmTrace: res.trace.slice(-24),
         lastResult: { kind: 'vm_run', steps: res.steps, launched: res.launchedGamelets },

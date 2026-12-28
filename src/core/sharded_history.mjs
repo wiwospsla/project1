@@ -7,8 +7,8 @@
 const DEFAULT_MAX_STEPS = 40;
 const TRACKED_SLICES = Object.freeze([
   'tick', 'activeActorId', 'activeSceneId', 'actors', 'scenes', 'switches',
-  'pages', 'commonEvents', 'activeGamelet', 'vibeHistory', 'auBranches',
-  'cube', 'pluginRegistry', 'lastResult',
+  'pages', 'commonEvents', 'activeGamelet', 'pendingGamelets', 'vibeHistory', 'auBranches',
+  'cube', 'pluginRegistry', 'lastResult', 'stageAudio', 'rpBranch',
 ]);
 
 export function createHistory() {
@@ -23,6 +23,14 @@ function stableJson(v) {
   return JSON.stringify(v === undefined ? null : v);
 }
 
+// Immutable branch snapshots can be shared by id. Store only replacements and the desired order.
+function branchPatch(rows, other) {
+  const local = (rows || []).filter(b => b.kind !== 'world_model');
+  const previous = new Map((other || []).filter(b => b.kind !== 'world_model').map(b => [b.id, b]));
+  const changed = local.filter(b => !previous.has(b.id) || stableJson(b) !== stableJson(previous.get(b.id)));
+  return { order: local.map(b => b.id), changed: safeClone(changed) };
+}
+
 // Compute minimal slice-level diff between prevState and nextState.
 // Returns null if no tracked slice changed (prevents empty no-op Undo entries).
 export function diffStateSlices(prevState, nextState) {
@@ -33,8 +41,8 @@ export function diffStateSlices(prevState, nextState) {
     const pv = prevState?.[key];
     const nv = nextState?.[key];
     if (stableJson(pv) !== stableJson(nv)) {
-      before[key] = safeClone(pv);
-      after[key] = safeClone(nv);
+      before[key] = key === 'auBranches' ? branchPatch(pv, nv) : safeClone(pv);
+      after[key] = key === 'auBranches' ? branchPatch(nv, pv) : safeClone(nv);
       changed.push(key);
     }
   }
@@ -46,7 +54,19 @@ export function applySlicePatch(baseState, patchMap = {}) {
   const next = { ...baseState };
   for (const [k, v] of Object.entries(patchMap || {})) {
     if (!TRACKED_SLICES.includes(k)) continue;
-    next[k] = safeClone(v);
+    if (k === 'auBranches') {
+      const forecasts = (baseState.auBranches || []).filter(b => b.kind === 'world_model');
+      if (Array.isArray(v) || !v) {
+        next[k] = [...safeClone((v || []).filter(b => b.kind !== 'world_model')), ...forecasts];
+      } else {
+        const branches = new Map((baseState.auBranches || []).filter(b => b.kind !== 'world_model').map(b => [b.id, b]));
+        for (const b of v.changed) branches.set(b.id, safeClone(b));
+        next[k] = [...v.order.map(id => {
+          if (!branches.has(id)) throw new Error('MISSING_BRANCH_SNAPSHOT');
+          return branches.get(id);
+        }), ...forecasts];
+      }
+    } else next[k] = safeClone(v);
   }
   return next;
 }

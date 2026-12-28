@@ -237,11 +237,21 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
     return panel;
   }
 
+  function related(label, target) {
+    const button = el('button', { type: 'button', class: 'ss-btn', 'data-ss-related': target }, label);
+    button.addEventListener('click', () => store.setCat(target));
+    return button;
+  }
   if (cat === 'chat_view') {
-    head.append(el('strong', {}, '群聊气泡体投影（ext_chat_view 插件视图）'));
+    head.append(el('strong', {}, '消息记录'), related('查看人物档案', 'dossier_view'));
     panel.append(head);
     const list = snap.chatBubbles || [];
-    if (!list.length) panel.append(el('div', { class: 'ss-note' }, '暂无消息。留一条痕迹、记一段经历或分拣一段素材即可看到气泡投影。'));
+    if (!list.length) {
+      const empty = el('div', { class: 'ss-next' });
+      empty.append(el('p', {}, '还没有消息。为角色记一段经历，或在场景留下一条痕迹，再回来看记录。'),
+        related('记录经历或痕迹', 'memories'), related('检查插件', 'plugins'));
+      panel.append(empty);
+    }
     list.forEach((b) => {
       const card = el('div', { class: `ss-note${b.kind === 'pending' ? ' high' : ''}` });
       card.append(el('strong', { style: 'color:#93c5fd;margin-right:6px' }, `${b.speaker}:`), el('span', {}, b.text));
@@ -251,11 +261,14 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
   }
 
   if (cat === 'dossier_view') {
-    head.append(el('strong', {}, '人物档案与密信卡（ext_letter_dossier 插件视图）'));
+    head.append(el('strong', {}, '人物档案与密信'), related('查看消息', 'chat_view'));
     panel.append(head);
     const d = snap.letterDossier;
     if (!d) {
-      panel.append(el('div', { class: 'ss-note' }, '还没有角色档案。'));
+      const empty = el('div', { class: 'ss-next' });
+      empty.append(el('p', {}, '还没有档案。先创建或选择一名角色。如果已有角色，请检查档案插件是否启用。'),
+        related('选择角色', 'actors'), related('检查插件', 'plugins'));
+      panel.append(empty);
       return panel;
     }
     panel.append(
@@ -274,14 +287,15 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
   }
 
   if (cat === 'solo_au') {
-    head.append(el('strong', {}, '单独陪角色玩 · 平行世界线 · 跨 AU 胶囊'));
+    const actorId = st.selected?.kind === 'actor' ? st.selected.id : snap.activeActorId;
+    const act = (snap.actors || []).find(a => a.id === actorId) || snap.actors?.[0];
+    head.append(el('strong', {}, `单独互动 · ${act?.name || '未选角色'}`), related('选择角色', 'actors'));
     panel.append(head);
-    const act = (snap.actors || []).find((a) => a.id === snap.activeActorId) || snap.actors?.[0];
     const soloRow = el('div', { class: 'ss-row', style: 'margin-bottom:8px' });
     const noteIn = el('input', { class: 'ss-input', placeholder: '可选：对 TA 说一句话或提关键词…', style: 'margin-bottom:6px' });
     (snap.soloCatalog || []).forEach((it) => {
       const b = el('button', { type: 'button', class: 'ss-btn' }, it.label);
-      b.addEventListener('click', () => runOp({ op: 'solo_interact', interactionId: it.id, note: noteIn.value.trim() }));
+      b.addEventListener('click', () => runOp({ op: 'solo_interact', actorId: act?.id, interactionId: it.id, note: noteIn.value.trim() }));
       soloRow.append(b);
     });
     const diceBtn = el('button', { type: 'button', class: 'ss-btn warn', id: 'ss-btn-dice' }, '掷一次非二分检定');
@@ -311,9 +325,9 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
     const auRow = el('div', { class: 'ss-row', style: 'margin-top:8px' });
     auRow.append(auName, auSave);
     panel.append(auRow);
-    (snap.auBranches || []).forEach((br) => {
+    (snap.auBranches || []).filter(br => br.kind !== 'world_model').forEach((br) => {
       const line = el('div', { class: 'ss-note', style: 'display:flex;justify-content:space-between;align-items:center' });
-      line.append(el('span', {}, `${br.label}（第 ${br.tick} 拍）`));
+      line.append(el('span', {}, `${br.label}（第 ${br.tick} 拍）${br.hasRpFrame ? '含剧情快照' : '仅恢复创作台'}`));
       const grp = el('div', { class: 'ss-row' });
       const ld = el('button', { type: 'button', class: 'ss-btn' }, '切过去');
       ld.addEventListener('click', () => runOp({ op: 'load_au_branch', id: br.id }));
@@ -1068,6 +1082,34 @@ export function renderExtendedInspector(kind, id, st, ctx) {
     if (!b) return null;
     const frag = document.createDocumentFragment();
     const trigIn = el('input', { class: 'ss-input', value: b.triggerFacet?.summary || '' });
+    const condition = b.triggerFacet?.condition;
+    const simple = Object.keys(condition || {}).every(k => ['switchTrue', 'reportSources'].includes(k));
+    const report = condition?.reportSources;
+    const receiver = el('select', { class: 'ss-select', 'data-report-actor': '' });
+    receiver.append(new Option('无需消息佐证', ''));
+    for (const a of snap.actors) receiver.append(new Option(`${a.name}（${a.id}）`, a.id));
+    if (report?.actorId && !snap.actors.some(a => a.id === report.actorId)) {
+      receiver.append(new Option(`已缺失角色 ${report.actorId}`, report.actorId));
+    }
+    receiver.value = report?.actorId || '';
+    const claim = el('input', { class: 'ss-input', 'data-report-text': '', value: report?.text || '', maxlength: '120' });
+    const minimum = el('input', { type: 'number', class: 'ss-input', 'data-report-min': '', min: '1', value: report?.min ?? 2 });
+    const syncReport = () => { claim.disabled = minimum.disabled = !receiver.value; };
+    receiver.addEventListener('change', syncReport);
+    syncReport();
+    const reportPanel = el('div', { class: 'ss-note' });
+    if (simple) reportPanel.append(mkField('等谁收到消息', receiver), mkField('消息原文', claim), mkField('最少独立出处数', minimum));
+    const readCondition = () => {
+      if (!simple) return condition;
+      const result = switchIn.value.trim() ? { switchTrue: switchIn.value.trim() } : {};
+      if (receiver.value) result.reportSources = { actorId: receiver.value, text: claim.value.trim(), min: Number(minimum.value) };
+      return result;
+    };
+    const switchIn = el('input', { class: 'ss-input', 'data-trigger-switch': '',
+      value: simple ? condition?.switchTrue || '' : '', placeholder: simple ? '留空不限制' : '已有复合条件，保留原设定' });
+    switchIn.disabled = !simple;
+    const pending = snap.cube.emergenceProgress?.[b.icebergRef]?.pending?.includes(id);
+    if (pending) frag.append(el('div', { class: 'ss-note' }, '已浮现，正在等待触发条件或下一拍。'));
     const effIn = el('input', { class: 'ss-input', value: b.effectFacet?.summary || '' });
     const iceSel = el('select', { class: 'ss-select' });
     iceSel.append(el('option', { value: '' }, '不挂接冰山'));
@@ -1077,28 +1119,45 @@ export function renderExtendedInspector(kind, id, st, ctx) {
     FORM_OPTS.forEach(([v, l]) => formSel.append(el('option', { value: v }, l)));
     formSel.value = b.form || 'dialogue';
     const maskIn = el('input', { class: 'ss-input', value: b.artFacet?.maskFilter || '', placeholder: '暗角压迫' });
-    const outIn = el('input', { class: 'ss-input', value: (b.ports?.out || []).join(','), placeholder: '下游结合体ID(逗号)' });
+    const portEditor = (direction, key) => {
+      const existing = b.ports?.[direction] || [];
+      const getId = ref => typeof ref === 'string' ? ref : ref?.[key];
+      const input = el('input', { class: 'ss-input', 'data-port': direction, value: existing.map(getId).join(','),
+        placeholder: '结合体 ID，多个用逗号分隔' });
+      const collect = () => [...new Set(input.value.split(/[,，\s]+/).filter(Boolean))]
+        .map(id => existing.find(ref => getId(ref) === id) || id);
+      return { input, collect };
+    };
+    const incoming = portEditor('in', 'sourceId');
+    const outgoing = portEditor('out', 'targetId');
     const sv = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%' }, '保存结合体 5 面与磁铁口');
-    sv.addEventListener('click', () => runOp({
-      op: 'cube_upsert_bundle',
-      id: b.id,
-      label: b.label,
-      category: b.category,
-      triggerFacet: { ...b.triggerFacet, summary: trigIn.value.trim() },
-      effectFacet: { ...b.effectFacet, summary: effIn.value.trim() },
-      icebergRef: iceSel.value || null,
-      form: formSel.value,
-      artFacet: { ...b.artFacet, maskFilter: maskIn.value.trim() },
-      ports: { in: b.ports?.in || [], out: outIn.value.split(/[,，\s]+/).filter(Boolean) },
-    }));
+    sv.addEventListener('click', () => {
+      if (simple && receiver.value) {
+        claim.setCustomValidity(claim.value.trim() ? '' : '请填写需要核对的消息原文');
+        minimum.required = true;
+        if (!claim.reportValidity() || !minimum.reportValidity()) return;
+      }
+      return runOp({
+        op: 'cube_upsert_bundle', id: b.id, label: b.label, category: b.category,
+        triggerFacet: { ...b.triggerFacet, summary: trigIn.value.trim(), condition: readCondition() },
+        effectFacet: { ...b.effectFacet, summary: effIn.value.trim() },
+        icebergRef: iceSel.value || null, form: formSel.value,
+        artFacet: { ...b.artFacet, maskFilter: maskIn.value.trim() },
+        ports: { in: incoming.collect(), out: outgoing.collect() },
+      });
+    });
     frag.append(
       el('div', { class: 'ss-note' }, `结合体：${b.label}`),
       mkField('触发面说明', trigIn),
+      mkField('等待这个全局开关打开', switchIn),
+      reportPanel,
       mkField('影响面说明', effIn),
       mkField('挂接冰山', iceSel),
       mkField('演法形态', formSel),
       mkField('遮罩滤镜', maskIn),
-      mkField('磁铁出口(ports.out)', outIn),
+      el('div', { class: 'ss-note' }, `当前 ID ${b.id} · 跨冰山需两端互填，所有入口到齐后执行。`),
+      mkField('等待上游事件', incoming.input),
+      mkField('通知下游事件', outgoing.input),
       sv,
     );
     return frag;
@@ -1167,19 +1226,32 @@ function mkOpenOcLabBtn(ctx) {
 }
 
 // Single writer for OC data: POST /api/oc-sim/edit with flat body { op: 'update_node', nodeId, ...fields }.
-async function postOcNodeEdit(nodeId, fields, store, okText) {
+function showOcSaveError(store, error) {
+  if (['STALE_OC_GRAPH', 'STALE_OC_BINDING'].includes(error.message)) {
+    const warning = document.getElementById('ss-oc-conflict');
+    if (warning) {
+      warning.hidden = false;
+      warning.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+  }
+  store.setNotice(`OC 保存失败：${error.message}`, 'warn');
+}
+
+async function postOcNodeEdit(ca, fields, store, okText) {
+  const { linkedOcId: nodeId, actorId: linkedActorId, expectedRev } = ca;
   try {
     const r = await fetch('/api/oc-sim/edit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ op: 'update_node', nodeId, propagate: false, ...fields }),
+      body: JSON.stringify({ op: 'update_node', nodeId, linkedActorId, expectedRev, expectedOcRev: ca.expectedOcRev, propagate: false, ...fields }),
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok || d.ok === false) throw new Error(d.code || `HTTP_${r.status}`);
     await store.refresh();
     store.setNotice(okText, 'ok');
   } catch (e) {
-    store.setNotice(`OC 权威源保存失败：${e.message}`, 'warn');
+    showOcSaveError(store, e);
   }
 }
 
@@ -1215,7 +1287,7 @@ function buildParamSection(canon, ca, ctx) {
       fields[cid] = {};
       for (const [k, inp] of Object.entries(group)) fields[cid][k] = Number(inp.value);
     }
-    postOcNodeEdit(ca.linkedOcId, fields, ctx.store, `已写入 OC 权威源：${ca.linkedOcLabel || ca.linkedOcId} 的 24 项参数`);
+    postOcNodeEdit(ca, fields, ctx.store, `已写入 OC 权威源：${ca.linkedOcLabel || ca.linkedOcId} 的 24 项参数`);
   });
   box.append(sv);
   return box;
@@ -1239,7 +1311,7 @@ function buildTextSection(ca, ctx) {
     mkField('口吻', tone), mkField('禁忌线', taboo), mkField('防御机制', def), mkField('弱点', weak), mkField('道德需求', need),
   );
   const sv = el('button', { type: 'button', class: 'ss-btn primary', style: 'width:100%' }, '保存文本到 OC 权威源');
-  sv.addEventListener('click', () => postOcNodeEdit(ca.linkedOcId, {
+  sv.addEventListener('click', () => postOcNodeEdit(ca, {
     beliefs: { knows: lines(knows.value), suspects: lines(susp.value), blindSpot: blind.value.trim() },
     voice: { tone: tone.value.trim(), tabooLine: taboo.value.trim() },
     defense: def.value.trim(), weakness: weak.value.trim(), moralNeed: need.value.trim(),
@@ -1265,7 +1337,8 @@ function buildAddBioForm(ca, ctx) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          op: 'update_node', nodeId: ca.linkedOcId, propagate: false,
+          op: 'update_node', nodeId: ca.linkedOcId, linkedActorId: ca.actorId,
+          expectedRev: ca.expectedRev, expectedOcRev: ca.expectedOcRev, propagate: false,
           addBio: { event, scar: sc.value.trim() },
         }),
       });
@@ -1274,7 +1347,7 @@ function buildAddBioForm(ca, ctx) {
       await ctx.store.refresh();
       ctx.store.setNotice(`已为 ${ca.linkedOcLabel || ca.linkedOcId} 添加经历印记`, 'ok');
     } catch (e) {
-      ctx.store.setNotice(`OC 权威源保存失败：${e.message}`, 'warn');
+      showOcSaveError(ctx.store, e);
     }
   });
   d.append(mkField('事件', ev), mkField('印记/备注', sc), btn);
@@ -1298,11 +1371,32 @@ export function renderActorCanonicalInspector(actor, snap, ctx) {
   if (!actor || !snap) return null;
   const frag = document.createDocumentFragment();
   const canon = snap.canonical;
-  const ca = (canon?.actors || []).find((x) => x.actorId === actor.id);
+  const owner = (canon?.actors || []).find((x) => x.actorId === actor.id);
+  const ca = owner && { ...owner, expectedRev: snap.studioRev, expectedOcRev: snap.ocRev };
+  if (canon && ca) {
+    const pick = el('select', { class: 'ss-select', id: 'ss-oc-link', 'aria-label': '关联人物编号' });
+    pick.append(new Option('独立角色（解除关联）', ''));
+    const taken = new Set(canon.actors.filter(a => a.actorId !== actor.id).map(a => a.linkedOcId));
+    for (const n of canon.ocNodes.filter(n => n.kind === 'oc')) {
+      const opt = new Option(`${n.label} · ${n.id}${taken.has(n.id) ? '（已关联）' : ''}`, n.id);
+      opt.disabled = taken.has(n.id);
+      pick.append(opt);
+    }
+    pick.value = ca.linkedOcId || '';
+    const save = el('button', { type: 'button', class: 'ss-btn', id: 'ss-oc-bind' }, '保存关联');
+    save.addEventListener('click', () => ctx.runOp({ op: 'link_actor_oc', actorId: actor.id,
+      ocId: pick.value || null, expectedRev: snap.studioRev }));
+    const warning = el('div', { id: 'ss-oc-conflict', class: 'ss-note high', role: 'alert', hidden: '' },
+      '人物资料或关联已更新，未覆盖新内容。请先复制草稿，再载入最新资料。');
+    const refresh = el('button', { type: 'button', class: 'ss-btn' }, '载入最新资料');
+    refresh.addEventListener('click', () => ctx.store.refresh());
+    warning.append(refresh);
+    frag.append(pick, save, warning);
+  }
   if (!canon || !ca || !ca.linkedOcId || ca.exactOcMatch === false || !ca.ocParams) {
     frag.append(
       el('div', { class: 'ss-note high', style: 'margin-top:8px' },
-        '此角色没有 ID 或名称匹配的 OC 节点，未关联，不会保存任何内容。请打开传播实验室（OC Lab）建立节点，或绑定相同的 ID/名称。'),
+        '当前角色没有明确关联的 OC 编号。仅凭同名无法编辑 OC 参数。可在传播实验室查看已有人物。'),
       mkOpenOcLabBtn(ctx),
     );
     return frag;

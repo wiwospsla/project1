@@ -97,9 +97,14 @@ test('E2-1 content-addressed dedup finds identical bytes & orphan GC never flags
   assert.equal(audit.orphanBytes, 2048);
 });
 
-test('E4-1 6 typed plugin slots isolate crashing plugins via 3-strike circuit breaker', () => {
-  assert.equal(TYPED_SLOTS.length, 6);
+test('E4-1 typed slots expose transition metadata and isolate crashing plugins', () => {
   const hub = createDefaultSlotHub();
+  for (const slot of ['facet', 'action', 'render_layer', 'audio', 'view_mode', 'io', 'transition']) {
+    assert.ok(TYPED_SLOTS.includes(`${slot}_slot`));
+  }
+  const transitions = hub.contributions.transition_slot;
+  assert.equal(transitions.find(c => c.id === 'cut').schema.durationMs, 0);
+  for (const c of transitions) assert.equal(c.handler({}).trace.durationMs, c.schema.durationMs);
   registerSlotContribution(hub, 'action_slot', {
     pluginId: 'ext_boom',
     id: 'boom_op',

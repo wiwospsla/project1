@@ -1084,7 +1084,7 @@ function advanceVnDialogue() {
   }
 }
 
-function renderLiveOrangeStage(payload) {
+function renderLiveOrangeStage(payload, mediaOnly = false) {
   if (!$('live-orange-stage')) return;
   const vis = payload?.visuals || {};
   const live = payload?.liveUi || {};
@@ -1094,7 +1094,14 @@ function renderLiveOrangeStage(payload) {
   const turn = payload?.turn || lastNarr;
   const effMode = payload?.mode || lastNarr?.mode || null;
   if (vis.backdrop && $('orange-bg')) $('orange-bg').src = vis.backdrop;
-  if (vis.portrait && $('orange-portrait')) $('orange-portrait').src = vis.portrait;
+  $('live-orange-stage').dataset.music = vis.music?.url || '';
+  window.dispatchEvent(new Event('p1:stage-audio'));
+  if (vis.portrait && $('orange-portrait')) {
+    const face = $('orange-portrait');
+    face.src = vis.portrait;
+    face.style.scale = String(vis.framing?.zoom || 1);
+    face.style.translate = `${vis.framing?.x || 0}% ${vis.framing?.y || 0}%`;
+  }
   const exprEl = $('orange-portrait-expr');
   if (exprEl) {
     if (vis.portraitExpr) { exprEl.src = vis.portraitExpr; exprEl.hidden = false; }
@@ -1119,6 +1126,7 @@ function renderLiveOrangeStage(payload) {
   if (vis.backdrop && $('stage-bg')) $('stage-bg').src = vis.backdrop;
   if (vis.portrait && $('rival-portrait')) $('rival-portrait').src = vis.portrait;
   if (vis.playerAvatar && $('player-avatar')) $('player-avatar').src = vis.playerAvatar;
+  if (mediaOnly) return;
   const locMap = Object.fromEntries((payload?.locations || []).map((l) => [l.id, l.name]));
   const locName = locMap[st.scene] || st.scene || '风花广场';
   if (st.scene) {
@@ -1150,9 +1158,17 @@ function renderLiveOrangeStage(payload) {
     const slotZh = st.slot === 'night' ? '夜晚' : (st.slot === 'morning' ? '清晨' : (st.slot === 'noon' ? '正午' : '黄昏'));
     const curLocObj = (payload?.locations || []).find((l) => l.id === st.scene);
     const vibe = curLocObj?.desc || curLocObj?.atmosphere || '';
-    sceneBar.textContent = vibe
-      ? `场景 · ${locName}（${slotZh}）— ${vibe}`
-      : `场景 · ${locName}（${slotZh}）— 当前同行：${live.companion || st.companion || '温迪'}，情绪：${vis.portraitMood || live.mood || '平静'}`;
+    const changeBg = document.createElement('button');
+    changeBg.type = 'button';
+    changeBg.id = 'stage-change-bg';
+    changeBg.className = 'ss-btn';
+    changeBg.textContent = '换背景';
+    changeBg.addEventListener('click', () => {
+      if (document.getElementById('life-media')) {
+        window.dispatchEvent(new CustomEvent('p1:media', { detail: { slot: currentBgSlot, label: `${locName} · 背景` } }));
+      } else $('btn-quick-bg')?.click();
+    });
+    sceneBar.replaceChildren(changeBg, ` 场景 · ${locName}（${slotZh}）— ${vibe || live.companion || st.companion || ''}`);
   }
   if ($('vn-player-name')) {
     $('vn-player-name').textContent = `${st.playerName || '旅者'} · 你的行动`;
@@ -1346,6 +1362,16 @@ function initFontScale() {
 }
 function renderRpState(payload) {
   renderLiveOrangeStage(payload);
+  const audience = $('rp-lore-audience');
+  if (audience) {
+    const previous = audience.value;
+    audience.replaceChildren(new Option('公开背景', 'public'), new Option('仅作者', 'author'));
+    for (const [id, npc] of Object.entries(payload?.state?.relationships || {})) {
+      audience.add(new Option(`仅${npc.name}知情`, `actor:${id}`));
+    }
+    audience.value = [...audience.options].some(o => o.value === previous) ? previous : 'author';
+  }
+  window.dispatchEvent(new CustomEvent('p1:studio-changed'));
   const st = payload?.state || {};
   const hist = Array.isArray(st.history) ? st.history : [];
   const lastNarr = [...hist].reverse().find((h) => h.role === 'narrator');
@@ -1444,13 +1470,14 @@ async function sendRpTurn(action = '', delta = {}) {
     const res = await fetch('/api/rp/turn', {
       method: 'POST', headers: hdrs,
       body: JSON.stringify({
-        action, delta, llmBaseUrl: key ? llmBaseUrl : '', model,
+        action, delta, llmBaseUrl: key ? llmBaseUrl : '', model, storyStyle:window.p1StoryStyle?.() || 'auto',
         offline: delta?.offline !== undefined ? !!delta.offline : isRpOffline(),
       }),
     });
     const r = await res.json();
     if (!res.ok || !r.ok) throw new Error(r.code || `HTTP ${res.status}`);
     renderRpState(r);
+    if (r.storyPlan) window.dispatchEvent(new CustomEvent('p1:story-plan',{detail:r.storyPlan}));
     if ($('rp-free-input')) $('rp-free-input').value = '';
     if (btn) btn.textContent = '发送自由行动';
   } catch (e) {
@@ -1463,6 +1490,25 @@ async function sendRpTurn(action = '', delta = {}) {
 }
 function initRpMainline() {
   if (!$('rp-mainline-panel')) return;
+  let branchRefresh = 0;
+  const mediaBus = window.BroadcastChannel && new BroadcastChannel('p1-art-v1');
+  let mediaRefresh = 0;
+  async function refreshArt() {
+    const ticket = ++mediaRefresh, branch = branchRefresh;
+    try {
+      const r = await req('/api/rp/state', {cache:'no-store'});
+      if (ticket === mediaRefresh && branch === branchRefresh && r.ok) renderLiveOrangeStage(r,true);
+    } catch { vnToast('素材同步失败，当前画面已保留'); }
+  }
+  if (mediaBus) mediaBus.onmessage = refreshArt;
+  window.addEventListener('p1:media-updated', () => { mediaBus?.postMessage({refresh:true}); refreshArt(); });
+  window.addEventListener('p1:branch-restored', async () => {
+    const seq = ++branchRefresh;
+    try {
+      const r = await req('/api/rp/state', { cache: 'no-store' });
+      if (seq === branchRefresh && r?.ok) renderRpState(r);
+    } catch (e) { vnToast(`分支画面同步失败：${e.message}`); }
+  });
   req('/api/rp/state', { cache: 'no-store' }).then((r) => { if (r?.ok) renderRpState(r); }).catch(() => {});
   if ($('btn-preset-wind')) {
     onClick($('btn-preset-wind'), () => post('/api/rp/preset', { preset: 'windblume' }).then((r) => {
@@ -1529,13 +1575,21 @@ function initRpMainline() {
       const keys = ($('rp-lore-keys')?.value || '').trim();
       const content = ($('rp-lore-text')?.value || '').trim();
       try {
-        const r = await post('/api/rp/lore', { keys, content });
+        const [visibility, actorId] = ($('rp-lore-audience')?.value || 'author').split(':');
+        const origin = $('rp-lore-origin').value;
+        const source = $('rp-lore-source').value.trim();
+        if (origin === 'canon' && !source) throw new Error('请填写原作出处或章节');
+        const factId = $('rp-lore-fact').value.trim();
+        const r = await post('/api/rp/lore', { keys, content, visibility, actorId, origin, source, factId });
+        $('rp-lore-fact').value = '';
+        $('rp-lore-source').value = '';
+        $('rp-lore-origin').value = 'background';
         renderRpState(r);
         if ($('rp-lore-keys')) $('rp-lore-keys').value = '';
         if ($('rp-lore-text')) $('rp-lore-text').value = '';
-        if ($('rp-lore-status')) $('rp-lore-status').textContent = `已写入世界书词条：${r.entry?.id}（触发词：${(r.entry?.keys || []).join('、')}）`;
+        $('rp-lore-feedback').textContent = `已写入 ${r.entry.id}（${r.entry.keys.join('、')}）`;
       } catch (e) {
-        if ($('rp-lore-status')) $('rp-lore-status').textContent = `添加失败：${e.message || e}`;
+        $('rp-lore-feedback').textContent = `添加失败：${e.message || e}`;
       }
     });
   }

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>演出制作</title>
+<link rel="stylesheet" href="/director.css">
+<link rel="stylesheet" href="/art_assist.css">
+<script type="module" src="/art_assist.js"></script>
+<script type="module" src="/director.js"></script>
+</head>
+<body>
+<header><a href="/start" style="color:inherit">首页</a><h1>演出制作</h1><span id="status" role="status">读取中…</span>
+<nav><button id="import">导入 JSON</button><input type="file" id="file" accept=".json,application/json" hidden>
+<button id="export">导出 JSON</button><button id="share">分享成品</button><button id="save" class="primary" disabled>保存作品</button></nav></header>
+<div id="notice" role="alert" hidden></div>
+<div id="conflict" hidden>服务器版本有变化。请先导出本地作品，再读取新版。 <button id="reload">读取新版</button></div>
+<main inert>
+<section class="script"><div class="row"><h2>剧本</h2><button id="example">填入示例</button></div>
+<textarea id="text" maxlength="100000" rows="6" aria-label="剧本文本" placeholder="每行写一句，例如：&#10;舟（挥手）：明天见！[等待]"></textarea>
+<small>按标点拆镜，句末加 [等待] 可停住。重新生成会替换整份分镜。</small>
+<div id="styles" aria-label="演出风格"><button data-style="vn">视觉小说</button><button data-style="film">电影</button><button data-style="comic">漫画</button></div>
+<button id="generate" class="primary">生成镜头卡</button>
+<div class="row"><select id="template" aria-label="演出模板"><option value="slow">舒缓叙事 · 5 秒</option><option value="quick">快速切换 · 2 秒</option><option value="step">逐镜等待</option></select><button id="apply">套用模板</button></div>
+<small>风格会重排景别与时长，模板和风格都跳过锁定镜头。</small></section>
+<section class="monitor"><div class="row"><h2>预览</h2><small>仅播放作品 · 不推进世界</small></div>
+<div id="stage"><img id="back" hidden alt=""><img id="person" hidden alt=""><span id="slate"></span><div id="subtitle"><b id="name"></b><div id="line">输入剧本，生成第一组镜头</div></div></div>
+<div class="row controls"><button id="replay">回放</button><button id="play" class="primary">播放</button><button id="resume" hidden class="primary">继续</button><output id="clock"></output></div>
+<input id="seek" aria-label="定位播放时间" type="range" min="0" step="any" value="0">
+<div class="row"><h2>镜头卡</h2><small id="count"></small></div><div id="cards"></div></section>
+<section class="inspector"><div class="row"><h2 id="selected">镜头设置</h2><button id="lock">锁定</button></div>
+<fieldset id="fields" disabled>
+<label>说话人<input id="speaker" placeholder="旁白"></label>
+<label>台词<textarea rows="3" id="dialogue"></textarea></label>
+<div class="pair"><label>时长（秒）<input id="duration" type="number" min="0.01" step="any"></label><label>景别<select id="camera"></select></label></div>
+<label>背景<select id="sceneId"></select></label><label>人物<select id="actorId"></select></label><label>我的配乐<select id="sound"></select></label>
+<small id="mediaHint">从地点与人物画廊中读取素材。</small>
+<label class="check"><input type="checkbox" id="wait">镜头结束后等待继续</label>
+<div class="pair"><button id="prev">前移一镜</button><button id="next">后移一镜</button></div>
+</fieldset><div id="shot-art"></div></section>
+<section class="timeline"><div class="row"><h2>多轨时间轴</h2><small>点击片段定位并编辑</small></div>
+<div class="tracks"><div id="labels"><span>镜头</span><span>背景</span><span>人物</span><span>台词</span><span>配乐</span></div><div id="scroll"><div id="tracks"></div></div></div></section>
+</main>
+</body></html>

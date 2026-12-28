@@ -58,11 +58,17 @@ export function applySlotOp(cur, op, body = {}, { actorId, sceneId }) {
     if (!text) return { ok: false, code: 'EMPTY_BELIEF_TEXT' };
     const bucket = ['knows', 'suspects', 'misreads'].includes(body.bucket) ? body.bucket : 'knows';
     const list = a.beliefs[bucket].includes(text) ? a.beliefs[bucket] : [...a.beliefs[bucket], text];
+    const evidence = String(body.evidenceId || '').trim().slice(0, 96);
+    const beliefs = { ...a.beliefs, [bucket]: list };
+    if (bucket === 'knows' && evidence) {
+      const prior = a.beliefs.origins || [];
+      if (!prior.some(r => r.text === text && r.evidence === evidence)) beliefs.origins = [...prior, { text, evidence }];
+    }
     return {
       ok: true,
       state: {
         ...cur,
-        actors: { ...cur.actors, [aid]: { ...a, beliefs: { ...a.beliefs, [bucket]: list } } },
+        actors: { ...cur.actors, [aid]: { ...a, beliefs } },
         lastResult: { kind: 'belief_added', actorId: aid, bucket },
       },
     };

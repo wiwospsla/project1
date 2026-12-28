@@ -36,16 +36,7 @@ export function resolveStoryProcess(studioState = {}, preset = 'windblume') {
   return createStoryProcessState(inferred);
 }
 
-function matchStoryCharacter(sp, actor) {
-  if (!sp?.characters || !actor) return null;
-  const direct = sp.characters[String(actor.id || '').toLowerCase()];
-  if (direct) return direct;
-  const nm = String(actor.name || '').trim().toLowerCase();
-  return Object.values(sp.characters).find((c) => {
-    const cn = String(c.name || '').trim().toLowerCase();
-    return cn === nm || (nm && cn.includes(nm)) || (cn && nm.includes(cn));
-  }) || null;
-}
+import { matchIdentity } from './actor_identity.mjs';
 
 // Build a deterministic Dramatic Beat Contract from external causal collisions + classical frameworks.
 export function compileBeatContract(studioState = {}, {
@@ -56,12 +47,12 @@ export function compileBeatContract(studioState = {}, {
 } = {}) {
   const sp = resolveStoryProcess(studioState, preset);
   const actor = studioState?.actors?.[studioState?.activeActorId]
-    || Object.values(studioState?.actors || {})[0] || null;
+    || (!studioState?.activeActorId && Object.values(studioState?.actors || {})[0]) || null;
   const scene = studioState?.scenes?.[studioState?.activeSceneId]
-    || Object.values(studioState?.scenes || {})[0] || null;
+    || (!studioState?.activeSceneId && Object.values(studioState?.scenes || {})[0]) || null;
 
   const pov = actor ? projectActorPov(actor, scene) : { knows: [], suspects: [], misreads: [], visibleSceneTraces: [] };
-  const spChar = matchStoryCharacter(sp, actor);
+  const spChar = matchIdentity(actor, Object.values(studioState.actors || {}), Object.values(sp?.characters || {}));
   const mech = evaluateSceneMechanics(sp);
   const audit = auditStoryProcess(sp);
   const foc = ['zero', 'internal', 'external'].includes(focalization) ? focalization : 'internal';

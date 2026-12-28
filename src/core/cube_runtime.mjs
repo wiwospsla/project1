@@ -10,7 +10,8 @@
 
 import { stepIcebergNodes, sinkIcebergToAftermath, createEmptyCube } from './cube_architecture.mjs';
 import { injectPulse } from './timescale_engine.mjs';
-import { executeVmCommands } from './world_vm.mjs';
+import { executeVmCommands, evalConditionNode } from './world_vm.mjs';
+import { scheduleGamelets } from './gamelet_engine.mjs';
 import { isPluginEnabled, getPluginParam } from './plugin_host.mjs';
 
 const MAX_CHAIN_STEPS = 8;
@@ -63,7 +64,7 @@ function applyPassiveFactor(state, factor) {
 }
 
 // Execute one facetBundle's effectFacet.commands through world_vm and follow ports.out magnet chain.
-export function executeBundleWithPorts(studioState, bundleId, { sinkLinkedIceberg = false } = {}) {
+export function executeBundleWithPorts(studioState, bundleId, { sinkLinkedIceberg = false, completed = [], icebergId } = {}) {
   const cube = studioState.cube?.schema === 'p1.story_cube.v1' ? studioState.cube : createEmptyCube();
   const next = {
     ...studioState,
@@ -74,15 +75,32 @@ export function executeBundleWithPorts(studioState, bundleId, { sinkLinkedIceber
   };
   const executed = [];
   const launchedGamelets = [];
-  const queue = [bundleId];
-  const visited = new Set();
+  const queue = Array.isArray(bundleId) ? [...bundleId] : [bundleId];
+  const waiting = new Set();
+  const signals = [];
+  const inbox = studioState.cube?.portSignals || [];
+  const visited = new Set(completed);
   let steps = 0;
 
   while (queue.length > 0 && steps < MAX_CHAIN_STEPS) {
     const curId = queue.shift();
     if (!curId || visited.has(curId)) continue;
     const bundle = next.cube.facetBundles?.[curId];
-    if (!bundle) continue;
+    if (!bundle || (icebergId && bundle.icebergRef && bundle.icebergRef !== icebergId)) continue;
+    const ready = (bundle.ports?.in || []).every(ref => {
+      const sourceId = typeof ref === 'string' ? ref : ref?.sourceId;
+      const source = next.cube.facetBundles?.[sourceId];
+      if (!source) return false;
+      if (source.icebergRef && source.icebergRef !== bundle.icebergRef) {
+        return inbox.some(s => s.from === sourceId && s.to === curId && s.destination === icebergId);
+      }
+      return visited.has(sourceId);
+    });
+    if (!ready || !evalConditionNode(bundle.triggerFacet?.condition, next)) {
+      waiting.add(curId);
+      continue;
+    }
+    waiting.delete(curId);
     visited.add(curId);
     steps += 1;
 
@@ -109,6 +127,9 @@ export function executeBundleWithPorts(studioState, bundleId, { sinkLinkedIceber
     next.switches = vmRes.switches;
     if (vmRes.stageAudio) next.stageAudio = vmRes.stageAudio;
     launchedGamelets.push(...vmRes.launchedGamelets);
+    if (vmRes.launchedGamelets.length) {
+      Object.assign(next, scheduleGamelets(next, vmRes.launchedGamelets, next.actors[activeAcId]?.id, next.scenes[activeScId]?.id));
+    }
     executed.push({
       bundleId: curId,
       label: bundle.label,
@@ -125,13 +146,17 @@ export function executeBundleWithPorts(studioState, bundleId, { sinkLinkedIceber
     // Follow magnet ports.out to chain downstream bundles!
     for (const outRef of bundle.ports?.out || []) {
       const targetId = typeof outRef === 'string' ? outRef : outRef?.targetId;
-      if (targetId && next.cube.facetBundles?.[targetId] && !visited.has(targetId)) {
-        queue.push(targetId);
-      }
+      const target = next.cube.facetBundles?.[targetId];
+      if (!target || visited.has(targetId)) continue;
+      if (icebergId && target.icebergRef && target.icebergRef !== icebergId) {
+        const linked = target.ports?.in?.some(ref => (typeof ref === 'string' ? ref : ref?.sourceId) === curId);
+        if (linked) signals.push({ from: curId, to: targetId, destination: target.icebergRef, sentAt: next.cube.tick });
+      } else queue.push(targetId);
     }
   }
 
-  return { ok: true, executed, launchedGamelets, state: next };
+  const pending = [...new Set([...waiting, ...queue])].filter(id => !visited.has(id));
+  return { ok: true, executed, launchedGamelets, pending, signals, state: next };
 }
 
 // Advance StoryCube inside the real simulation loop: step iceberg -> apply passive factors ->
@@ -175,26 +200,45 @@ export function runCubeRuntimeTick(studioState, ticks = 1) {
 
   const emergedExecutions = [];
   if (autoEmerge) {
-    for (const tr of stepped.transitions) {
-      if (tr.to !== 'emerged') continue;
-      const linked = Object.values(cur.cube.facetBundles || {}).filter((b) => b.icebergRef === tr.id);
-      for (const b of linked) {
-        // Defer sinking until ALL linked bundles on this iceberg have executed.
-        const exec = executeBundleWithPorts(cur, b.id, { sinkLinkedIceberg: false });
-        cur = exec.state;
-        emergedExecutions.push(...exec.executed);
-      }
-      if (linked.length > 0 && cur.cube.icebergNodes?.[tr.id]) {
-        const note = linked.map((b) => b.label).join('、') + ' 已执行并留余波';
-        const sunk = sinkIcebergToAftermath(cur.cube, tr.id, note);
+    const progress = { ...cur.cube.emergenceProgress };
+    const sent = [];
+    for (const node of Object.values(stepped.cube.icebergNodes)) {
+      const prior = progress[node.id];
+      if (node.waterLevel === 'aftermath') { delete progress[node.id]; continue; }
+      if (node.waterLevel !== 'emerged') continue;
+      const linked = Object.values(cur.cube.facetBundles || {}).filter(b => b.icebergRef === node.id);
+      const roots = linked.map(b => b.id);
+      const queue = [...new Set([...(prior?.pending || []), ...roots])];
+      if (!queue.length) continue;
+      const completed = prior?.completed || [];
+      const exec = executeBundleWithPorts(cur, queue, { completed, icebergId: node.id });
+      cur = exec.state;
+      emergedExecutions.push(...exec.executed);
+      sent.push(...exec.signals);
+      if (exec.pending.length) {
+        progress[node.id] = { completed: [...completed, ...exec.executed.map(e => e.bundleId)], pending: exec.pending };
+      } else {
+        delete progress[node.id];
+        const note = linked.map(b => b.label).join('、') + ' 已执行并留余波';
+        const sunk = sinkIcebergToAftermath(cur.cube, node.id, note);
         if (sunk.ok) cur = { ...cur, cube: sunk.cube };
       }
     }
+    // Publish only after all nodes ran so insertion order cannot leak a message in its sending tick.
+    const delivered = new Set(emergedExecutions.map(e => e.bundleId));
+    const retained = new Map();
+    for (const signal of [...(cur.cube.portSignals || []), ...sent]) {
+      const dest = cur.cube.icebergNodes[signal.destination];
+      if (!dest || dest.waterLevel === 'aftermath' || delivered.has(signal.to)) continue;
+      retained.set(JSON.stringify([signal.from, signal.to]), signal);
+    }
+    cur = { ...cur, cube: { ...cur.cube, emergenceProgress: progress, portSignals: [...retained.values()] } };
   }
 
   return {
     ok: true,
     transitions: stepped.transitions,
+    passiveApplied: stepped.passiveApplied,
     passiveResults,
     passiveWarnings,
     emergedExecutions,

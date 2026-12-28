@@ -6,6 +6,8 @@
 //   Players NEVER get locked into fixed choices — free-text actions ALWAYS parse & mutate the world!
 // Zero external dependencies, pure (no clock / randomness / IO), line width <= 140.
 import { createDailyRhythmState, snapshotDailyRhythm, applyDailyEvent } from './slice_of_life.mjs';
+import { DSMP_LOCATIONS } from './presets.mjs';
+import { detectRpPreset, parsePresetFreeActionSignals } from './rp_action_parser.mjs';
 
 const MAX_HISTORY = 60;
 const VALID_SLOTS = ['morning', 'afternoon', 'dusk', 'night'];
@@ -50,17 +52,34 @@ export const DEFAULT_LOREBOOK = Object.freeze([
 ]);
 
 // Scan recent turns + current player action to activate only relevant Lorebook entries (SillyTavern World Info style).
-export function retrieveActiveLore(lorebook = [], texts = [], { maxEntries = 3 } = {}) {
-  const hay = (Array.isArray(texts) ? texts : [texts]).map((x) => String(x || '')).join(' ').toLowerCase();
-  if (!hay.trim()) return [];
-  const hits = [];
+export function retrieveActiveLore(lorebook = [], texts = [], { maxEntries = 3, actorId = '' } = {}) {
+  const inputs = (Array.isArray(texts) ? texts : [texts]).map(x => String(x || '').trim().toLowerCase());
+  if (!inputs.some(Boolean)) return [];
+  const groups = new Map();
+  const hits = new Map();
   for (const entry of Array.isArray(lorebook) ? lorebook : []) {
+    const scope = entry?.visibility ?? 'public';
+    if (scope !== 'public' && !(scope === 'actor' && actorId && entry.actorId === actorId)) continue;
     const keys = Array.isArray(entry?.keys) ? entry.keys : [];
-    const matched = keys.some((k) => k && hay.includes(String(k).toLowerCase()));
-    if (matched) hits.push({ id: entry.id, content: entry.content, keys });
-    if (hits.length >= maxEntries) break;
+    const group = entry.factId || Symbol();
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push({ id: entry.id, content: entry.content, keys,
+      origin: entry.origin || 'background', source: entry.source || '' });
+    const priority = inputs.findIndex(text => keys.some(k => k && text.includes(String(k).toLowerCase())));
+    if (priority >= 0 && priority < (hits.get(group) ?? Infinity)) hits.set(group, priority);
   }
-  return hits;
+  return [...hits].sort((a, b) => a[1] - b[1]).slice(0, Math.max(0, maxEntries))
+    .map(([group]) => resolveLoreGroup(groups.get(group)));
+}
+
+function resolveLoreGroup(entries) {
+  const rank = e => e.origin === 'branch' ? 3 : e.origin === 'canon' && e.source.trim() ? 2 : e.origin === 'hypothesis' ? 0 : 1;
+  const best = entries.reduce((n, e) => Math.max(n, rank(e)), 0);
+  const selected = entries.filter(e => rank(e) === best).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  const answers = [...new Set(selected.map(e => String(e.content || '').trim()))].sort();
+  if (answers.length === 1) return selected[0];
+  return { ...selected[0], conflict: true, source: '', alternatives: selected.map(e => e.id),
+    content: `说法不一，尚待核实。${answers.slice(0, 3).join(' / ')}${answers.length > 3 ? ' …' : ''}` };
 }
 
 export function createRpWorldState({
@@ -81,6 +100,8 @@ export function createRpWorldState({
   promises = [],
   memories = ['风花节黄昏，广场上挂起第一串灯笼。'],
   history = [],
+  witnessNotes = [],
+  turn = null,
   daily = null,
 } = {}) {
   const rels = relationships || Object.fromEntries(
@@ -97,50 +118,90 @@ export function createRpWorldState({
     promises: Object.freeze([...promises]),
     memories: Object.freeze([...memories]),
     history: Object.freeze([...history]),
+    witnessNotes: Object.freeze([...witnessNotes]),
     daily: daily || createDailyRhythmState({ t0: 0 }),
-    turn: history.filter((h) => h.role === 'narrator').length,
+    turn: Number.isSafeInteger(turn) && turn >= 0 ? turn : history.reduce((n, h) =>
+      h.role === 'narrator' ? Math.max(n + 1, Number.isSafeInteger(h.turn) ? h.turn : 0) : n, 0),
   });
 }
 
 // Parse free-text player actions directly into world signals (open-world feel even offline!).
-export function parseFreeActionSignals(action = '') {
-  const raw = String(action || '').trim();
-  if (!raw) return { kind: 'open', moveTo: null, speakTo: null, itemGain: null, itemUse: null, questDone: null, promiseAdd: null };
-  let moveTo = null;
-  if (/花店|花语|买花|送花/.test(raw)) moveTo = 'floral_whisper';
-  else if (/酒馆|天使|喝酒|迪卢克/.test(raw)) moveTo = 'angels_share';
-  else if (/教堂|台阶|西风|琴/.test(raw)) moveTo = 'favonius_plaza';
-  else if (/湖|栈桥|水边/.test(raw)) moveTo = 'cider_lake_dock';
-  else if (/广场|喷泉/.test(raw)) moveTo = 'windblume_plaza';
+export function parseFreeActionSignals(action = '', stateOrOpts = null) {
+  return parsePresetFreeActionSignals(action, stateOrOpts);
+}
 
-  let speakTo = null;
-  if (/温迪/.test(raw)) speakTo = 'venti';
-  else if (/安柏/.test(raw)) speakTo = 'amber';
-  else if (/芙萝拉|老板/.test(raw)) speakTo = 'flora';
-  else if (/琴|团长/.test(raw)) speakTo = 'jean';
-  else if (/迪卢克/.test(raw)) speakTo = 'diluc';
-
-  let itemGain = null;
-  if (/摘|捡|收下|获得|买|拿走|塞进/.test(raw)) {
-    if (/花|风车菊/.test(raw)) itemGain = '风车菊花束';
-    else if (/酒|苹果酿|饮/.test(raw)) itemGain = '蒲公英苹果酿';
-    else if (/诗签|信/.test(raw)) itemGain = '折好的诗签线索';
-    else if (/钥匙|徽章|证/.test(raw)) itemGain = '旧风车铜徽';
-  }
-  const questDone = /送完|交出|送达|完成花/.test(raw) ? 'q_flower'
-    : (/破译|揭开|找到署名|拆开/.test(raw) ? 'q_poem' : null);
-  const promiseAdd = /答应|承诺|约定|一言为定|晚上见|明早见/.test(raw)
-    ? raw.slice(0, 36) : null;
-  const kind = moveTo ? 'move' : (questDone ? 'quest' : (itemGain ? 'item' : 'free_rp'));
-  return { kind, moveTo, speakTo, itemGain, itemUse: null, questDone, promiseAdd };
+function resolveLocationMeta(state, sceneId) {
+  const pool = detectRpPreset(state) === 'dsmp_s2' ? DSMP_LOCATIONS : DEFAULT_LOCATIONS;
+  return pool.find((l) => l.id === sceneId) || DEFAULT_LOCATIONS.find((l) => l.id === sceneId)
+    || DSMP_LOCATIONS.find((l) => l.id === sceneId) || { id: sceneId, name: sceneId, desc: '' };
 }
 
 // Compile externalized state + keyword-triggered Lorebook + live God's-Eye world sim context.
+export function companionIdentity(state) {
+  const matches = Object.entries(state.relationships || {}).filter(([, n]) => n.name === state.companion);
+  return matches.length === 1 ? matches[0][0] : '';
+}
+
+export function resolveTurnAudience(state, action) {
+  const { speakTo } = parseFreeActionSignals(action, state);
+  const target = speakTo && state.relationships?.[speakTo];
+  return target?.name ? { ...state, companion: target.name } : state;
+}
+
+export function companionView(state) {
+  const id = companionIdentity(state);
+  const entries = new Map();
+  const groups = new Map();
+  for (const l of state.lorebook || []) {
+    if (l.visibility && l.visibility !== 'public' && !(l.visibility === 'actor' && l.actorId === id)) continue;
+    const key = l.factId || Symbol();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ ...l, source: l.source || '', origin: l.origin || 'background' });
+  }
+  for (const rows of groups.values()) {
+    const current = resolveLoreGroup(rows);
+    for (const row of rows) entries.set(row.id, current);
+  }
+  function status(row) {
+    if (!row.loreRefs?.length && row.loreIds?.length) {
+      return row.loreIds.every(key => entries.has(key)) ? 'old' : 'hidden';
+    }
+    let changed = false;
+    for (const ref of row.loreRefs || []) {
+      const entry = entries.get(ref.id);
+      if (!entry) return 'hidden';
+      if (entry.content !== ref.content || entry.origin !== ref.origin) changed = true;
+    }
+    return changed ? 'old' : 'current';
+  }
+  const notes = (state.witnessNotes || []).filter(entry => id && entry.witness === id && status(entry) === 'current');
+  const history = state.history.filter(h => id && h.witness === id).flatMap(h => {
+    const label = status(h);
+    if (label === 'hidden') return [];
+    return label === 'old' ? [{ ...h, obsolete: true, content: '【历史说法已失效，需重新核实】' }] : [h];
+  });
+  const known = (field, items) => (items || []).filter(text => notes.some(n => n[field] === text));
+  return { ...state, switches: {}, relationships: id ? { [id]: state.relationships[id] } : {},
+    history, witnessNotes: notes,
+    memories: known('memory', state.memories), promises: known('promise', state.promises) };
+}
+
+function loreLabel(entry) {
+  if (entry.origin === 'hypothesis') return '未证实推测，可能有误';
+  if (entry.origin === 'branch') return '本分支设定';
+  if (entry.origin === 'canon' && entry.source?.trim()) return '作者标注的原作记载';
+  return '未标注背景';
+}
+
+function promptLore(state, playerAction) {
+  const recent = state.history.filter(h => !h.obsolete).slice(-3).map(h => h.content);
+  return retrieveActiveLore(state.lorebook, [playerAction, ...recent], { maxEntries: 3, actorId: companionIdentity(state) });
+}
+
 export function buildRpPrompt(state, playerAction = '', simContext = null) {
   const rhythm = snapshotDailyRhythm(state.daily, state.turn);
-  const loc = DEFAULT_LOCATIONS.find((l) => l.id === state.scene) || { id: state.scene, name: state.scene, desc: '' };
-  const recentTexts = [playerAction, ...state.history.slice(-3).map((h) => h.content)];
-  const activeLore = retrieveActiveLore(state.lorebook, recentTexts, { maxEntries: 3 });
+  const loc = resolveLocationMeta(state, state.scene);
+  const activeLore = promptLore(state, playerAction);
   const npcLine = Object.values(state.relationships || {})
     .map((n) => `${n.name}(${n.role},信任${n.trust},位置${n.location})`).join('；');
   const questLine = (state.quests || []).map((q) => `[${q.status}]${q.title}`).join('；') || '无';
@@ -164,7 +225,8 @@ export function buildRpPrompt(state, playerAction = '', simContext = null) {
     `- 未兑现承诺: ${(state.promises || []).join('；') || '无'}`,
     `- 长期记忆锚点: ${(state.memories || []).slice(-6).join(' / ')}`,
     ...simLines,
-    ...(activeLore.length ? [`- 命中世界书(Lorebook): ${activeLore.map((l) => l.content).join(' | ')}`] : []),
+    ...activeLore.map(l => `- 命中世界书(Lorebook) [${loreLabel(l)}] ${l.content}`),
+    ...(activeLore.some(l => l.origin === 'hypothesis') ? ['推测只能作为未核实的线索，禁止用作确定事实。'] : []),
     '请严格输出合法 JSON（不要 Markdown 代码块），字段如下：',
     '{ "speaker": "当前说话角色", "narration": "180~320字有画面感、回应玩家自由行动的活剧情",',
     '  "choices": [{"label":"可选建议(带代价)","action":"动作","delta":{"trust":5,"tension":0}}],',
@@ -236,14 +298,16 @@ export function parseRpTurnOutput(rawText = '') {
 // Rich deterministic open-world offline narrator when no LLM key is set (NEVER pretends to be live LLM).
 export function synthesizeLocalFallbackTurn(state, playerAction = '') {
   const actText = String(playerAction || '').trim();
-  const sig = parseFreeActionSignals(actText);
+  const sig = parseFreeActionSignals(actText, state);
   const nextScene = sig.moveTo || state.scene;
-  const isDsmp = state.preset === 'dsmp_s2' || String(state.scene || '').startsWith('snow_');
-  const loc = DEFAULT_LOCATIONS.find((l) => l.id === nextScene) || { id: nextScene, name: nextScene, desc: '' };
+  const isDsmp = detectRpPreset(state) === 'dsmp_s2';
+  const loc = resolveLocationMeta(state, nextScene);
   const npcEntry = sig.speakTo ? state.relationships?.[sig.speakTo] : null;
   const speaker = npcEntry ? npcEntry.name : state.companion;
   const loreHits = retrieveActiveLore(state.lorebook, [actText, loc.name], { maxEntries: 2 });
-  const loreNote = loreHits.length ? `\n[世界书触发] ${loreHits[0].content}` : '';
+  const hit = loreHits[0];
+  const loreNote = !hit ? '' : hit.origin === 'hypothesis'
+    ? `\n有个说法还没得到证实——${hit.content}` : `\n[${loreLabel(hit)}] ${hit.content}`;
   const isFirst = state.turn === 0 && !actText;
   const moveNote = sig.moveTo && sig.moveTo !== state.scene ? `你来到「${loc.name}」，${loc.desc}` : '';
   const itemNote = sig.itemGain ? `你的背包新增了「${sig.itemGain}」。` : '';
@@ -278,6 +342,7 @@ export function synthesizeLocalFallbackTurn(state, playerAction = '') {
   return {
     ok: true,
     mode: 'offline_fallback',
+    usedLore: !isFirst && hit ? [hit] : [],
     speaker,
     narration,
     choices,
@@ -326,15 +391,24 @@ export function applyRpTurn(state, { playerAction = '', delta = {}, turnResult, 
   const promises = [...(state.promises || [])];
   if (turnResult?.promiseAdd && !promises.includes(turnResult.promiseAdd)) promises.push(turnResult.promiseAdd);
   const history = [...(state.history || [])];
+  const audience = resolveTurnAudience(state, playerAction);
+  const witness = companionIdentity(audience);
+  const witnessNotes = [...(state.witnessNotes || [])];
+  const loreHits = mode === 'llm_live' ? promptLore(companionView(audience), playerAction) : turnResult?.usedLore || [];
+  const loreRefs = loreHits.flatMap(hit => (hit.alternatives || [hit.id]).map(id => ({
+    id, origin: hit.origin, content: hit.content,
+  })));
+  if (witness && (turnResult?.memoryAdd || turnResult?.promiseAdd)) {
+    witnessNotes.push({ witness, memory: turnResult.memoryAdd || '', promise: turnResult.promiseAdd || '', loreRefs });
+  }
   const turnNo = state.turn + 1;
-  const loreHits = retrieveActiveLore(state.lorebook, [playerAction, turnResult?.narration || ''], { maxEntries: 2 });
   if (playerAction && String(playerAction).trim()) {
-    history.push({ role: 'player', content: String(playerAction).trim(), turn: turnNo });
+    history.push({ role: 'player', content: String(playerAction).trim(), turn: turnNo, witness });
   }
   history.push({
-    role: 'narrator', speaker: turnResult.speaker, content: turnResult.narration,
+    role: 'narrator', speaker: turnResult.speaker, content: turnResult.narration, witness,
     mode, choices: turnResult.choices || [], scene: turnResult.nextScene || state.scene,
-    loreIds: loreHits.map((l) => l.id), inventoryDelta, turn: turnNo,
+    loreIds: loreHits.map((l) => l.id), loreRefs, inventoryDelta, turn: turnNo,
   });
   let daily = state.daily;
   if (Number(delta?.trust || 0) > 0) {
@@ -356,6 +430,7 @@ export function applyRpTurn(state, { playerAction = '', delta = {}, turnResult, 
     memories: Object.freeze(memories.slice(-40)),
     promises: Object.freeze(promises.slice(-20)),
     history: Object.freeze(history.slice(-MAX_HISTORY)),
+    witnessNotes: Object.freeze(witnessNotes.slice(-120)),
     daily,
     turn: turnNo,
   });

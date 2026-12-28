@@ -244,8 +244,10 @@ export function previewThreeFutures(graph, focusId = '') {
 
 // Edit node position/metrics/values/biography/defense OR edit/add/delete an edge, then optionally propagate.
 export function applyOcGraphEdit(graph, patch = {}) {
-  const next = cloneGraph(graph);
   const op = String(patch.op || '').trim();
+  const next = op === 'update_node' && patch.propagate === false
+    ? { ...graph, nodes: graph.nodes.map(n => n.id === patch.nodeId ? normalizeOcNode(n) : n) }
+    : cloneGraph(graph);
   let pulseTarget = patch.propagate === false ? '' : String(patch.nodeId || patch.from || '');
   let impulse = Number(patch.impulse) || 0;
 
@@ -330,7 +332,7 @@ export function applyOcGraphEdit(graph, patch = {}) {
     return { ok: false, code: 'UNKNOWN_OP', graph };
   }
 
-  const propagation = pulseTarget
+  const propagation = pulseTarget && patch.propagate !== false
     ? propagatePulse(next, { sourceId: pulseTarget, impulse, maxHops: 3, reason: op, apply: true })
     : null;
   const finalGraph = propagation?.graph || next;

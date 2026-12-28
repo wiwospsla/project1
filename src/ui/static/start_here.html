@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>开场 · 序幕工作室</title>
+  <link rel="stylesheet" href="/start_here.css">
+  <script defer src="/start_here.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><path fill="currentColor" d="M1 1h34v34H1z"/><path fill="#ffda95" d="M18 3Q18 18 3 18Q18 18 18 33Q18 18 33 18Q18 18 18 3"/><circle cx="27" cy="9" r="2" fill="#fff"/></svg>序幕工作室</div>
+    <nav aria-label="工作室"><a href="/">主舞台</a><a href="/oc-gallery">人物馆</a><a href="/director">剧本分镜</a></nav>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="title">
+      <div class="dial" aria-hidden="true"><span>XII</span><span>IX</span><span>III</span></div>
+      <img src="/awei.png" alt="修钟师" fetchpriority="high">
+      <div class="intro">
+        <div class="kicker">✦　第一段戏　 /　 01</div>
+        <h1 id="title">第十一响之后</h1>
+        <p>老钟拆除前，修钟师在广场架起了话筒。<br>「你听，第十一下之后。」</p>
+        <a class="play" href="/director?example=awei">体验修钟师的故事 <span aria-hidden="true">▶</span></a>
+        <small>独立示例，不会覆盖已有作品</small>
+      </div>
+    </section>
+    <section class="desk" aria-label="继续创作">
+      <a class="resume" href="/"><span>当前世界 · 主舞台</span><strong id="world">进入主舞台</strong><small id="scene">选择行动，推进故事</small></a>
+      <a class="resume" href="/director"><span>我的作品 · 剧本分镜</span><strong id="work">打开分镜台</strong><small id="shots">写下对白，排演镜头</small></a>
+    </section>
+    <section aria-labelledby="cast">
+      <div class="heading"><h2 id="cast">快速找角色</h2><a href="/oc-gallery">前往人物馆 ↗</a></div>
+      <div class="tools">
+        <div id="filters" role="group" aria-label="筛选角色"><button data-mode="all" aria-pressed="true">全部</button><button data-mode="stars" aria-pressed="false">收藏</button><button data-mode="recent" aria-pressed="false">最近访问</button></div>
+        <input id="search" type="search" aria-label="搜索角色姓名或简介" placeholder="搜索角色姓名或简介">
+      </div>
+      <div id="results" role="status">正在读取人物…</div>
+      <div id="people"></div>
+      <button id="more" hidden>显示更多角色 ↓</button>
+      <footer><span id="storage">角色收藏和最近访问只保存在此浏览器</span><button id="clear" hidden>清除最近访问</button></footer>
+      <noscript>启用 JavaScript 后可查看当前世界、作品和角色。</noscript>
+    </section>
+  </main>
+</body>
+</html>

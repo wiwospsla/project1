@@ -9,7 +9,16 @@
 <link rel="stylesheet" href="./studio_shell.css">
 <script type="module" src="./mondstadt_rpg.js"></script>
 <script type="module" src="./oc_lab.js"></script>
+<!-- P1_SUBJECT_PANEL -->
 <script type="module" src="./studio_shell.js"></script>
+<script type="module">
+  const response = await fetch('/api/life');
+  if (response.ok && (await response.json()).actors) {
+    const sheet = document.createElement('link');
+    sheet.rel = 'stylesheet'; sheet.href = './life_panel.css'; document.head.append(sheet);
+    await import('./life_panel.js');
+  }
+</script>
 </head>
 <body>
 <section id="hero-splash" class="hero-splash" aria-label="风花节序幕">
@@ -368,14 +377,20 @@
 <p id="rp-mem-bar" style="margin:6px 0 0;color:#8fa3bf;font-size:0.8rem">长期记忆锚点：加载中…</p>
 <details style="margin-top:8px;font-size:0.82rem">
 <summary style="cursor:pointer;color:#9cc2ff">世界书（Lorebook 关键词自动触发）/ 接入 LLM（可直连 NewType v3 代理）</summary>
-<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
+<div id="rp-lore-editor" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
 <input id="rp-lore-keys" type="text" placeholder="触发词，逗号分隔（如：风车菊,旧信）" style="flex:1 1 180px">
 <input id="rp-lore-text" type="text" placeholder="命中时注入 LLM 的世界观设定" style="flex:2 1 260px">
+<select id="rp-lore-audience" aria-label="世界书可见范围"><option value="public">公开背景</option><option value="author">仅作者</option></select>
+<select id="rp-lore-origin" aria-label="世界书资料类型"><option value="background">未标注背景</option>
+<option value="canon">原作记载</option><option value="hypothesis">未证实推测</option><option value="branch">分支设定</option></select>
+<input id="rp-lore-source" placeholder="出处或章节（原作记载必填）" maxlength="160" aria-label="资料出处">
+<input id="rp-lore-fact" aria-label="互斥事实编号" placeholder="同一问题的不同答案填同一编号" maxlength="96">
 <button type="button" id="btn-rp-lore-add">添加世界书词条</button>
+<output id="rp-lore-feedback" aria-live="polite"></output>
 </div>
 <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:center">
 <input id="rp-llm-url" type="text" value="" placeholder="OpenAI 兼容地址（默认本机 18911 NewType 代理）" style="flex:1 1 220px">
-<input id="rp-llm-model" type="text" value="gemini-4-hydrogen" placeholder="模型名" style="width:170px">
+<input id="rp-llm-model" type="text" value="" placeholder="跟随服务端 · gemini-helium" style="width:170px">
 <input id="rp-llm-key" type="password" placeholder="临时 Bearer Key（仅内存发送，绝不落盘）" style="flex:1 1 220px">
 </div>
 <output id="rp-lore-status" aria-live="polite" style="display:block;margin-top:4px;color:#57c5b6"></output>

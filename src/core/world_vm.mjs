@@ -37,6 +37,13 @@ export function evalConditionNode(cond, ctx = {}) {
     if (op === '<' && !(cur < rhs)) return false;
     if (op === '==' && cur !== rhs) return false;
   }
+  if (Object.hasOwn(cond, 'reportSources')) {
+    const { actorId, text, min = 2 } = cond.reportSources || {};
+    const actor = ctx.actors?.[actorId];
+    if (!text || !Number.isSafeInteger(min) || min < 1 || !actor?.beliefs?.suspects?.includes(text)) return false;
+    const origins = (actor.heard || []).filter(r => r.text === text).map(r => r.originId || r.sourceId);
+    if (new Set(origins.filter(id => id && id !== actorId)).size < min) return false;
+  }
   if (cond.actorKnows) {
     const actor = ctx.actors?.[cond.actorId];
     const hit = actor?.beliefs?.knows?.some((k) => k.includes(cond.actorKnows));

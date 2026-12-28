@@ -14,6 +14,7 @@ import {
   normalizeOcNode,
   normalizeOcEdge,
 } from './oc_param_schema.mjs';
+import { matchIdentity } from './actor_identity.mjs';
 
 export const CANONICAL_OWNERSHIP = Object.freeze([
   { domain: 'OC 24参数 / 3文本 / 8边参数', writer: 'oc_mind_graph_state', module: 'oc_mind_engine.mjs' },
@@ -36,24 +37,10 @@ export function buildCanonicalActorProjection({
   const spChars = storyProcess?.characters || {};
   const actorList = Object.values(studioActors || {});
 
-  const matchOc = (actor) => {
-    if (!actor) return null;
-    const aid = String(actor.id || '').toLowerCase();
-    const nm = String(actor.name || '').trim().toLowerCase();
-    // Match by id or name only. No fallback to an arbitrary OC node (would write edits onto the wrong character).
-    return ocNodes.find((n) => aid && n.id.toLowerCase() === aid)
-      || ocNodes.find((n) => {
-        const nl = String(n.label || '').trim().toLowerCase();
-        return nm && nl && (nl === nm || nl.includes(nm) || nm.includes(nl));
-      })
-      || null;
-  };
-
+  const individuals = ocNodes.filter(n => n.kind === 'oc');
   const actors = actorList.map((a) => {
-    const oc = matchOc(a);
-    const sp = spChars[String(a.id || '').toLowerCase()]
-      || Object.values(spChars).find((c) => c.name === a.name)
-      || null;
+    const oc = matchIdentity(a, actorList, individuals, { requireId: true });
+    const sp = matchIdentity(a, actorList, Object.values(spChars));
     return {
       actorId: a.id,
       name: a.name,

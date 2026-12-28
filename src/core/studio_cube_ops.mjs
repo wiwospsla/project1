@@ -5,7 +5,6 @@
 import {
   createEmptyCube,
   upsertIcebergNode,
-  stepIcebergNodes,
   sinkIcebergToAftermath,
   upsertFacetBundle,
   replaceBundleFacet,
@@ -16,6 +15,7 @@ import {
   upsertComposite,
   resolveCastingSlots,
 } from './cube_architecture.mjs';
+import { runCubeRuntimeTick } from './cube_runtime.mjs';
 import {
   recordEvidence, explainFactor, diagnoseIceberg, replayIceberg, hashIceberg, fromCubeIcebergs, toCubeIcebergs,
 } from './iceberg_engine.mjs';
@@ -39,14 +39,13 @@ export function applyCubeOp(cur, op, body = {}) {
     };
   }
   if (op === 'cube_step_iceberg') {
-    const r = stepIcebergNodes(cube, Number(body.ticks) || 1);
+    const r = runCubeRuntimeTick({ ...cur, cube }, Number(body.ticks) || 1);
     return {
       ok: true,
       cubeTransitions: r.transitions,
-      passiveApplied: r.passiveApplied,
+      passiveApplied: r.passiveApplied || [],
       state: {
-        ...cur,
-        cube: r.cube,
+        ...r.state,
         lastResult: { kind: 'iceberg_stepped', transitions: r.transitions.length },
       },
     };

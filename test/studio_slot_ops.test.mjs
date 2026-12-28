@@ -58,5 +58,6 @@ test('SLOT-OPS-1 supports update_stock_slot, ref guard, forceCascade remove, act
   assert.ok(snap.slots.some((s) => s.kind === 'flow'));
   assert.ok(snap.slots.some((s) => s.kind === 'switch' && s.zhLabel === '雨夜停电'));
   assert.ok(snap.slots.some((s) => s.kind === 'common' && s.zhLabel === '先喘口气'));
-  assert.equal(snap.zhDict.vmOps.length, 9);
+  assert.ok(snap.zhDict.vmOps.length >= 10);
+  assert.match(snap.zhDict.vmOps.find(x => x.op === 'play_bgm').zh, /音乐/);
 });

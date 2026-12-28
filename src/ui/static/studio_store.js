@@ -79,6 +79,7 @@ export function createStudioStore() {
     }
     snap = d;
     lastActionResult = d.actionResult || null;
+    if (d.rpRestored || d.actionResult?.restoredSlices?.includes('cube')) window.dispatchEvent(new Event('p1:branch-restored'));
     if (!silentNotice) {
       if (d.lastResult?.kind === 'scene_traveled') {
         notice = { text: `已前往目标场景（推进 ${d.lastResult.costTicks} 拍）`, kind: 'ok' };

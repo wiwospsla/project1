@@ -1,4 +1,6 @@
 import { createDefaultWorldSim, injectTextIntoSim, stepWorldSim, projectNodeFocus } from '../../core/world_sim_plus.mjs';
+import { ocRevision } from './oc_revision.mjs';
+import { matchIdentity } from '../../core/actor_identity.mjs';
 import { redactSecrets } from '../../infrastructure/security_guards.mjs';
 import {
   createStoryProcessState,
@@ -29,7 +31,12 @@ export async function handleOcStoryRoute({ method, pathname, request, response, 
   const { readBody, getKv, setKv, getOcGraph } = ctx;
   const parsedUrl = new URL(request.url, 'http://127.0.0.1');
   // Handlers below reply via 'return sendJson(...)'; make that signal handled.
-  const sendJson = (res, status, payload) => { ctx.sendJson(res, status, payload); return true; };
+  const sendJson = (res, status, payload) => {
+    ctx.sendJson(res, status, payload?.graph ? { ...payload, ocRev: ocRevision(payload.graph) } : payload);
+    return true;
+  };
+  const stale = body => body?.expectedOcRev !== undefined && body.expectedOcRev !== ocRevision(getOcGraph());
+  const conflict = () => sendJson(response, 409, { ok: false, code: 'STALE_OC_GRAPH' });
 
   if (method === 'GET' && pathname === '/api/story-process/state') {
     const sp = getKv('story_process_state') || createStoryProcessState();
@@ -96,10 +103,11 @@ export async function handleOcStoryRoute({ method, pathname, request, response, 
     const view = projectNodeFocus(sim, body?.nodeId || sim.nodes[0]?.id);
     const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
     const llmKey = process.env.P1_LLM_API_KEY || '';
-    const llmModel = process.env.P1_LLM_MODEL || 'gemini-4-hydrogen';
+    const llmModel = process.env.P1_LLM_MODEL || 'gemini-helium';
     const authHdr = typeof request.headers.authorization === 'string' && request.headers.authorization.trim()
       ? request.headers.authorization.trim() : (llmKey ? `Bearer ${llmKey}` : '');
-    const targetBase = typeof body?.llmBaseUrl === 'string' && /^https?:\/\//.test(body.llmBaseUrl)
+    const custom = Boolean(request.headers.authorization?.trim());
+    const targetBase = custom && typeof body?.llmBaseUrl === 'string' && /^https?:\/\//.test(body.llmBaseUrl)
       ? body.llmBaseUrl.replace(/\/+$/, '') : llmBase;
     let narrative = '';
     let mode = 'offline_preview';
@@ -149,7 +157,8 @@ export async function handleOcStoryRoute({ method, pathname, request, response, 
 
   if (method === 'POST' && pathname === '/api/oc-sim/reset') {
     const body = await readBody(request, true);
-    const rpPreset = getKv('rp_mainline_state')?.preset === 'windblume' ? 'windblume' : 'dsmp_s2';
+    if (stale(body)) return conflict();
+    const rpPreset = getKv('rp_mainline_state')?.preset === 'dsmp_s2' ? 'dsmp_s2' : 'windblume';
     const preset = body?.preset === 'windblume' ? 'windblume' : (body?.preset === 'dsmp_s2' ? 'dsmp_s2' : rpPreset);
     const fresh = createDefaultOcGraph(preset);
     setKv('oc_mind_graph_state', fresh);
@@ -162,7 +171,17 @@ export async function handleOcStoryRoute({ method, pathname, request, response, 
 
   if (method === 'POST' && pathname === '/api/oc-sim/edit') {
     const body = await readBody(request);
+    if (stale(body)) return conflict();
     const graph = getOcGraph();
+    if (body?.linkedActorId !== undefined) {
+      const studio = getKv('unified_studio_state');
+      const cards = Object.values(studio?.actors || {});
+      const actor = cards.find(a => a.id === body.linkedActorId);
+      const link = matchIdentity(actor, cards, graph.nodes.filter(n => n.kind === 'oc'), { requireId: true });
+      if (!link || link.id !== body.nodeId || body.expectedRev !== (studio?.studioRev || 0)) {
+        return sendJson(response, 409, { ok: false, code: 'STALE_OC_BINDING' });
+      }
+    }
     const res = applyOcGraphEdit(graph, body || {});
     if (!res.ok) return sendJson(response, 400, res);
     setKv('oc_mind_graph_state', res.graph);
@@ -171,6 +190,7 @@ export async function handleOcStoryRoute({ method, pathname, request, response, 
 
   if (method === 'POST' && pathname === '/api/oc-sim/propagate') {
     const body = await readBody(request);
+    if (stale(body)) return conflict();
     const graph = getOcGraph();
     const srcId = String(body?.sourceId || graph.nodes[0]?.id || '');
     const impulse = Number.isFinite(Number(body?.impulse)) ? Number(body.impulse) : 22;

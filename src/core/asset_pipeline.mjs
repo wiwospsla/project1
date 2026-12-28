@@ -56,6 +56,20 @@ export function collectAssetReferences(studioState = {}, assetSlots = {}) {
     if (sc?.backdropUrl) addRef(sc.backdropUrl, `scene:${sc.id}`);
     if (sc?.bgmUrl) addRef(sc.bgmUrl, `scene_bgm:${sc.id}`);
   }
+  // Cover nested VM commands, audio, timeline, undo shards and restore points.
+  const seen = new Set();
+  const pending = [studioState];
+  while (pending.length) {
+    const node = pending.pop();
+    if (!node || typeof node !== 'object' || seen.has(node)) continue;
+    seen.add(node);
+    for (const [key, value] of Object.entries(node)) {
+      if (typeof value === 'string' && value.startsWith('/assets/')) {
+        const url = value.replace(/[?#].*$/, '');
+        if (!refs.has(url)) addRef(url, `state:${key}`);
+      } else if (value && typeof value === 'object') pending.push(value);
+    }
+  }
   return refs;
 }
 

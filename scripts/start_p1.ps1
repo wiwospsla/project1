@@ -28,7 +28,11 @@ if (-not $env:P1_LLM_API_KEY) {
   $userKey = [Environment]::GetEnvironmentVariable('OPENSKYDIVE_API_KEY', 'User')
   if ($userKey) { $env:P1_LLM_API_KEY = $userKey }
 }
-if (-not $env:P1_LLM_BASE_URL) { $env:P1_LLM_BASE_URL = 'http://127.0.0.1:18911' }
+if (-not $env:P1_LLM_BASE_URL) {
+  $base = [Environment]::GetEnvironmentVariable('OPENSKYDIVE_API_BASE', 'User')
+  $env:P1_LLM_BASE_URL = if ($base -match '^https://api\.codekey\.ai(/v1)?/?$') { $base } else { 'http://127.0.0.1:18911' }
+}
+if (-not $env:P1_RP_LLM_TIMEOUT_MS) { $env:P1_RP_LLM_TIMEOUT_MS = '30000' }
 if (-not $env:P1_LLM_MODEL) { $env:P1_LLM_MODEL = 'gemini-helium' }
 $env:PORT = "$port"
 

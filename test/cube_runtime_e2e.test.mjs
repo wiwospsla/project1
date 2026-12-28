@@ -13,6 +13,40 @@ import {
   collectPluginHookTrace,
 } from '../src/core/plugin_host.mjs';
 
+test('a long port chain resumes past the per-tick execution budget', () => {
+  const s = createEmptyStudioState();
+  s.cube = upsertIcebergNode(s.cube, { id: 'ice', emergence: 74, ratePerTick: 1 }).cube;
+  const ids = Array.from({ length: 12 }, (_, i) => `b${i}`);
+  ids.forEach((id, i) => {
+    s.cube = upsertFacetBundle(s.cube, { id, icebergRef: i ? null : 'ice', ports: { out: ids.slice(i + 1, i + 2) } }).cube;
+  });
+  const a = runCubeRuntimeTick(s);
+  assert.ok(a.state.cube.emergenceProgress.ice.pending.length);
+  const b = runCubeRuntimeTick(a.state);
+  assert.deepEqual([...a.emergedExecutions, ...b.emergedExecutions].map(e => e.bundleId), ids);
+  assert.equal(b.state.cube.icebergNodes.ice.waterLevel, 'aftermath');
+});
+
+test('emerged conditions wait across serialized turns and overlapping ports run once', () => {
+  const st = createEmptyStudioState();
+  let cube = upsertIcebergNode(st.cube, { id: 'ice', emergence: 74, ratePerTick: 2 }).cube;
+  for (const id of ['a', 'b']) {
+    cube = upsertFacetBundle(cube, { id, icebergRef: 'ice', ports: { out: [id === 'a' ? 'b' : 'a'] },
+      triggerFacet: { condition: { switchTrue: id } }, effectFacet: { commands: [{ op: 'add_trace', text: id }] } }).cube;
+  }
+  const first = applyStudioAction({ ...st, cube }, { op: 'cube_step_iceberg' }).state;
+  assert.deepEqual(first.cube.emergenceProgress.ice.pending, ['a', 'b']);
+  assert.equal(first.scenes.sc_1.traces.length, 0);
+  const partial = runCubeRuntimeTick({ ...first, switches: { a: true } }).state;
+  assert.deepEqual(partial.cube.emergenceProgress.ice.completed, ['a']);
+  assert.equal(partial.cube.icebergNodes.ice.waterLevel, 'emerged');
+  const restart = JSON.parse(JSON.stringify(partial));
+  const done = runCubeRuntimeTick({ ...restart, switches: { a: true, b: true } }).state;
+  assert.deepEqual(done.scenes.sc_1.traces.map(x => x.text), ['a', 'b']);
+  assert.equal(done.cube.icebergNodes.ice.waterLevel, 'aftermath');
+  assert.equal(runCubeRuntimeTick(done).state.scenes.sc_1.traces.length, 2);
+});
+
 test('RUNTIME-E2E-1 Iceberg passive factors mutate SceneCard, emerged bundle runs VM commands & chains ports.out', () => {
   let st = createEmptyStudioState();
   let cube = upsertIcebergNode(st.cube, {

@@ -37,9 +37,9 @@ function readStockSlope(dynState, stockId) {
 export function collectObservableSnapshot(studioState = {}, eventText = '') {
   const tick = Number(studioState?.tick) || 0;
   const actor = studioState?.actors?.[studioState?.activeActorId]
-    || Object.values(studioState?.actors || {})[0] || null;
+    || (!studioState?.activeActorId && Object.values(studioState?.actors || {})[0]) || null;
   const scene = studioState?.scenes?.[studioState?.activeSceneId]
-    || Object.values(studioState?.scenes || {})[0] || null;
+    || (!studioState?.activeSceneId && Object.values(studioState?.scenes || {})[0]) || null;
 
   const actorStocks = actor?.dynamics?.stocks || {};
   const sceneStocks = scene?.dynamics?.stocks || {};

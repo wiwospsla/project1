@@ -1,5 +1,24 @@
 // Tests for studio_rp_bridge.mjs connecting /api/rp/turn <-> unified Studio V3 state.
 import { test } from 'node:test';
+import { createActorCard, createSceneCard } from '../src/core/entity_cards.mjs';
+
+test('RP targets the companion and scene, independent of editor selection', () => {
+  const state = createEmptyStudioState();
+  state.actors.b = createActorCard({ id: 'b', name: '乙' });
+  state.scenes.loc = createSceneCard({ id: 'loc', name: '小径' });
+  const rpState = { companion: '乙', scene: 'loc', relationships: { b: { name: '乙' } } };
+  const original = structuredClone(state);
+  const next = syncRpTurnIntoStudio(state, { rpState, playerAction: '追问真相' }).state;
+  assert.equal(next.activeActorId, 'oc_1');
+  assert.equal(next.activeSceneId, 'sc_1');
+  assert.deepEqual(next.actors.oc_1, original.actors.oc_1);
+  assert.deepEqual(next.scenes.sc_1, original.scenes.sc_1);
+  assert.notDeepEqual(next.actors.b, original.actors.b);
+  assert.equal(next.scenes.loc.traces.length, 1);
+  const unknown = syncRpTurnIntoStudio(state, { rpState: { scene: 'other', companion: '未知' }, playerAction: '追问' });
+  assert.deepEqual(unknown.state.actors, original.actors);
+  assert.equal(unknown.state.tick, state.tick + 1);
+});
 import assert from 'node:assert/strict';
 import { createEmptyStudioState, applyStudioAction } from '../src/core/unified_studio_store.mjs';
 import { compileStudioSteeringForRp, syncRpTurnIntoStudio } from '../src/core/studio_rp_bridge.mjs';

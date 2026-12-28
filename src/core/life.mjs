@@ -1,0 +1,163 @@
+import { createActorCard, createSceneCard, interactWithActor, SOLO_INTERACTION_CATALOG } from './entity_cards.mjs';
+import { injectPulse, stepTimescale } from './timescale_engine.mjs';
+import { matchIdentity } from './actor_identity.mjs';
+import { runCubeRuntimeTick } from './cube_runtime.mjs';
+import { tickSceneBackground } from './entity_cards.mjs';
+import { companionIdentity, companionView, DEFAULT_LOCATIONS } from './rp_engine.mjs';
+import { DSMP_LOCATIONS } from './presets.mjs';
+
+const jobs = {
+  rest: ['休息', -17, -5, 0], train: ['练习', 12, 3, 2], work: ['工作', 8, 1, 1], observe: ['留意周围', 2, -2, 0],
+};
+const routines = [
+  [/吟游|诗人/, ['train','work','observe','rest'], '试着把街头的见闻编进歌里', '在喷泉旁练习换弦'],
+  [/花店/, ['work','observe','work','rest'], '剪去枯叶，给明天的订单扎花束', '练习新的花束配色'],
+  [/侦察|守望/, ['observe','train','work','rest'], '核对巡逻路线，标下异常的足迹', '练习辨认远处的动静'],
+  [/团长|骑士/, ['work','train','observe','rest'], '核对巡夜报告，安排下一班岗哨', '练习剑术'],
+  [/酒馆/, ['rest','work','observe','work'], '清点酒窖存货，整理柜台', '调试新饮品'],
+  [/战士/, ['train','rest','work','observe'], '检查装备的磨损', '练习格挡'],
+];
+const stock = (card, k) => card?.dynamics.stocks[`${card.id}.${k}`]?.value ?? 0;
+const change = (dyn, id, key, delta) => injectPulse(dyn, {stockId:`${id}.${key}`,delta,reason:'daily_life'}).state;
+const mark = (actor, tick, text, patch = {}) => ({ ...actor, life: { ...actor.life, ...patch,
+  log: [...(actor.life?.log || []), { tick, text }].slice(-24) } });
+export function lifeWorld(st, rp) {
+  const preset = rp.preset || 'windblume';
+  const locations = preset === 'dsmp_s2' ? DSMP_LOCATIONS : DEFAULT_LOCATIONS;
+  const people = Object.entries(rp.relationships || {}).map(([id,n]) => ({...n,id}));
+  const actors = { ...st.actors }, scenes = { ...st.scenes };
+  const existing = Object.values(actors);
+  for (const a of existing) if (a.lifePreset && a.lifePreset !== preset) delete actors[a.id];
+  for (const sc of Object.values(scenes)) if (sc.lifePreset && sc.lifePreset !== preset) delete scenes[sc.id];
+  const cards = Object.values(actors);
+  for (const n of people) {
+    if (cards.some(a => matchIdentity(a,cards,people)?.id === n.id)) continue;
+    const loc = locations.find(l => l.id === n.location);
+    const at = scenes[n.location] || Object.values(scenes).find(s => loc && s.name === loc.name);
+    const sc = at || { ...createSceneCard({id:n.location, name:loc?.name || n.location}), lifePreset:preset };
+    if (actors[n.id]) continue;
+    actors[n.id] = { ...createActorCard({id:n.id,name:n.name,archetype:n.role}), lifePreset:preset };
+    scenes[sc.id] = { ...sc, occupants: [...new Set([...sc.occupants, n.id])] };
+  }
+  return { ...st, actors, scenes };
+}
+
+export function waitingFor(s) {
+  if (s.activeGamelet && !s.activeGamelet.settled) return `等待你的选择 · ${s.activeGamelet.title}`;
+  if (s.pendingGamelets?.length) return '有尚未处理的博弈';
+  return '';
+}
+
+function requestView(request, scene, scenes) {
+  if (request?.status !== 'pending') return request || null;
+  const destination = scenes[request.sceneId];
+  const delay = !destination ? '原地点已不存在，可以取消委托。'
+    : scene?.id !== request.sceneId ? `已离开${destination.name}，返回后继续打听。` : '';
+  return { ...request, delay };
+}
+
+export function lifeSnapshot(s, rp) {
+  const people = Object.entries(rp.relationships || {}).map(([id,n]) => ({...n,id}));
+  const cards = Object.values(s.actors);
+  let companionId = '';
+  const actors = cards.map(a => {
+    const n = matchIdentity(a, cards, people);
+    if (n && n.id === companionIdentity(rp)) companionId = a.id;
+    const scene = Object.values(s.scenes).find(sc => sc.occupants.includes(a.id));
+    return { id:a.id, name:a.name, role:a.archetype || n?.role || '', location:scene?.name || '尚未入场',
+      activity:a.life?.activity || '自由活动', reason:a.life?.reason || '还没有安排', plan:a.life?.plan || 'auto',
+      practice:a.life?.practice || 0, lifeLog:a.life?.log || [], fatigue:stock(a,'fatigue'), safety:stock(a,'safety'),
+      arousal:stock(a,'arousal'), relations:{ player:a.relations.player }, linkedOcId:n?.id || null, skills:a.skills,
+      request:requestView(a.life?.request,scene,s.scenes),
+      memories: n ? companionView({...rp, companion:n.name}).history
+        .filter(h => h.witness === n.id && h.role === 'narrator' && !h.obsolete)
+        .slice(-6).map(h => ({turn:h.turn, text:h.content})) : [] };
+  });
+  return { ok:true, actors, companionId, tick:s.tick, waiting:waitingFor(s),
+    preset:rp.preset || 'windblume', personal:true, canCancel:true };
+}
+
+export function lifeAction(state, body) {
+  const { op, actorId, action, interactionId } = body;
+  const a = state.actors[actorId];
+  if (op !== 'step') {
+    if (!a?.dynamics) return {ok:false,code:'UNKNOWN_ACTOR'};
+    if (op === 'cancel') {
+      const current = a.life?.request;
+      if (current?.status !== 'pending') return {ok:false,code:'NO_PENDING_REQUEST'};
+      const request = {...current,status:'cancelled',finished:state.tick,report:'这件事已取消。'};
+      return {ok:true,state:{...state,actors:{...state.actors,[a.id]:mark(a,state.tick,'已取消打听消息的委托',{request})}}};
+    }
+    if (op === 'talk' || op === 'request') {
+      const scene = Object.values(state.scenes).find(s => s.occupants.includes(a.id));
+      const question = String(body.note || '').trim().slice(0,160) || '最近在忙什么？';
+      let request = a.life?.request;
+      let reply;
+      if (op === 'request') {
+        if (!scene) return {ok:false,code:'NOT_PLACED'};
+        if (request?.status === 'pending') return {ok:false,code:'ALREADY_REQUESTED'};
+        request = {status:'pending',sceneId:scene.id,started:state.tick};
+        reply = `我会留意${scene.name}的动静，有结果就告诉你。`;
+      } else if (/委托|消息|调查|打听/.test(question) && request) {
+        reply = request.report || requestView(request,scene,state.scenes).delay || '我还没弄清楚，等有把握再告诉你。';
+      } else if (/累|休息|身体/.test(question)) {
+        reply = stock(a,'fatigue') >= 45 ? '今天有点累，想找个地方歇一会儿。' : '我还有精神，要不要一起走走？';
+      } else reply = `${scene ? `我在${scene.name}。` : ''}${a.life?.activity ? `刚才在${a.life.activity}。` : '正好有空，陪我坐坐吧。'}`;
+      const text = op === 'request' ? '请帮我打听当地动静。' : question;
+      const next = mark(a,state.tick,`你：${text}\n${a.name}：${reply}`,{request});
+      return {ok:true,state:{...state,actors:{...state.actors,[a.id]:next}}};
+    }
+    if (op === 'plan' && (action === 'auto' || Object.hasOwn(jobs,action))) {
+      const next = { ...a, life: { ...a.life, plan:action, reason:action === 'auto' ? '自己安排' : `下一拍：${jobs[action][0]}` } };
+      return { ok:true,state:{...state,actors:{...state.actors,[a.id]:next}} };
+    }
+    if (op !== 'interact' || !Object.hasOwn(SOLO_INTERACTION_CATALOG,interactionId)) return {ok:false,code:'INVALID_LIFE_ACTION'};
+    const scene = Object.values(state.scenes).find(s => s.occupants.includes(a.id));
+    const note = String(body.note || '').trim().slice(0,160);
+    const result = interactWithActor(a,interactionId,{scene,note});
+    const label = SOLO_INTERACTION_CATALOG[interactionId].label;
+    const practice = (a.life?.practice || 0) + (interactionId === 'train_skill' ? 2 : 0);
+    const next = mark(result.actor,state.tick,`${label}${note ? ` · ${note}` : ''}`,{activity:label,practice,reason:'与你一起'});
+    return {ok:true,state:{...state,actors:{...state.actors,[a.id]:next},
+      scenes:result.scene ? {...state.scenes,[scene.id]:result.scene} : state.scenes}};
+  }
+  if (waitingFor(state)) return {ok:false,code:'AWAIT_PLAYER'};
+  const tick = state.tick + 1;
+  const actors = {...state.actors};
+  const scenes = {...state.scenes};
+  for (const sc of Object.values(scenes)) {
+    let dyn = sc.dynamics;
+    const alert = stock(sc,'alertLevel') >= 60 || stock(sc,'noise') >= 65;
+    for (const id of sc.occupants) {
+      const card = actors[id];
+      if (!card || card.life?.lastTick === tick) continue;
+      let request = card.life?.request;
+      const investigate = request?.status === 'pending' && request.sceneId === sc.id;
+      const plan = investigate ? 'observe' : card.life?.plan || 'auto';
+      const tired = stock(card,'fatigue') >= 65;
+      const routine = routines.find(([pattern]) => pattern.test(card.archetype));
+      const schedule = routine?.[1] || ['work','train','observe','rest'];
+      const job = tired ? 'rest' : plan !== 'auto' ? plan : alert ? 'observe' : schedule[(tick - 1) % schedule.length];
+      const reason = tired ? '体力不足，先缓一缓' : plan !== 'auto' ? '照你的安排' : alert ? '周围动静引起注意' : '按自己的节奏';
+      const [label, fatigue, tension, gain] = jobs[job];
+      let d = change(card.dynamics,id,'fatigue',fatigue);
+      d = change(d,id,'arousal',tension);
+      if (gain) d = change(d,id,'control',gain);
+      if (job === 'work' || job === 'train') dyn = change(dyn,sc.id,'noise',job === 'train' ? 5 : 2);
+      const practice = (card.life?.practice || 0) + gain;
+      const activity = job === 'work' ? routine?.[2] || '整理手边的事务'
+        : job === 'train' && routine ? `${label} · ${routine[3]}` : label;
+      let entry = `${sc.name} · ${activity}，${reason}`;
+      if (investigate && !tired) {
+        const detail = alert ? '附近很吵，谈话听不清楚' : stock(sc,'rumor') > 40 ? '附近流言很多，还需核实' : '没有发现明显异常';
+        request = { ...request, status:'done', finished:tick, report:`我在${sc.name}看过了。${detail}。` };
+        entry = `委托回报 · ${request.report}`;
+      }
+      actors[id] = mark({...card,dynamics:stepTimescale(d,1).state},tick,entry,
+        {activity,reason,practice,request,lastTick:tick,plan:tired || investigate ? card.life?.plan || 'auto' : 'auto'});
+    }
+    scenes[sc.id] = tickSceneBackground({...sc,dynamics:dyn},1);
+  }
+  const rt = runCubeRuntimeTick({...state,tick,actors,scenes,activeActorId:'__unbound_actor__',activeSceneId:'__unbound_scene__'});
+  return {ok:true,state:{...rt.state,activeActorId:state.activeActorId,activeSceneId:state.activeSceneId}};
+}

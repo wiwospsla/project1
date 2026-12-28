@@ -1,0 +1,49 @@
+#story-compass {
+  margin: 8px 0;
+  padding: 0 11px;
+  min-width: 0;
+  border: 1px solid #36465e;
+  border-radius: 9px;
+  color: #e1e9f4;
+  background: #131d2b;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  accent-color: #76d5c4;
+}
+#ss-play-drawer-body > #story-compass { margin-inline: 10px; flex: none; }
+#story-compass [hidden], #story-compass .sc-note:empty { display: none; }
+#story-compass summary { padding: 8px 0; color: #edcb94; cursor: pointer; }
+#story-compass > summary span { margin-left: 10px; color: #90dece; font-size: 12px; }
+#story-compass .sc-body { display: grid; gap: 7px; padding-bottom: 10px; }
+#story-compass .sc-note, #story-compass small { color: #adbed4; font-size: 12px; }
+#story-compass .sc-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 106px), 1fr));
+  gap: 6px;
+}
+#story-compass :is(button, select) {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid #41536d;
+  border-radius: 6px;
+  background: #1c293b;
+  color: inherit;
+  font: inherit;
+  white-space: normal;
+  cursor: pointer;
+}
+#story-compass button:enabled:hover { border-color: #97adc9; }
+#story-compass button[aria-pressed="true"] { border-color: #74c8ba; color: #acffed; background: #173738; }
+#story-compass button[aria-pressed="true"]::before { content: '✓ '; }
+#story-compass small { display: block; text-align: start; margin-top: 3px; }
+#story-compass :focus-visible { outline: 2px solid #edcb94; outline-offset: 2px; }
+#story-compass :disabled { opacity: .55; cursor: default; }
+#story-compass .sc-settings { border-top: 1px solid #34435a; padding-top: 8px; }
+#story-compass label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; cursor: pointer; }
+#story-compass input { width: 15px; height: 15px; margin: 0; }
+#story-compass label + label { margin-top: 8px; justify-content: space-between; }
+#story-compass details summary { color: #adcafa; padding-bottom: 0; }
+#story-compass ul { max-height: 9em; overflow: auto; margin: 6px 0; padding-left: 20px; }
+#story-compass details button { margin: 3px 6px 0 0; font-size: 12px; }
+#story-compass button[data-confirm] { color: #ffb39e; border-color: currentColor; }

@@ -57,8 +57,16 @@ import { DEFAULT_LOCATIONS, DEFAULT_NPCS, createRpWorldState } from '../core/rp_
 import { createDefaultWorldSim } from '../core/world_sim_plus.mjs';
 import { handleOpsRoute } from './routes/ops_routes.mjs';
 import { handleWorldModelRoute } from './routes/world_model_routes.mjs';
+import { artHandler } from './routes/art_routes.mjs';
+import { handleBoard } from './routes/board_routes.mjs';
+import { handleGallery } from './routes/gallery_routes.mjs';
+import { mediaKey } from '../core/subject_index.mjs';
+import { handleStyle } from './routes/story_style.mjs';
+import { handleSubjects } from './routes/subject_routes.mjs';
+import { mediaAt } from '../core/subject_index.mjs';
 import { handleAssetRoute } from './routes/asset_routes.mjs';
 import { handleStudioRoute } from './routes/studio_routes.mjs';
+import { createLifeController } from './routes/life_routes.mjs';
 import { handleRpRoute } from './routes/rp_routes.mjs';
 import { handleOcStoryRoute } from './routes/oc_story_routes.mjs';
 import { safeResolveAssetPath } from '../infrastructure/security_guards.mjs';
@@ -106,6 +114,25 @@ const assets = new Map([
   ['/studio_store.js', ['studio_store.js', 'application/javascript']],
   ['/studio_shell.css', ['studio_shell.css', 'text/css']],
   ['/studio_shell.js', ['studio_shell.js', 'application/javascript']],
+  ['/start', ['start_here.html','text/html']],
+  ['/start_here.js', ['start_here.js','application/javascript']],
+  ['/start_here.css', ['start_here.css','text/css']],
+  ['/art_assist.js', ['art_assist.js','application/javascript']],
+  ['/art_assist.css', ['art_assist.css','text/css']],
+  ['/awei.png', ['awei.png','image/png']],
+  ['/director', ['director.html','text/html']],
+  ['/director.css', ['director.css','text/css']],
+  ['/director.js', ['director.js','application/javascript']],
+  ['/core/direction.mjs', ['../../core/direction.mjs','application/javascript']],
+  ['/oc-gallery', ['oc_gallery.html','text/html']],
+  ['/oc_gallery.css', ['oc_gallery.css','text/css']],
+  ['/oc_gallery.js', ['oc_gallery.js','application/javascript']],
+  ['/story_compass.js', ['story_compass.js', 'application/javascript']],
+  ['/story_compass.css', ['story_compass.css', 'text/css']],
+  ['/subject_panel.js', ['subject_panel.js', 'application/javascript']],
+  ['/subject_panel.css', ['subject_panel.css', 'text/css']],
+  ['/life_panel.js', ['life_panel.js', 'application/javascript']],
+  ['/life_panel.css', ['life_panel.css', 'text/css']],
   ['/studio_shell_panels.js', ['studio_shell_panels.js', 'application/javascript']],
   ['/panel_registry.js', ['panel_registry.js', 'application/javascript']],
   ['/core/keyframe_engine.mjs', ['../../core/keyframe_engine.mjs', 'application/javascript']],
@@ -204,8 +231,9 @@ export function createMondstadtRpgServer({
   dataPath = resolve(ROOT, 'data', 'user_data.json'),
   dbPath = resolve(ROOT, 'data', 'rp_store.sqlite'),
   assetsDir = resolve(ROOT, 'assets'),
-  sessionOptions = {}
+  lifeTestInterval, imageGenerator, sessionOptions = {}
 } = {}) {
+  const generateArt = artHandler(process.env.P1_IMAGE_ADAPTER,imageGenerator);
   const session = createMondstadtSession(sessionOptions);
   const diag = createDiagnostics();
   let traceCounter = 0;
@@ -277,8 +305,16 @@ export function createMondstadtRpgServer({
     return row ? JSON.parse(row.value) : fallback;
   }
 
+  const rpDomains = new Set(['duel_state', 'last_settlement', 'festival_state', 'daily_rhythm_state',
+    'rp_mainline_state', 'world_sim_plus_state', 'oc_mind_graph_state', 'story_process_state',
+    'unified_studio_state', 'emergence_state', 'director_state', 'director_trust', 'gear_bus_state', 'rp_projects_index']);
+  let runtimeVersion = 0;
   function setKv(key, obj) {
     upsertKv.run(key, JSON.stringify(obj));
+    if (rpDomains.has(key)) {
+      runtimeVersion++;
+      upsertKv.run('rp_undo_revision', 'null');
+    }
   }
 
   function transaction(callback) {
@@ -322,7 +358,7 @@ export function createMondstadtRpgServer({
   function getOcGraph(presetHint = '') {
     const saved = getKv('oc_mind_graph_state');
     if (saved && Array.isArray(saved.nodes) && saved.nodes.length > 0) return saved;
-    const preset = presetHint || (getKv('rp_mainline_state')?.preset === 'windblume' ? 'windblume' : 'dsmp_s2');
+    const preset = presetHint || (getKv('rp_mainline_state')?.preset === 'dsmp_s2' ? 'dsmp_s2' : 'windblume');
     const fresh = createDefaultOcGraph(preset);
     setKv('oc_mind_graph_state', fresh);
     return fresh;
@@ -386,22 +422,33 @@ export function createMondstadtRpgServer({
     };
   }
 
+  function portraitSlotFor(id, rpState) {
+    if (id === 'techno') return 'actor_technoblade';
+    if (Object.hasOwn(DEFAULT_NPCS, id) || Object.hasOwn(DSMP_NPCS, id)) return `actor_${id}`;
+    return `portraitbyid_${rpState.preset || 'windblume'}_${Buffer.from(id).toString('base64url')}`;
+  }
   function resolveStageVisuals(rpState, liveUi, speaker = '') {
     const cleanSpk = String(speaker || '').split(/[·\s]/)[0].trim();
     const who = (cleanSpk && cleanSpk !== '叙述者') ? cleanSpk : (liveUi.companion || rpState.companion || '温迪');
-    const relList = Object.values(rpState?.relationships || {});
-    const matchedActor = relList.find((n) => n?.name === who);
+    const matches = Object.entries(rpState?.relationships || {}).filter(([, n]) => n?.name === who);
+    const [id, matchedActor] = matches.length === 1 ? matches[0] : ['', null];
     const mood = matchedActor?.mood || liveUi.mood || '平静';
-    const slotKey = ACTOR_SLOT_MAP[who] || `actor_${who.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-    const customPortrait = assetSlots[slotKey]?.url || assetSlots.portrait?.url || null;
+    const slotKey = id ? portraitSlotFor(id, rpState) : 'portrait';
+    const media = getKv('unified_studio_state')?.cube?.mediaBindings;
+    const frame = media?.[mediaKey(rpState.preset,slotKey,'image','default')];
+    const customPortrait = frame?.url || assetSlots[slotKey]?.url || assetSlots.portrait?.url;
+    const framing = frame?.lookId ? {x:frame.x,y:frame.y,zoom:frame.zoom} : null;
     const sceneSlotKey = 'scene_' + String(rpState.scene || 'windblume_plaza').replace(/[^a-zA-Z0-9_-]/g, '_');
-    const customBg = assetSlots[sceneSlotKey]?.url || assetSlots.bg?.url || null;
+    const inherited = assetSlots[sceneSlotKey]?.url || assetSlots.bg?.url;
+    const customBg = mediaAt(media,rpState.preset,sceneSlotKey,'image',rpState.slot,inherited).url;
+    const music = mediaAt(media,rpState.preset,sceneSlotKey,'music',rpState.slot,assetSlots.bgm?.url);
     const customAvatar = assetSlots.avatar?.url || assetSlots.actor_traveler?.url || null;
     return {
+      music,
       backdrop: customBg || buildSceneBackdropSvg(rpState.scene, rpState.slot),
       backdropSlot: sceneSlotKey,
       backdropCustom: Boolean(customBg),
-      portrait: customPortrait || buildPortraitSvg(who, mood),
+      framing, portrait: customPortrait || buildPortraitSvg(who, mood),
       portraitSpeaker: who,
       portraitMood: mood,
       portraitSlot: slotKey,
@@ -515,11 +562,26 @@ export function createMondstadtRpgServer({
     getEmergence: () => emergenceState,
     setEmergence: (next) => { emergenceState = next; },
     nextTraceId: () => `srv-${++traceCounter}`,
-    resolveStageVisuals, saveEmergence, saveDirector, saveGear,
+    resolveStageVisuals, portraitSlotFor, saveEmergence, saveDirector, saveGear, getRuntimeVersion: () => runtimeVersion,
+    freshRpRuntime: () => ({ emergence: createDefaultWindblumeEmergence(), director: createDirectorState(),
+      trust: 0.5, gear: createGearState({}), festival: createFestivalState({ seed: 42 }), duel: createDuelState({ seed: 42 }),
+      settlement: null, daily: createDailyRhythmState({ t0: 0 }) }),
+    getSideRuntime: () => ({ festival: festivalState, duel: duelState, settlement: lastSettlement, daily: dailyState }),
+    syncRpRuntime(world) {
+      emergenceState = world.emergence;
+      directorState = world.director;
+      trustBelief = world.trust;
+      gearState = world.gear;
+      festivalState = world.festival;
+      duelState = world.duel;
+      lastSettlement = world.settlement;
+      dailyState = world.daily;
+    },
     getDirectorState: () => directorState, getTrustBelief: () => trustBelief, getFestivalState: () => festivalState,
     getDuelState: () => duelState, getGearState: () => gearState,
   };
 
+  const life = createLifeController(routeCtx, lifeTestInterval);
   const server = http.createServer(async (request, response) => {
     try {
       const { method } = request;
@@ -544,8 +606,14 @@ export function createMondstadtRpgServer({
       if (method === 'GET' && assets.has(pathname)) {
         const [filename, mime] = assets.get(pathname);
         const filePath = resolve(STATIC, filename);
-        const content = readFileSync(filePath);
-        response.writeHead(200, { 'Content-Type': `${mime}; charset=utf-8` });
+        const content = filename === 'mondstadt_rpg.html'
+          ? readFileSync(filePath, 'utf8').replace('<!-- P1_SUBJECT_PANEL -->',
+            '<link rel="stylesheet" href="./subject_panel.css"><script type="module" src="./subject_panel.js"></script>' +
+            '<link rel="stylesheet" href="./story_compass.css"><script type="module" src="./story_compass.js"></script>' +
+            '<link rel="stylesheet" href="./art_assist.css"><script type="module" src="./art_assist.js"></script>' +
+            '<link rel="stylesheet" href="./oc_gallery.css"><script type="module" src="./oc_gallery.js"></script>')
+          : readFileSync(filePath);
+        response.writeHead(200, { 'Content-Type': mime.startsWith('image/') ? mime : `${mime}; charset=utf-8` });
         return response.end(content);
       }
 
@@ -1002,9 +1070,17 @@ export function createMondstadtRpgServer({
         });
       }
 
-      const rpHandled = await handleRpRoute({ method, pathname, request, response, ctx: routeCtx });
+      if (pathname === '/api/life') return await life.handle(method, request, response);
+      const rpHandled = await life.duringTurn(() => handleRpRoute({ method, pathname, request, response, ctx: routeCtx }));
       if (rpHandled) return;
 
+      if (pathname === '/api/art/generate') return await generateArt(request,response,routeCtx);
+      if (pathname === '/api/board') return await handleBoard({method,request,response,ctx:routeCtx});
+      if (pathname === '/api/gallery') return await handleGallery({method,request,response,ctx:routeCtx});
+      if (pathname === '/api/story/style') return await handleStyle({method,request,response,ctx:routeCtx});
+      if (pathname === '/api/subjects' || pathname === '/api/subjects/media') {
+        return await handleSubjects({ method, pathname, request, response, ctx: routeCtx });
+      }
       const assetHandled = await handleAssetRoute({ method, pathname, request, response, ctx: routeCtx });
       if (assetHandled) return;
 
@@ -1109,12 +1185,14 @@ export function createMondstadtRpgServer({
         server.once('error', reject);
         server.listen(port, host, () => {
           server.off('error', reject);
+          life.start();
           resolveStart({ port: server.address().port, host });
         });
       });
     },
     stop() {
       if (stopPromise) return stopPromise;
+      life.stop();
       stopPromise = new Promise((resolveStop, reject) => {
         function finish(error) {
           try {

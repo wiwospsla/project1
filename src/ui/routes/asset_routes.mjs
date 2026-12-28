@@ -5,6 +5,8 @@ import { safeResolveAssetPath } from '../../infrastructure/security_guards.mjs';
 import { sniffImageDimensions, validateImageDimensions } from '../../core/render_arbiter.mjs';
 import { computeContentKey, findDuplicateAsset, buildAssetIndex, planOrphanGc } from '../../core/asset_pipeline.mjs';
 import { buildAssetAudit } from '../../infrastructure/asset_storage.mjs';
+import { mediaKey } from '../../core/subject_index.mjs';
+import { recordHistoryStep } from '../../core/sharded_history.mjs';
 import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 
 // Asset routes. ctx: { sendJson, readBody, getKv, setKv, transaction, listAssets, assetRoot, allowedSlots,
@@ -23,7 +25,19 @@ function diskAssetSize(assetRoot, asset) {
   }
 }
 
-function uploadAsset(ctx, response, body) {
+function validSlot(allowed, slot) {
+  return allowed.has(slot) || (typeof slot === 'string' && /^(?:frame|scene|portraitbyid)_[a-zA-Z0-9_-]{1,128}$/.test(slot));
+}
+
+function auditScope(getKv) {
+  const studio = getKv('unified_studio_state', null) || createEmptyStudioState();
+  const saves = [0, 1, 2, 3].map(i => getKv(`rp_quicksave_${i}`)?.world?.studio);
+  const undo = getKv('rp_undo_stack', []).map(ref => typeof ref === 'string' ? getKv(ref) : ref);
+  return { ...studio, gallery:getKv('oc_gallery_v1'), boards:getKv('director_boards'), directorImages:getKv('director_images'),
+    restoreSources: [getKv('unified_studio_history'), ...undo, ...saves] };
+}
+
+export function uploadAsset(ctx, response, body, bind = null) {
   const { sendJson, getKv, setKv, transaction, listAssets, assetRoot, allowedSlots } = ctx;
   const { assetExtensions, insertAsset } = ctx;
   let assetSlots = ctx.getAssetSlots();
@@ -39,11 +53,7 @@ function uploadAsset(ctx, response, body) {
   if (!ext) {
     return sendJson(response, 400, { ok: false, code: 'INVALID_MIME' });
   }
-  // Allow dynamic cube frame slots ("frame_<safeId>") so uploaded bundle frames do not overwrite 'bg'.
-  const isDynamicFrameSlot = typeof slot === 'string' && /^frame_[a-zA-Z0-9_-]{1,64}$/.test(slot);
-  // Per-scene backdrop slots ("scene_<sceneId>") so each scene keeps its own uploaded background.
-  const isDynamicSceneSlot = typeof slot === 'string' && /^scene_[a-zA-Z0-9_-]{1,64}$/.test(slot);
-  if (!allowedSlots.has(slot) && !isDynamicFrameSlot && !isDynamicSceneSlot) {
+  if (!validSlot(allowedSlots, slot)) {
     return sendJson(response, 400, { ok: false, code: 'INVALID_SLOT' });
   }
   if (typeof dataBase64 !== 'string' || !dataBase64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(dataBase64)) {
@@ -79,6 +89,10 @@ function uploadAsset(ctx, response, body) {
   const dup = findDuplicateAsset(existingList, sha256, mime);
   const name = typeof filename === 'string' ? basename(filename.replace(/\\/g, '/')).replace(/\0/g, '') : '';
   if (dup) {
+    if (bind) {
+      transaction(() => bind({assetId:dup.assetId, filename:name || dup.filename, mime, url:dup.url}));
+      return true;
+    }
     const nextSlotsDup = {
       ...assetSlots,
       [slot]: { assetId: dup.assetId, filename: name || dup.filename, mime, url: dup.url },
@@ -118,7 +132,8 @@ function uploadAsset(ctx, response, body) {
   try {
     transaction(() => {
       insertAsset.run(assetId, slot, safeName, mime, storedName, Date.now());
-      setKv('asset_slots', nextSlots);
+      if (bind) bind(nextSlots[slot]);
+      else setKv('asset_slots', nextSlots);
       setKv('asset_meta_map', nextMeta);
     });
   } catch (error) {
@@ -130,6 +145,7 @@ function uploadAsset(ctx, response, body) {
     throw error;
   }
 
+  if (bind) return true;
   assetSlots = nextSlots;
   ctx.setAssetSlots(assetSlots);
   return sendJson(response, 200, {
@@ -143,19 +159,41 @@ export async function handleAssetRoute({ method, pathname, request, response, ct
   const send = (...args) => { sendJson(...args); return true; };
   const assetSlots = ctx.getAssetSlots();
 
-  if (method === 'POST' && pathname === '/api/assets/upload') {
-    uploadAsset(ctx, response, await readBody(request));
-    return true;
-  }
-
-  if (method === 'POST' && pathname === '/api/assets/clear') {
-    const { slot } = await readBody(request);
-    if (!allowedSlots.has(slot)) return send(response, 400, { ok: false, code: 'INVALID_SLOT' });
-    const nextSlots = { ...assetSlots };
+  if (method === 'POST' && ['/api/assets/upload','/api/assets/clear'].includes(pathname)) {
+    const body = await readBody(request);
+    const { slot } = body;
+    const st = getKv('unified_studio_state');
+    const rp = getKv('rp_mainline_state');
+    const bindings = st?.cube?.mediaBindings;
+    const timed = mediaKey(rp?.preset,slot,'image',rp?.slot || 'dusk');
+    const key = slot === `scene_${rp?.scene || 'windblume_plaza'}` && bindings?.[timed]
+      ? timed : mediaKey(rp?.preset,slot,'image','default');
+    if (bindings?.[key]) {
+      let saved;
+      const replace = asset => {
+        const mediaBindings = {...bindings};
+        if (asset) mediaBindings[key] = asset;
+        else delete mediaBindings[key];
+        saved = {...st,studioRev:(st.studioRev || 0)+1,cube:{...st.cube,mediaBindings}};
+        const rec = recordHistoryStep(getKv('unified_studio_history'),st,saved,{label:'subject_media'});
+        setKv('unified_studio_state',saved);
+        setKv('unified_studio_history',rec.history);
+      };
+      if (pathname.endsWith('/clear')) transaction(() => replace(null));
+      else uploadAsset(ctx,response,body,replace);
+      if (!saved) return true;
+      return send(response,200,{ok:true,slot,cleared:body.clear || pathname.endsWith('/clear'),...saved.cube.mediaBindings[key]});
+    }
+    if (pathname.endsWith('/upload')) {
+      uploadAsset(ctx, response, body);
+      return true;
+    }
+    if (!validSlot(allowedSlots, slot)) return send(response,400,{ok:false,code:'INVALID_SLOT'});
+    const nextSlots = {...ctx.getAssetSlots()};
     delete nextSlots[slot];
-    setKv('asset_slots', nextSlots);
+    setKv('asset_slots',nextSlots);
     ctx.setAssetSlots(nextSlots);
-    return send(response, 200, { ok: true, slot, cleared: true, slots: nextSlots });
+    return send(response,200,{ok:true,slot,cleared:true,slots:nextSlots});
   }
 
   if (method === 'GET' && pathname === '/api/assets/audit') {
@@ -164,7 +202,7 @@ export async function handleAssetRoute({ method, pathname, request, response, ct
       ...a,
       sizeBytes: Number(metaMap[a.assetId]?.sizeBytes) || diskAssetSize(assetRoot, a),
     }));
-    const studioSt = getKv('unified_studio_state', null) || createEmptyStudioState();
+    const studioSt = auditScope(getKv);
     return send(response, 200, {
       ...buildAssetAudit(stored, studioSt, assetSlots),
       index: buildAssetIndex(stored, metaMap, studioSt, assetSlots),
@@ -178,7 +216,7 @@ export async function handleAssetRoute({ method, pathname, request, response, ct
     const assetIds = Array.isArray(body?.assetIds) ? body.assetIds.map(String) : [];
     const metaMap = getKv('asset_meta_map', {});
     const stored = listAssets().map((a) => ({ ...a, sizeBytes: metaMap[a.assetId]?.sizeBytes ?? 0 }));
-    const studioSt = getKv('unified_studio_state', null) || createEmptyStudioState();
+    const studioSt = auditScope(getKv);
     const plan = planOrphanGc(stored, studioSt, assetSlots);
     if (dryRun) return send(response, 200, plan);
     const known = new Set(stored.map((a) => a.assetId));

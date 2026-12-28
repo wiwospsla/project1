@@ -6,6 +6,54 @@ import { registerStock, interceptInFlight } from './timescale_engine.mjs';
 import { exportCoreCapsule, importCoreCapsuleToAu, tickSceneBackground, triggerActorMemories } from './entity_cards.mjs';
 
 export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
+  if (op === 'place_actor') {
+    if (!Object.hasOwn(cur.actors, actorId) || !Object.hasOwn(cur.scenes, sceneId)) return { ok: false, code: 'UNKNOWN_PLACEMENT' };
+    const scenes = Object.fromEntries(Object.entries(cur.scenes).map(([id, sc]) => {
+      const occupants = sc.occupants.filter(x => x !== actorId);
+      if (id === sceneId) occupants.push(actorId);
+      return [id, { ...sc, occupants }];
+    }));
+    return { ok: true, state: { ...cur, scenes, lastResult: { kind: 'actor_placed', actorId, sceneId } } };
+  }
+  if (op === 'actor_contact') {
+    const from = cur.actors[actorId];
+    const to = cur.actors[body.recipientId];
+    const scene = cur.scenes[sceneId];
+    if (!from?.beliefs || !to?.beliefs || from === to) return { ok: false, code: 'INVALID_CONTACT' };
+    if (!scene?.occupants?.includes(from.id) || !scene.occupants.includes(to.id)) return { ok: false, code: 'NOT_TOGETHER' };
+    const text = String(body.message || '').trim();
+    const relay = (from.heard || []).filter(r => r.text === text);
+    const direct = from.beliefs.knows.includes(text);
+    if (text && !direct && (!relay.length || !from.beliefs.suspects.includes(text))) {
+      return { ok: false, code: 'SOURCE_UNINFORMED' };
+    }
+    const roots = new Set(relay.map(r => r.originId || r.sourceId));
+    if (direct) {
+      for (const entry of from.beliefs.origins || []) {
+        if (entry.text === text && entry.evidence) roots.add(`doc:${entry.evidence}`);
+      }
+      if (!roots.size) roots.add(from.id);
+    }
+    const meet = (a, b) => {
+      const old = a.relations[b.id] || { trust: 50, resentment: 0, debt: 0, familiarity: 0 };
+      const rel = { ...old, familiarity: Math.min(100, (old.familiarity || 0) + 1) };
+      return { ...a, relations: { ...a.relations, [b.id]: rel } };
+    };
+    let recipient = meet(to, from);
+    const fresh = text && !to.beliefs.knows.includes(text) && !to.beliefs.suspects.includes(text);
+    const knownRoots = new Set((to.heard || []).filter(r => r.text === text).map(r => r.originId || r.sourceId));
+    const reports = [...roots].filter(id => id && id !== to.id && !knownRoots.has(id))
+      .map(originId => ({ originId, sourceId: from.id, text, sceneId, tick: cur.tick }));
+    if (text && reports.length && !to.beliefs.knows.includes(text)) {
+      recipient.heard = [...(to.heard || []), ...reports];
+      if (fresh) {
+        const beliefs = { ...to.beliefs, suspects: [...to.beliefs.suspects, text] };
+        recipient = triggerActorMemories({ ...recipient, beliefs }, text).actor;
+      }
+    }
+    return { ok: true, state: { ...cur, actors: { ...cur.actors, [from.id]: meet(from, to), [to.id]: recipient },
+      lastResult: { kind: 'actor_contact', from: from.id, to: to.id, sceneId, newReport: Boolean(fresh) } } };
+  }
   if (op === 'add_trace') {
     const sc = cur.scenes[sceneId];
     if (!sc) return { ok: false, code: 'UNKNOWN_SCENE' };
@@ -312,10 +360,18 @@ export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
   }
   if (op === 'save_au_branch') {
     const label = String(body.label || '').trim().slice(0, 48) || `分叉_${(cur.auBranches || []).length + 1}`;
-    const id = String(body.id || `au_${(cur.auBranches || []).length + 1}_${cur.tick || 0}`)
-      .replace(/[^a-z0-9_]/gi, '_');
+    const branches = cur.auBranches || [];
+    const forecasts = branches.filter(b => b.kind === 'world_model');
+    let seq = cur.nextBranchSeq || 1;
+    while (branches.some(b => b.id === `au_${seq}_${cur.tick || 0}`)) seq++;
+    const id = String(body.id || `au_${seq}_${cur.tick || 0}`).replace(/[^a-z0-9_]/gi, '_');
+    if (forecasts.some(b => b.id === id)) return { ok: false, code: 'WRONG_BRANCH_KIND' };
     const branchSnapshot = {
-      id,
+      id, kind: 'studio',
+      ...(cur.rpBranch ? { rpBranch: cur.rpBranch } : {}),
+      cube: JSON.parse(JSON.stringify(cur.cube || null)),
+      commonEvents: JSON.parse(JSON.stringify(cur.commonEvents || {})),
+      stageAudio: cur.stageAudio ? { ...cur.stageAudio } : null,
       label,
       tick: cur.tick || 0,
       savedAtTick: cur.tick || 0,
@@ -326,16 +382,17 @@ export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
       switches: { ...(cur.switches || {}) },
       pages: JSON.parse(JSON.stringify(cur.pages || [])),
       activeGamelet: cur.activeGamelet ? JSON.parse(JSON.stringify(cur.activeGamelet)) : null,
+      pendingGamelets: JSON.parse(JSON.stringify(cur.pendingGamelets || [])),
       vibeHistory: (cur.vibeHistory || []).slice(-12),
     };
-    const rest = (cur.auBranches || []).filter((b) => b.id !== id);
-    const nextBranches = [...rest, branchSnapshot].slice(-8);
+    const rest = branches.filter(b => b.kind !== 'world_model' && b.id !== id);
+    const nextBranches = [...[...rest, branchSnapshot].slice(-8), ...forecasts];
     return {
       ok: true,
       branchId: id,
       state: {
         ...cur,
-        auBranches: nextBranches,
+        auBranches: nextBranches, nextBranchSeq: seq + 1,
         lastResult: { kind: 'au_branch_saved', branchId: id, label },
       },
     };
@@ -344,12 +401,18 @@ export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
     const id = String(body.id || '').trim();
     const target = (cur.auBranches || []).find((b) => b.id === id);
     if (!target) return { ok: false, code: 'UNKNOWN_AU_BRANCH' };
+    if (target.kind === 'world_model') return { ok: false, code: 'WRONG_BRANCH_KIND' };
+    if (!target.actors || !target.scenes) return { ok: false, code: 'INCOMPLETE_AU_BRANCH' };
     return {
       ok: true,
       branchId: id,
       state: {
         ...cur,
         tick: target.tick || 0,
+        rpBranch: target.rpBranch || cur.rpBranch,
+        cube: target.cube ? JSON.parse(JSON.stringify(target.cube)) : cur.cube,
+        commonEvents: target.commonEvents ? JSON.parse(JSON.stringify(target.commonEvents)) : cur.commonEvents,
+        stageAudio: Object.hasOwn(target, 'stageAudio') ? target.stageAudio && { ...target.stageAudio } : cur.stageAudio,
         activeActorId: target.activeActorId,
         activeSceneId: target.activeSceneId,
         actors: JSON.parse(JSON.stringify(target.actors || {})),
@@ -357,6 +420,7 @@ export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
         switches: { ...(target.switches || {}) },
         pages: JSON.parse(JSON.stringify(target.pages || [])),
         activeGamelet: target.activeGamelet ? JSON.parse(JSON.stringify(target.activeGamelet)) : null,
+        pendingGamelets: JSON.parse(JSON.stringify(target.pendingGamelets || [])),
         vibeHistory: [...(target.vibeHistory || [])],
         lastResult: { kind: 'au_branch_loaded', branchId: id, label: target.label },
       },
@@ -364,6 +428,7 @@ export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
   }
   if (op === 'delete_au_branch') {
     const id = String(body.id || '').trim();
+    if (cur.auBranches?.some(b => b.id === id && b.kind === 'world_model')) return { ok: false, code: 'WRONG_BRANCH_KIND' };
     return {
       ok: true,
       state: {
