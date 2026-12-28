@@ -316,7 +316,7 @@ $('generate').onclick = () => {
     }
   }
   if (!next.shots.length) return notice('请先输入剧本。');
-  if (board.shots.length && !confirm('替换全部镜头，包括锁定镜头和素材选择？')) return;
+  if (board.shots.length && !confirmReplacement('替换全部镜头，包括锁定镜头和素材选择？')) return;
   if (next.shots.length > 2000) return notice('最多支持 2000 镜，请拆分剧本。');
   resetCandidates();
   board = next;
@@ -392,14 +392,55 @@ function decode(data) {
   return {board:result.board,text:data.text ?? result.board.shots.map(s => s.text).join('\n')};
 }
 let batch, shotCache;
+function confirmReplacement(message) {
+  let pending = !!$('shot-art').querySelector('[data-pending-image]');
+  try { pending ||= shotCache?.hasPending(); } catch { pending = true; }
+  if ($('shot-art').querySelector('[data-pending-image][data-uncached]') || (pending && !shotCache)) {
+    return confirm(`${message}\n有候选图未能暂存，替换后会丢失。建议取消并先下载原图。`);
+  }
+  return confirm(pending ? `${message}\n已暂存的图片可在本标签页的「旧分镜候选图」中找回。` : message);
+}
 function savedBatchKey(version) { return JSON.stringify(['shot-batch',draftKey,preset,version]); }
 function resetCandidates(nextBatch) {
-  try { shotCache?.clear(); } catch {}
+  $('previous-images')?.remove();
   batch = nextBatch || crypto.randomUUID();
   shotCache = null;
   try { shotCache = window.p1ShotCache(sessionStorage,draftKey,preset,batch); } catch {}
   candidates.clear();
   $('shot-art')?.replaceChildren();
+  showPreviousImages();
+}
+function showPreviousImages() {
+  $('previous-images')?.remove();
+  let previous;
+  try { previous=shotCache?.previous(); } catch { return; }
+  if (!previous?.length) return;
+  const panel=node('details','');
+  panel.id='previous-images';
+  panel.append(node('summary',`旧分镜候选图（${previous.length}）`),node('p','仅本标签页暂存。下载原图后可在指定镜头重新导入。'));
+  for (const item of previous) {
+    const row=node('div','');
+    row.className='row';
+    const image=node('img','');
+    image.loading='lazy';
+    image.width=64;
+    image.alt=item.label || '旧分镜';
+    image.src=item.dataUrl;
+    const link=node('a',`${item.label || '分镜'} · ${item.id} · ${item.field==='actorId'?'人物':'背景'} · 下载原图`);
+    link.style.color='inherit';
+    link.href=item.dataUrl;
+    link.download=`${item.id}-${item.field}.${item.dataUrl.split(';')[0].slice(11)}`;
+    const remove=node('button','移除');
+    remove.onclick=()=>{
+      if (!confirm('移除这张旧候选图？如需保留，请先下载。')) return;
+      item.remove();
+      showPreviousImages();
+      if ($('previous-images')) $('previous-images').open=true;
+    };
+    row.append(image,link,remove);
+    panel.append(row);
+  }
+  $('shot-art').after(panel);
 }
 function install(data) {
   resetCandidates(data.batch);
@@ -494,7 +535,7 @@ async function load(discard = false) {
     document.querySelector('nav').inert = false;
   }
 }
-$('reload').onclick = () => { if (confirm('丢弃本地草稿并读取服务器新版？')) load(true); };
+$('reload').onclick = () => { if (confirmReplacement('丢弃本地草稿并读取服务器新版？')) load(true); };
 $('save').onclick = async () => {
   const token = generation, savedBatch = batch;
   $('save').disabled = true;
@@ -528,7 +569,7 @@ $('file').onchange = async () => {
   if (!file) return;
   try {
     const data = decode(JSON.parse(await file.text()));
-    if (($('text').value || board.shots.length) && !confirm('导入工程并替换当前草稿？')) return;
+    if (($('text').value || board.shots.length) && !confirmReplacement('导入工程并替换当前草稿？')) return;
     install(data);
     dirty();
   } catch { notice('无法导入，请检查 JSON 内容和镜头格式。'); }

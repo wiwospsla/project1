@@ -193,6 +193,34 @@ const VIEWS = {
       await ev(`localStorage.removeItem(${JSON.stringify(draftKey)});sessionStorage.removeItem(${JSON.stringify(draftKey)})`);
     }
   },
+  async replace_shots() {
+    await send('Page.navigate',{url:`${base}/director?example=awei`});
+    await waitFor(`location.search==='?example=awei' && document.querySelectorAll('#cards button').length>=3`, 'demo shots');
+    const pick=()=>ev(`document.querySelectorAll('#cards button')[1].click()`);
+    await pick();
+    const launch='#shot-art [data-launch="actor"]';
+    await click(launch);
+    await click('#shot-art .art-generate');
+    await waitFor(`document.querySelector('#shot-art .art-original')?.naturalWidth===1024`,'demo preview');
+    const original=await ev(`document.querySelector('#shot-art .art-original').src`);
+    await ev(`window.confirm=m=>{window.warning=m;return false}`);
+    await click('#generate');
+    if (!await ev(`window.warning.includes('旧分镜候选图') && !!document.querySelector('#shot-art [data-pending-image]')`)) {
+      throw Error('cancel lost preview');
+    }
+    await ev(`window.confirm=()=>true`);
+    await click('#generate');
+    await pick();
+    if (!await ev(`document.querySelector('${launch}')?.textContent.includes('仅此镜头')`)) throw Error('stale preview');
+    await ev('window.previousPage=true');
+    await send('Page.reload',{ignoreCache:true});
+    await waitFor(`!window.previousPage && !!document.querySelector('#previous-images a')`,'old preview list after reload');
+    if (await ev(`document.querySelector('#previous-images a').href`)!==original) throw Error('old image changed');
+    await pick();
+    await click(launch);
+    if (!await ev(`document.querySelector('#shot-art .art-accept').disabled && document.querySelector('#shot-art .art-result').hidden &&
+      !document.querySelector('#shot-art .art-original').hasAttribute('src')`)) throw Error('new shot preview not empty');
+  },
   async cross_window_art() {
     await send('Page.navigate',{url:`${base}/director`});
     await waitFor(`document.querySelector('#status')?.textContent.includes('版本')`, 'editor ready',30000);

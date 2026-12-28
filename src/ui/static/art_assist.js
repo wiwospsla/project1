@@ -71,6 +71,25 @@ export function shotCache(storage, space, preset, batch) {
         remove() { try { storage.removeItem(key); } catch {} }
       };
     },
+    previous() {
+      const scope = JSON.stringify(['shot-preview-v1',space,preset]).slice(0,-1)+',';
+      const items=[];
+      for (let i=0;i<storage.length;i++) {
+        const key=storage.key(i);
+        if (!key?.startsWith(scope) || key.startsWith(prefix)) continue;
+        try {
+          const [id,field]=JSON.parse(key.slice(key.indexOf(']|[',scope.length)+2));
+          const {dataUrl,label}=JSON.parse(storage.getItem(key));
+          if (typeof dataUrl!=='string' || !formats.test(dataUrl)) continue;
+          items.push({id,field,dataUrl,label,remove:()=>storage.removeItem(key)});
+        } catch { /* Ignore unreadable entries without touching their contents. */ }
+      }
+      return items;
+    },
+    hasPending() {
+      for (let i=0;i<storage.length;i++) if (storage.key(i)?.startsWith(prefix)) return true;
+      return false;
+    },
     clear() {
       for (let i=storage.length-1;i>=0;i--) {
         const key=storage.key(i);
@@ -180,6 +199,7 @@ export function artAssist({ kind, id, label, slot, onAccept, cache }) {
     const file = local || new File([Uint8Array.from(atob(dataUrl.slice(format[0].length)), c => c.charCodeAt(0))],
       `original.${format[1]}`, { type });
     source = { image, file };
+    root.dataset.pendingImage = 'true';
     find('original').src = dataUrl;
     download.href = dataUrl;
     download.download = file.name;
@@ -187,7 +207,11 @@ export function artAssist({ kind, id, label, slot, onAccept, cache }) {
     preview();
     find('result').hidden = false;
     if (restored) return '已找回本标签页的未采用原图，请核对预览。';
-    if (cache && !cache.write({dataUrl,keyed:key.checked})) return '未能暂存此图，请在刷新前下载原图。';
+    if (cache && !cache.write({dataUrl,keyed:key.checked,label})) {
+      root.dataset.uncached='true';
+      return '未能暂存此图，请在刷新前下载原图。';
+    }
+    delete root.dataset.uncached;
     if (cache) return '已暂存至本标签页，关闭或替换整份分镜前请下载原图。';
     return `已载入 ${image.naturalWidth} × ${image.naturalHeight} 图片，请核对预览后采用。`;
   }
@@ -218,9 +242,11 @@ export function artAssist({ kind, id, label, slot, onAccept, cache }) {
     const file = await draft(source, tolerance(), current);
     if (!current()) return;
     await onAccept(file);
+    delete root.dataset.pendingImage;
     cache?.remove();
     return `已采用为草稿（${file.type}，${(file.size / LIMIT * 2).toFixed(2)} MiB）。`;
   });
+  busy(false);
   const restored=cache?.read();
   if (restored) queueMicrotask(()=>run('正在找回原图…',current=>load(restored.dataUrl,current,null,restored),true));
   return root;
