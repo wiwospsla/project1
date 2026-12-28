@@ -1,4 +1,17 @@
 // Resolve only explicit, local rules. Missing evidence confers no authority.
+export function resolveDuty(sim,actorId,action) {
+  if (!actorId || !sim?.nodes?.some(n=>n.kind==='actor' && n.active!==false && n.id===actorId)) return null;
+  const sources=[];
+  for(const edge of sim.edges || []){
+    if(edge.kind!=='governs' || edge.to!==actorId || edge.active===false) continue;
+    const rule=resolveNorm(sim,edge.from,action);
+    if(!rule.ok)continue;
+    if(['conflict','forbid'].includes(rule.status))return null;
+    if(rule.status==='obliged')sources.push({institution:edge.from,label:rule.label,edge:edge.id,actorId,action});
+  }
+  return sources.length===1?sources[0]:null;
+}
+
 export function resolveNorm(sim,subjectId,action) {
   const node=sim.nodes.find(n=>n.active!==false && n.id===subjectId && n.kind==='institution');
   if(!node)return {ok:false,code:'UNKNOWN_INSTITUTION'};

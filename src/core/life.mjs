@@ -1,6 +1,17 @@
 import { createActorCard, createSceneCard, interactWithActor, SOLO_INTERACTION_CATALOG } from './entity_cards.mjs';
 import { injectPulse, stepTimescale } from './timescale_engine.mjs';
 import { matchIdentity } from './actor_identity.mjs';
+import { resolveDuty } from './world_norms.mjs';
+
+function patrolSource(card,context) {
+  if (!context?.sim || (context.rp?.preset || 'windblume')!=='windblume') return null;
+  const people=Object.keys(context.rp?.relationships || {}).map(id=>({id}));
+  const person=matchIdentity(card,context.cards,people,{requireId:true});
+  return person ? resolveDuty(context.sim,`act_${person.id}`,'巡防') : null;
+}
+function sameDuty(current,prior){
+  return current && prior && ['actorId','edge','institution','action'].every(k=>current[k]===prior[k]);
+}
 import { runCubeRuntimeTick } from './cube_runtime.mjs';
 import { tickSceneBackground } from './entity_cards.mjs';
 import { companionIdentity, companionView, DEFAULT_LOCATIONS } from './rp_engine.mjs';
@@ -67,12 +78,13 @@ function lifePriority(card, scene) {
 export function trainingStatus(state, card, scene) {
   const { tired, investigate } = lifePriority(card,scene);
   const waiting = waitingFor(state);
-  const delay = waiting || (!scene ? '等待入场' : tired ? '先休息，恢复体力后再练' : investigate ? '先完成当前地点的委托' : '');
+  const delay = waiting || (!scene ? '等待入场' : tired ? '先休息，恢复体力后再练' : investigate ? '先完成当前地点的委托'
+    : card.life?.dutyPlan ? '巡防安排处理后再练' : '');
   const planned = card.life?.plan === 'train';
   return { planned, ready:!delay, delay, detail:`${planned ? '已安排' : '可安排'} · ${delay || '下一刻训练'}` };
 }
 
-export function lifeSnapshot(s, rp) {
+export function lifeSnapshot(s, rp, sim) {
   const people = Object.entries(rp.relationships || {}).map(([id,n]) => ({...n,id}));
   const cards = Object.values(s.actors);
   let companionId = '';
@@ -85,6 +97,7 @@ export function lifeSnapshot(s, rp) {
       practice:a.life?.practice || 0, lifeLog:a.life?.log || [], fatigue:stock(a,'fatigue'), safety:stock(a,'safety'),
       arousal:stock(a,'arousal'), relations:{ player:a.relations.player }, linkedOcId:n?.id || null, skills:a.skills,
       training:trainingStatus(s,a,scene), request:requestView(a.life?.request,scene,s.scenes),
+      duty:patrolSource(a,{cards,rp,sim}), dutyPlan:a.life?.dutyPlan || null, dutyResult:a.life?.dutyResult || null,
       memories: n ? companionView({...rp, companion:n.name}).history
         .filter(h => h.witness === n.id && h.role === 'narrator' && !h.obsolete)
         .slice(-6).map(h => ({turn:h.turn, text:h.content})) : [] };
@@ -93,11 +106,23 @@ export function lifeSnapshot(s, rp) {
     preset:rp.preset || 'windblume', personal:true, canCancel:true };
 }
 
-export function lifeAction(state, body) {
+export function lifeAction(state, body, context={}) {
+  const source=card=>patrolSource(card,{...context,cards:Object.values(state.actors)});
   const { op, actorId, action, interactionId } = body;
   const a = state.actors[actorId];
   if (op !== 'step') {
     if (!a?.dynamics) return {ok:false,code:'UNKNOWN_ACTOR'};
+    if (op === 'scheduleDuty' || op === 'cancelDuty') {
+      const pending=a.life?.dutyPlan;
+      const duty=source(a);
+      if(op==='scheduleDuty' && (pending || !sameDuty(duty,body.source))) return {ok:false,code:'STALE_DUTY'};
+      if(op==='cancelDuty' && !pending)return {ok:false,code:'NO_DUTY'};
+      const schedule=op==='scheduleDuty';
+      const next=mark(a,state.tick,schedule?`安排巡防 · ${duty.label}`:'已取消巡防安排',{
+        dutyPlan:schedule?duty:null,dutyResult:schedule?null:{...pending,status:'cancelled',tick:state.tick},
+      });
+      return {ok:true,state:{...state,actors:{...state.actors,[a.id]:next}}};
+    }
     if (op === 'cancel') {
       const current = a.life?.request;
       if (current?.status !== 'pending') return {ok:false,code:'NO_PENDING_REQUEST'};
@@ -149,7 +174,10 @@ export function lifeAction(state, body) {
       if (!card || card.life?.lastTick === tick) continue;
       let request = card.life?.request;
       const { tired, investigate } = lifePriority(card,sc);
-      const plan = investigate ? 'observe' : card.life?.plan || 'auto';
+      const pending=card.life?.dutyPlan;
+      const valid=pending && sameDuty(source(card),pending);
+      const patrol=valid && !tired && !investigate;
+      const plan = investigate ? 'observe' : patrol ? 'work' : card.life?.plan || 'auto';
       const routine = routines.find(([pattern]) => pattern.test(card.archetype));
       const schedule = routine?.[1] || ['work','train','observe','rest'];
       const job = tired ? 'rest' : plan !== 'auto' ? plan : alert ? 'observe' : schedule[(tick - 1) % schedule.length];
@@ -160,7 +188,7 @@ export function lifeAction(state, body) {
       if (gain) d = change(d,id,'control',gain);
       if (job === 'work' || job === 'train') dyn = change(dyn,sc.id,'noise',job === 'train' ? 5 : 2);
       const practice = (card.life?.practice || 0) + gain;
-      const activity = job === 'work' ? routine?.[2] || '整理手边的事务'
+      const activity = patrol ? '巡防' : job === 'work' ? routine?.[2] || '整理手边的事务'
         : job === 'train' && routine ? `${label} · ${routine[3]}` : label;
       let entry = `${sc.name} · ${activity}，${reason}`;
       if (investigate && !tired) {
@@ -168,8 +196,15 @@ export function lifeAction(state, body) {
         request = { ...request, status:'done', finished:tick, report:`我在${sc.name}看过了。${detail}。` };
         entry = `委托回报 · ${request.report}`;
       }
+      const dutyPatch={};
+      if (pending && (patrol || !valid)) {
+        dutyPatch.dutyPlan=null;
+        dutyPatch.dutyResult={...pending,status:patrol?'done':'withdrawn',tick,sceneId:sc.id};
+        entry+=patrol?` · 已完成巡防（${pending.label}）`:' · 巡防依据已失效，取消原安排';
+      } else if(pending) entry+=tired?' · 巡防等体力恢复':' · 巡防等委托完成';
       actors[id] = mark({...card,dynamics:stepTimescale(d,1).state},tick,entry,
-        {activity,reason,practice,request,lastTick:tick,plan:tired || investigate ? card.life?.plan || 'auto' : 'auto'});
+        {activity,reason,practice,request,lastTick:tick,...dutyPatch,
+          plan:tired || investigate || patrol ? card.life?.plan || 'auto' : 'auto'});
     }
     scenes[sc.id] = tickSceneBackground({...sc,dynamics:dyn},1);
   }

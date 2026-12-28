@@ -384,6 +384,35 @@ const VIEWS = {
     await waitFor(`document.querySelector('.life-profile').innerText.includes('正在打听')`, 'pending request');
     await click('#life-step');
     await waitFor(`document.querySelector('.life-entry')?.innerText.includes('委托回报')`, 'completed request');
+    await ev(`{const picker=document.querySelector('#life-panel select[aria-label="切换人物"]');
+      picker.value='jean';picker.dispatchEvent(new Event('change'))}`);
+    await waitFor(`!!document.querySelector('.life-duty summary')`, 'duty subject');
+    const dutyRead=()=>ev(`(()=>{
+      const subjectId=document.querySelector('#life-panel select[aria-label="切换人物"]').value;
+      const box=document.querySelector('.life-duty');
+      const actual=box.open?(box.querySelector('.life-duty-status').innerText || box.querySelector('.life-duty-source').innerText):'收起';
+      const state=JSON.stringify([subjectId,actual,document.querySelector('.life-entry')?.innerText]);
+      return {subjectId,state,actual};
+    })()`);
+    const actions={'查看职责来源':'.life-duty summary','安排巡防':'#life-duty-plan','推进人物生活':'#life-step'};
+    const dutyPerform=async action=>{
+      if(!Object.hasOwn(actions,action))throw Error('unknown duty action');
+      await click(actions[action]);
+      await waitFor(`!document.querySelector('#life-step').disabled && document.querySelector('.life-duty')?.open`,action);
+    };
+    if(process.env.P1_DUTY_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_DUTY_JOURNEY);
+      const receipt=await runPlayerJourney({read:dutyRead,perform:dutyPerform});
+      if(!receipt.ok)throw Error(JSON.stringify(receipt));
+      console.log('duty journey',receipt);
+    }else{
+      const expected=['西风骑士团戒律','巡防已安排','已完成巡防'];
+      for(const [i,action] of Object.keys(actions).entries()){
+        await dutyPerform(action);
+        if((await dutyRead()).actual!==expected[i])throw Error(action);
+      }
+    }
+    if(!(await dutyRead()).state.includes('已完成巡防（西风骑士团戒律）'))throw Error('duty journal missing');
     await click('#life-close');
     await api('POST','/api/studio/action',{op:'reset_empty'});
     await ev(`window.dispatchEvent(new Event('p1:studio-changed'))`);

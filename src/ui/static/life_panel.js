@@ -257,6 +257,16 @@ function startLifePanel() {
       node('strong', '', Object.hasOwn(planNames, a.activity) ? planNames[a.activity] : text(a.activity)));
     if (a.training?.planned) intro.append(node('p', '', `训练${a.training.detail}`));
     else if (text(a.reason)) intro.append(node('p', '', text(a.reason)));
+    if (a.duty || a.dutyPlan || a.dutyResult) {
+      const box=node('details','life-duty');
+      box.open=!!a.dutyPlan || !!a.dutyResult;
+      box.append(node('summary','','巡防职责'),node('span','life-duty-source',(a.duty || a.dutyPlan || a.dutyResult).label));
+      const dutyStatus=a.dutyPlan?'巡防已安排':a.dutyResult?.status==='done'?'已完成巡防':a.dutyResult?'巡防已取消':'';
+      box.append(node('p','life-duty-status',dutyStatus));
+      if(a.dutyPlan) box.append(button('取消巡防',()=>request({op:'cancelDuty',actorId:a.id}),'life-duty-cancel'));
+      else if(a.duty) box.append(button('安排巡防',()=>request({op:'scheduleDuty',actorId:a.id,source:a.duty}),'life-duty-plan'));
+      intro.append(box);
+    }
     const skills = list(a.skills).map(s => text(s.name) || text(s.label) || text(s)).filter(Boolean);
     if (skills.length) intro.append(node('p', '', `技能 · ${skills.join('、')}`));
     if (text(a.practice)) intro.append(node('p', '', `练习 · ${text(a.practice)}`));

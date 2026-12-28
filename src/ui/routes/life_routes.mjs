@@ -1,3 +1,4 @@
+import { createDefaultWorldSim } from '../../core/world_sim_plus.mjs';
 import { applyInfluence } from '../../core/world_influence.mjs';
 import { mediaAt } from '../../core/subject_index.mjs';
 import { recordHistoryStep, normalizeHistory } from '../../core/sharded_history.mjs';
@@ -11,10 +12,11 @@ export function createLifeController(ctx, testInterval) {
   const config = () => getKv('life_clock') || { enabled:false, intervalMs:30000 };
   const raw = () => getKv('unified_studio_state') || createEmptyStudioState();
   const rp = () => getKv('rp_mainline_state') || createRpWorldState();
+  const simulation=()=>getKv('world_sim_plus_state') || createDefaultWorldSim();
   function view() {
     const player = rp();
     const st = raw();
-    const snapshot = lifeSnapshot(lifeWorld(st,player),player);
+    const snapshot = lifeSnapshot(lifeWorld(st,player),player,simulation());
     const slots = ctx.getAssetSlots();
     for (const actor of snapshot.actors) {
       const slot = ctx.portraitSlotFor(actor.linkedOcId || `card:${actor.id}`, player);
@@ -26,7 +28,7 @@ export function createLifeController(ctx, testInterval) {
   function perform(body) {
     const current = raw();
     const player = rp();
-    const result = lifeAction(lifeWorld(current,player),body);
+    const result = lifeAction(lifeWorld(current,player),body,{rp:player,sim:simulation()});
     if (!result.ok) return result;
     const applied = body.op === 'step' && result.state.cube?.influences?.length
       ? applyInfluence({...result.state,preset:player.preset || 'windblume',slot:player.slot}) : result.state;
