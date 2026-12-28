@@ -687,6 +687,12 @@ function renderWorldModelPanel(panel, head, ctx) {
       answer.replaceChildren(el('strong',{id:'wm-norm-status'},names[data.status]),
         el('div',{},`${data.label} · ${action} · ${data.options.join(' / ')}`));
       for(const e of data.evidence)answer.append(el('div',{class:'ss-note'},`${names[e.kind]} · ${action}（${e.source}）`));
+      if(data.fidelity){
+        const {macro,micro}=data.fidelity;
+        const note=macro.status==='unresolved'?'当前机构没有可核对的条款，不能据此推定允许。':
+          micro.status==='match'?'仅凭全局统计无法判断。已回查机构条款，来源与结论一致。':'需要重新核对制度来源。';
+        answer.append(el('small',{id:'wm-norm-fidelity'},note));
+      }
     }catch{if(ticket===normSeq)answer.textContent='无法核对当前条款，请刷新三层总览。';}
   }
   check.onclick=lookup;activity.onchange=agency.onchange=lookup;
@@ -743,6 +749,11 @@ function renderWorldModelPanel(panel, head, ctx) {
           el('div',{},`领取点实况 · 河岸领到 ${river.issued}/${river.need} 箱，高地领到 ${hill.issued}/${hill.need} 箱，余 ${access.left} 箱`),
           el('small',{},'按河岸、高地顺序分发，每区各半，奇数时河岸多一箱。'));
         if(access.totalOnly && access.left>0)result.append(el('p',{class:'ss-note'},'总量足够，仍有人没领到。请核对各区通路。'));
+        if(r.data.fidelity){
+          const verdict={match:'总量与分区一致',expand:'需回查分区缺口',unresolved:'需等待报告'};
+          result.append(el('div',{},'仅看总量能判断是否全部领足吗？'),
+            el('strong',{id:'wm-fidelity'},verdict[r.data.fidelity.status]));
+        }
       }
       const response=r.data.response;
       if(response){

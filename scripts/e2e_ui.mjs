@@ -603,7 +603,9 @@ const VIEWS = {
       }
     }
     await performRule('查询自由交易');
+    if(!await ev(`document.querySelector('#wm-norm-fidelity')?.innerText.includes('不能据此推定允许')`))throw Error('missing unknown');
     await selectRule('#wm-norm-agency','inst_guild');
+    if(!await ev(`document.querySelector('#wm-norm-fidelity')?.innerText.includes('来源与结论一致')`))throw Error('missing norm source');
     if((await readRule()).actual!=='明确许可')throw Error('guild permission missing');
     await click('#wm-norms summary');
     await click('#wm-mandate summary');
@@ -658,6 +660,26 @@ const VIEWS = {
       }
     }
     await changeRoute('中断道路'); // toggle the road back to open before comparing last-mile access
+    const fidelityActions={'核对首批总量':'#wm-run','阻断领取后核对':'#wm-isolated','延迟报告后核对':'#wm-late'};
+    const fidelityRead=async()=>({...await observe(),actual:await ev(`document.querySelector('#wm-fidelity')?.innerText`)});
+    const fidelityPerform=async action=>{
+      if(!Object.hasOwn(fidelityActions,action))throw Error('unexpected fidelity action');
+      await click(fidelityActions[action]);
+      await waitFor(`!!document.querySelector('#wm-fidelity')`,action);
+    };
+    if(process.env.P1_FIDELITY_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_FIDELITY_JOURNEY);
+      const proof=await runPlayerJourney({read:fidelityRead,perform:fidelityPerform});
+      if(!proof.ok)throw Error(JSON.stringify(proof));
+    }else{
+      const expected=['总量与分区一致','需回查分区缺口','需等待报告'];
+      for(const [i,action] of Object.keys(fidelityActions).entries()){
+        await fidelityPerform(action);
+        if((await fidelityRead()).actual!==expected[i])throw Error(action);
+      }
+    }
+    await changeRoute('恢复上报');
+    await fidelityPerform('阻断领取后核对'); // reopen the path to the depot
     const access={'查看首批分配':'#wm-run','阻断高地领取':'#wm-isolated','延迟领取报告':'#wm-late','恢复领取报告':'#wm-late'};
     const readAccess=()=>ev(`(()=>{
       const subjectId=document.querySelector('#wm-agency').value;

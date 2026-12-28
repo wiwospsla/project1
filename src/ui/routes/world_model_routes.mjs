@@ -11,6 +11,7 @@ import { predictHierarchy } from '../../core/timescale_engine.mjs';
 import {forecastWorld} from '../../core/world_forecast.mjs';
 import { previewMandate } from '../../core/world_retention.mjs';
 import { resolveNorm } from '../../core/world_norms.mjs';
+import {distributionFidelity,normFidelity} from '../../core/world_fidelity.mjs';
 import { applyMacroConstraints } from '../../core/oc_mind_engine.mjs';
 import { routeResidualToWake } from '../../core/emergence_engine.mjs';
 import { redactSecrets } from '../../infrastructure/security_guards.mjs';
@@ -198,13 +199,19 @@ export async function handleWorldModelRoute({ method, pathname, request, respons
 
   if (method === 'POST' && pathname === '/api/world-model/norm') {
     const {subjectId,action}=await readBody(request);
-    const result=resolveNorm(getKv('world_sim_plus_state') || createDefaultWorldSim(),subjectId,action);
+    const sim=getKv('world_sim_plus_state') || createDefaultWorldSim();
+    const result=resolveNorm(sim,subjectId,action);
+    if(result.ok){
+      const {macro,micro}=encodeHierarchy(sim);
+      result.fidelity={macro:normFidelity(result,macro,resolveNorm),micro:normFidelity(result,micro,resolveNorm)};
+    }
     sendJson(response,result.ok?200:400,result);
     return true;
   }
   if (method === 'POST' && pathname === '/api/world-model/mandate') {
     const input=await readBody(request);
     const result=previewMandate(getKv('world_sim_plus_state') || createDefaultWorldSim(),input);
+    if(result.ok)result.fidelity=distributionFidelity(result.access);
     sendJson(response,result.ok?200:400,result);
     return true;
   }
