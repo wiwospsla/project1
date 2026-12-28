@@ -149,13 +149,21 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
   // Handlers below reply via 'return sendJson(...)'; make that signal handled.
   const sendJson = (res, status, payload) => { ctx.sendJson(res, status, payload); return true; };
 
+  const activeProject = () => getKv('rp_projects_index')?.activeId || 'default';
+  const scoped = request.headers?.['x-p1-project'];
+  let body;
+  if (method === 'POST') {
+    body = await readBody(request, pathname === '/api/rp/reset' || pathname === '/api/rp/undo');
+    if (scoped !== undefined && scoped !== activeProject()) {
+      return sendJson(response,409,{ok:false,code:'STALE_PROJECT'});
+    }
+  }
   if (method === 'GET' && pathname === '/api/rp/slots') {
     const slots = SAVE_SLOT_IDS.map((slot) => buildSlotMeta(slot, getKv(`rp_quicksave_${slot}`)));
     return sendJson(response, 200, { ok: true, slots });
   }
 
   if (method === 'POST' && pathname === '/api/rp/save-slot') {
-    const body = await readBody(request);
     const slot = Number(body?.slot);
     if (!Number.isInteger(slot) || slot < 0 || slot > 3) {
       return sendJson(response, 400, { ok: false, code: 'INVALID_SLOT' });
@@ -173,7 +181,6 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
   }
 
   if (method === 'POST' && pathname === '/api/rp/load-slot') {
-    const body = await readBody(request);
     const slot = Number(body?.slot);
     if (!Number.isInteger(slot) || slot < 0 || slot > 3) {
       return sendJson(response, 400, { ok: false, code: 'INVALID_SLOT' });
@@ -217,7 +224,6 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
   }
 
   if (method === 'POST' && pathname === '/api/rp/preset') {
-    const body = await readBody(request);
     const presetId = String(body?.preset || 'windblume');
     const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
     let fresh;
@@ -272,7 +278,7 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     } : null;
     const liveUi = buildLiveStageUi({ rpState, simState: simCur, storyProcess: spCur, turn: turnObj });
     return sendJson(response, 200, {
-      ok: true, mode, preset: isDsmp ? 'dsmp_s2' : 'windblume',
+      ok: true, mode, projectId:activeProject(), preset: isDsmp ? 'dsmp_s2' : 'windblume',
       state: rpState, phases: isDsmp ? DSMP_PHASES : [],
       inventoryDelta: lastNarrator?.inventoryDelta || [],
       locations: locs, npcs,
@@ -283,7 +289,6 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
   }
 
   if (method === 'POST' && pathname === '/api/rp/set-var') {
-    const body = await readBody(request);
     const key = String(body?.key ?? '').trim();
     if (!/^[a-zA-Z0-9_]{1,32}$/.test(key) || ['__proto__', 'constructor', 'prototype'].includes(key)) {
       return sendJson(response, 400, { ok: false, code: 'INVALID_VAR_KEY' });
@@ -315,7 +320,6 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
   }
 
   if (method === 'POST' && pathname === '/api/rp/lore') {
-    const body = await readBody(request);
     const cur = getKv('rp_mainline_state') || createRpWorldState();
     const keys = Array.isArray(body?.keys)
       ? body.keys.map((k) => String(k || '').trim()).filter(Boolean)
@@ -347,7 +351,6 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
   }
 
   if (method === 'POST' && pathname === '/api/rp/reset') {
-    const body = await readBody(request, true);
     const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
     const spCur = getKv('story_process_state') || createStoryProcessState('windblume');
     const fresh = createRpWorldState({
@@ -364,7 +367,6 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
   }
 
   if (method === 'POST' && pathname === '/api/rp/turn') {
-    const body = await readBody(request);
     const emergenceState = getEmergence();
     const directorState = getDirectorState();
     const trustBelief = getTrustBelief();
@@ -514,7 +516,7 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       rpState: nextState, simState: bus.simState || simCur, storyProcess: spCur, turn: turnResult,
     });
     return sendJson(response, 200, {
-      ok: true, mode, preset: isDsmp ? 'dsmp_s2' : 'windblume',
+      ok: true, mode, projectId:activeProject(), preset: isDsmp ? 'dsmp_s2' : 'windblume',
       llmError, turn: turnResult, state: nextState, phases: isDsmp ? DSMP_PHASES : [],
       storyPlan: { phase:plan.phase, reason:plan.reason, choices:plan.choices, selected:plan.selected },
       inventoryDelta: lastHist?.inventoryDelta || [],

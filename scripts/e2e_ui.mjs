@@ -1010,6 +1010,22 @@ const VIEWS = {
       await waitFor(`!document.querySelector('#life-retry').hidden`, 'return prompt');
       await click('#life-retry');
       await waitFor(`${note}.value==='只在甲工程'`, 'note recovered');
+      await click('#life-close');
+      await api('POST','/api/projects/switch',{id:'media_b'});
+      const bTurn=(await api('GET','/api/rp/state')).state.turn;
+      for(const key of ['button','enter']) {
+        await ev(`document.querySelector('#orange-input').value='只推进甲工程';document.querySelector('#orange-text').textContent=''`);
+        if(key==='button') await click('#btn-orange-send');
+        else await ev(`document.querySelector('#orange-input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`);
+        await waitFor(`document.querySelector('#orange-text').textContent.includes('工程已切换') &&
+          document.querySelector('#orange-input').value==='只推进甲工程' && !document.querySelector('#btn-orange-send').disabled`,key);
+      }
+      if((await api('GET','/api/rp/state')).state.turn!==bTurn) throw Error('wrong project advanced');
+      await api('POST','/api/projects/switch',{id:'media_a'});
+      const aTurn=(await api('GET','/api/rp/state')).state.turn;
+      await click('#btn-orange-send');
+      await waitFor(`document.querySelector('#orange-input').value===''`,'retry original project',30000);
+      if((await api('GET','/api/rp/state')).state.turn!==aTurn+1) throw Error('retry did not advance once');
     } finally {await ev('window.peer?.close()');}
   },
 };

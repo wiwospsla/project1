@@ -37,6 +37,7 @@ async function req(path, opts) {
   const res = await fetch(path, opts);
   if (!res.ok) {
     const detail = await res.json().catch(() => null);
+    if (detail?.code === 'STALE_PROJECT') throw new Error(staleStageMessage);
     const reason = detail?.code ?? detail?.error ?? detail?.message;
     throw new Error(`${path} 失败 (${res.status})${reason == null ? '' : `：${fmt(reason)}`}`);
   }
@@ -44,8 +45,12 @@ async function req(path, opts) {
   if (data.error) throw new Error(fmt(data.error));
   return data;
 }
+let stageProject;
+const stageHeaders = () => stageProject ? {'X-P1-Project':stageProject} : {};
+const staleStageMessage = '工程已切换，本次操作未提交。请切回原工程，输入仍保留。';
 function post(path, body = {}) {
-  return req(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const headers = { 'Content-Type':'application/json', ...(path.startsWith('/api/rp/') ? stageHeaders() : {}) };
+  return req(path, { method: 'POST', headers, body: JSON.stringify(body) });
 }
 let pending = Promise.resolve();
 function enqueue(task, onError = report) { pending = pending.then(task).catch(onError); return pending; }
@@ -1361,6 +1366,9 @@ function initFontScale() {
   if ($('btn-p1-font-lg')) onClick($('btn-p1-font-lg'), () => apply(20));
 }
 function renderRpState(payload) {
+  if (payload?.activeId) stageProject = payload.activeId;
+  if (payload?.projectId && stageProject && payload.projectId !== stageProject) return;
+  stageProject ??= payload?.projectId;
   renderLiveOrangeStage(payload);
   const audience = $('rp-lore-audience');
   if (audience) {
@@ -1465,7 +1473,7 @@ async function sendRpTurn(action = '', delta = {}) {
   const model = ($('rp-llm-model')?.value || '').trim();
   const key = ($('rp-llm-key')?.value || '').trim();
   try {
-    const hdrs = { 'Content-Type': 'application/json' };
+    const hdrs = { 'Content-Type': 'application/json', ...stageHeaders() };
     if (key) hdrs.Authorization = `Bearer ${key}`;
     const res = await fetch('/api/rp/turn', {
       method: 'POST', headers: hdrs,
@@ -1475,11 +1483,13 @@ async function sendRpTurn(action = '', delta = {}) {
       }),
     });
     const r = await res.json();
+    if (r.code === 'STALE_PROJECT') throw new Error(staleStageMessage);
     if (!res.ok || !r.ok) throw new Error(r.code || `HTTP ${res.status}`);
     renderRpState(r);
     if (r.storyPlan) window.dispatchEvent(new CustomEvent('p1:story-plan',{detail:r.storyPlan}));
-    if ($('rp-free-input')) $('rp-free-input').value = '';
+    if ($('rp-free-input')?.value.trim() === action) $('rp-free-input').value = '';
     if (btn) btn.textContent = '发送自由行动';
+    return true;
   } catch (e) {
     if ($('rp-lore-status')) $('rp-lore-status').textContent = `推进失败：${e.message || e}`;
     if ($('orange-text')) $('orange-text').textContent = `推进失败：${e.message || e}`;
@@ -1497,6 +1507,7 @@ function initRpMainline() {
     const ticket = ++mediaRefresh, branch = branchRefresh;
     try {
       const r = await req('/api/rp/state', {cache:'no-store'});
+      if (stageProject && r.projectId !== stageProject) return;
       if (ticket === mediaRefresh && branch === branchRefresh && r.ok) renderLiveOrangeStage(r,true);
     } catch { vnToast('素材同步失败，当前画面已保留'); }
   }
@@ -1535,7 +1546,7 @@ function initRpMainline() {
   if ($('btn-orange-send')) {
     onClick($('btn-orange-send'), () => {
       const txt = ($('orange-input')?.value || '').trim();
-      sendRpTurn(txt, {}).then(() => { if ($('orange-input')) $('orange-input').value = ''; });
+      sendRpTurn(txt, {}).then(ok => { if (ok && $('orange-input')?.value.trim() === txt) $('orange-input').value = ''; });
     });
   }
   if ($('orange-input')) {
@@ -1543,7 +1554,7 @@ function initRpMainline() {
       if (ev.key === 'Enter' && !ev.shiftKey) {
         ev.preventDefault();
         const txt = ($('orange-input')?.value || '').trim();
-        sendRpTurn(txt, {}).then(() => { if ($('orange-input')) $('orange-input').value = ''; });
+        sendRpTurn(txt, {}).then(ok => { if (ok && $('orange-input')?.value.trim() === txt) $('orange-input').value = ''; });
       }
     });
   }
