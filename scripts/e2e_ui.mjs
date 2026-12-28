@@ -150,11 +150,19 @@ const VIEWS = {
     if (!await ev('!!window.movie')) throw Error('export failed');
     await ev(`{const f=document.createElement('iframe');f.id='offline-film';f.src=window.movie;document.body.append(f)}`);
     const film = `document.querySelector('#offline-film').contentDocument`;
-    await waitFor(`${film}.querySelector('#play')?.disabled===false`, 'offline player');
+    await ev(`document.querySelector('#offline-film').scrollIntoView({block:'center'})`);
+    await waitFor(`${film}.readyState==='complete' && +${film}.querySelector('#seek')?.max>1 &&
+      ${film}.querySelector('#play')?.disabled===false`, 'offline player initialized');
     await send('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
     try {
       await ev(`${film}.querySelector('#replay').click()`);
-      await waitFor(`${film}.querySelector('#resume')?.hidden===false`, 'offline wait',30000);
+      try {
+        await waitFor(`${film}.querySelector('#resume')?.hidden===false`, 'offline wait',30000);
+      } catch (error) {
+        const details=await ev(`(d=>({visibility:d.visibilityState,clock:d.querySelector('#clock').textContent,
+          play:d.querySelector('#play').textContent,resumeHidden:d.querySelector('#resume').hidden}))(${film})`);
+        throw Error(`${error.message} ${JSON.stringify(details)}`);
+      }
       await waitFor(`${film}.querySelector('#person')?.naturalWidth===1024`, 'embedded portrait');
       await ev(`${film}.querySelector('#resume').click()`);
       await waitFor(`${film}.querySelector('#resume').hidden`, 'offline resume');
