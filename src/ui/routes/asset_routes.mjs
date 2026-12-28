@@ -29,13 +29,13 @@ function validSlot(allowed, slot) {
   return allowed.has(slot) || (typeof slot === 'string' && /^(?:frame|scene|portraitbyid)_[a-zA-Z0-9_-]{1,128}$/.test(slot));
 }
 
-function auditScope(getKv) {
+function auditScope(getKv, inactiveReferences) {
   const studio = getKv('unified_studio_state', null) || createEmptyStudioState();
   const saves = [0, 1, 2, 3].map(i => getKv(`rp_quicksave_${i}`)?.world?.studio);
   const undo = getKv('rp_undo_stack', []).map(ref => typeof ref === 'string' ? getKv(ref) : ref);
   // `works` is the independent board index (metadata + asset refs); board_routes owns that key.
   return { ...studio, gallery:getKv('oc_gallery_v1'), boards:getKv('director_boards'), directorImages:getKv('director_images'),
-    works: getKv('director_work_index'),
+    parked: inactiveReferences?.() || [], works: getKv('director_work_index'),
     restoreSources: [getKv('unified_studio_history'), ...undo, ...saves] };
 }
 
@@ -204,7 +204,7 @@ export async function handleAssetRoute({ method, pathname, request, response, ct
       ...a,
       sizeBytes: Number(metaMap[a.assetId]?.sizeBytes) || diskAssetSize(assetRoot, a),
     }));
-    const studioSt = auditScope(getKv);
+    const studioSt = auditScope(getKv,ctx.inactiveReferences);
     return send(response, 200, {
       ...buildAssetAudit(stored, studioSt, assetSlots),
       index: buildAssetIndex(stored, metaMap, studioSt, assetSlots),
@@ -218,7 +218,7 @@ export async function handleAssetRoute({ method, pathname, request, response, ct
     const assetIds = Array.isArray(body?.assetIds) ? body.assetIds.map(String) : [];
     const metaMap = getKv('asset_meta_map', {});
     const stored = listAssets().map((a) => ({ ...a, sizeBytes: metaMap[a.assetId]?.sizeBytes ?? 0 }));
-    const studioSt = auditScope(getKv);
+    const studioSt = auditScope(getKv,ctx.inactiveReferences);
     const plan = planOrphanGc(stored, studioSt, assetSlots);
     if (dryRun) return send(response, 200, plan);
     const known = new Set(stored.map((a) => a.assetId));

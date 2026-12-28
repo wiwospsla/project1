@@ -59,6 +59,8 @@ import { handleOpsRoute } from './routes/ops_routes.mjs';
 import { handleWorldModelRoute } from './routes/world_model_routes.mjs';
 import { artHandler } from './routes/art_routes.mjs';
 import { handleBoard } from './routes/board_routes.mjs';
+import { createProjectRuntime } from '../infrastructure/project_runtime.mjs';
+import { activateRuntime } from './routes/project_activation.mjs';
 import { handleGallery } from './routes/gallery_routes.mjs';
 import { mediaKey } from '../core/subject_index.mjs';
 import { handleStyle } from './routes/story_style.mjs';
@@ -554,7 +556,9 @@ export function createMondstadtRpgServer({
     };
   }
 
+  const projectRuntime = createProjectRuntime(db,rpDomains);
   const routeCtx = {
+    inactiveReferences:projectRuntime.inactiveReferences,
     db, backupDir, diag, healthReport, sendJson, readBody, getKv, setKv, transaction, getOcGraph,
     listAssets, assetRoot, allowedSlots, assetExtensions, insertAsset, deleteAssetRow, maxAssetBytes: MAX_ASSET_BYTES,
     getAssetSlots: () => assetSlots,
@@ -582,6 +586,12 @@ export function createMondstadtRpgServer({
   };
 
   const life = createLifeController(routeCtx, lifeTestInterval);
+  function activateProject(idx, id, projects, seed) {
+    const result=activateRuntime(routeCtx,projectRuntime,idx,id,projects,seed);
+    runtimeVersion++;
+    life.start();
+    return result;
+  }
   const server = http.createServer(async (request, response) => {
     try {
       const { method } = request;
@@ -1008,17 +1018,15 @@ export function createMondstadtRpgServer({
             turn: 1,
           };
         }
-        setKv(`proj_${id}_rp`, srcRp);
-        setKv(`proj_${id}_sim`, srcSim);
-        setKv(`proj_${id}_sp`, srcSp);
         const idx = getKv('rp_projects_index') || { activeId: 'default', projects: [] };
+        if (id==='default' || getKv(`proj_${id}_rp`) || idx.activeId===id) {
+          return sendJson(response,409,{ok:false,code:'PROJECT_EXISTS',message:'工程编号已存在，请使用新编号。'});
+        }
         const entry = { id, name: name || srcRp.companion || id, preset: srcRp.preset || 'custom',
           companion: srcRp.companion || '温迪', scene: srcRp.scene || 'windblume_plaza' };
-        const projects = [...(idx.projects || []).filter((p) => p.id !== id), entry].slice(-32);
-        setKv('rp_projects_index', { activeId: id, projects });
-        setKv('rp_mainline_state', srcRp);
-        setKv('world_sim_plus_state', srcSim);
-        setKv('story_process_state', srcSp);
+        const projects = [...(idx.projects || []), entry];
+        if (!projects.some(p=>p.id==='default')) projects.unshift({id:'default',name:'初始工程'});
+        activateProject(idx,id,projects,{rp:srcRp,sim:srcSim,sp:srcSp});
         const lastNarr = [...(srcRp.history || [])].reverse().find((h) => h.role === 'narrator');
         const turnObj = lastNarr ? { speaker: lastNarr.speaker, narration: lastNarr.content,
           choices: lastNarr.choices || [], mode: lastNarr.mode } : null;
@@ -1035,15 +1043,11 @@ export function createMondstadtRpgServer({
       if (method === 'POST' && pathname === '/api/projects/switch') {
         const body = await readBody(request);
         const id = String(body?.id || '').trim();
-        const rp = getKv(`proj_${id}_rp`);
-        if (!rp) return sendJson(response, 404, { ok: false, code: 'PROJECT_NOT_FOUND' });
-        const sim = getKv(`proj_${id}_sim`) || createDefaultWorldSim();
-        const sp = getKv(`proj_${id}_sp`) || createStoryProcessState();
         const idx = getKv('rp_projects_index') || { activeId: 'default', projects: [] };
-        setKv('rp_projects_index', { ...idx, activeId: id });
-        setKv('rp_mainline_state', rp);
-        setKv('world_sim_plus_state', sim);
-        setKv('story_process_state', sp);
+        if (!getKv(`proj_${id}_rp`) && !(id==='default' && idx.projects.some(p=>p.id===id))) {
+          return sendJson(response,404,{ok:false,code:'PROJECT_NOT_FOUND'});
+        }
+        const {rp,sim,sp}=activateProject(idx,id,idx.projects);
         const lastNarr = [...(rp.history || [])].reverse().find((h) => h.role === 'narrator');
         const turnObj = lastNarr ? { speaker: lastNarr.speaker, narration: lastNarr.content,
           choices: lastNarr.choices || [], mode: lastNarr.mode } : null;
