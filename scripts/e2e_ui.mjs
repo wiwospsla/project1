@@ -764,6 +764,10 @@ const VIEWS = {
     const br = await api('GET', '/api/world-model/branches');
     if (!Array.isArray(br.branches) || br.branches.length < 1) throw new Error('no saved branch');
   },
+  async world_commit(){
+    const {verifyWorldCommit}=await import('./world_commit_journey.mjs');
+    await verifyWorldCommit({api,ev,click,waitFor});
+  },
   async rules() {
     await openView('rules');
     await waitFor('document.querySelector("#ss-card-host")', 'card host');

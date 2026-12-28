@@ -555,7 +555,8 @@ function wmHorizonWarn(d) {
 
 function wmRenderCommit(box, c) {
   const card = el('div', { class: 'ss-card', style: 'cursor:default' });
-  card.append(el('strong', { style: 'color:#34d399' }, `已合入正史（第 ${c.tick ?? '?'} 拍${c.text ? ` · ${c.text}` : ''}）`));
+  card.append(el('strong', { id:'wm-review-status',style:'color:#34d399' },'已合入正史'),
+    el('span',{},`（第 ${c.tick ?? '?'} 拍${c.text ? ` · ${c.text}` : ''}）`));
   card.append(el('div', { class: 'ss-note' },
     `唤醒节点 ${c.woken.length} 个${c.woken.length ? `：${c.woken.join('、')}` : ''} · 冷态跳过率 ${c.coldSkipRate} · OC 阈值翻转 ${c.flips.length} 项`));
   c.flips.slice(0, 6).forEach((f) => card.append(el('div', { class: 'ss-note' }, `${f.nodeId} ${f.key}：${f.from} → ${f.to}`)));
@@ -967,15 +968,24 @@ function renderWorldModelPanel(panel, head, ctx) {
     }
   });
 
+  let reviewed=null;
+  const explain=(label,detail)=>{
+    resultBox.replaceChildren(el('strong',{id:'wm-review-status'},label),el('p',{},detail));
+  };
   const runPreview = async () => {
     if (!queue.length && !textIn.value.trim()) {
       store.setNotice('请先输入政策或事件内容，或点下面示例快速填入！', 'warn');
       textIn.focus();
       return;
     }
+    if(commitBtn.disabled || previewBtn.disabled)return;
+    reviewed=null;
     previewBtn.disabled = true;
     try {
-      const r = await wmFetch('POST', '/api/world-model/predict', predictBody());
+      const input=predictBody();
+      const r = await wmFetch('POST', '/api/world-model/predict', input);
+      if(JSON.stringify(input)!==JSON.stringify(predictBody()))return explain('输入已变化','请重新预览当前内容。');
+      if(r.ok && r.data.previewBasis)reviewed={input,basis:r.data.previewBasis,tick:r.data.baseTick};
       if (!r.ok) throw new Error(r.data.code || `HTTP_${r.status}`);
       const stacked = queue.length && Array.isArray(r.data.stackedSteps) ? r.data.stackedSteps : null;
       wmLastCommit = null;
@@ -983,6 +993,7 @@ function renderWorldModelPanel(panel, head, ctx) {
       // Publishing a store notice rebuilds this panel and drops its local intervention queue.
       wmRenderPrediction(resultBox, r.data);
       if (stacked) wmRenderStacked(resultBox, stacked);
+      if(reviewed)resultBox.prepend(el('strong',{id:'wm-review-status'},'已核对预演'));
     } catch (e) {
       resultBox.replaceChildren(el('div', { class: 'ss-note high' }, `预览失败：${e.message}`));
     } finally {
@@ -997,20 +1008,23 @@ function renderWorldModelPanel(panel, head, ctx) {
   }));
 
   commitBtn.addEventListener('click', async () => {
-    if (!textIn.value.trim()) {
-      store.setNotice('请先输入要合入的内容。', 'warn');
-      return;
+    if (queue.length) return explain('当前为叠加预演','可存为对照世界线。合入单条时，请先清空队列并重新预览。');
+    if (!textIn.value.trim()) return explain('尚未输入','填写一次干预，再点预览。');
+    if (!reviewed || JSON.stringify(injBody())!==JSON.stringify(reviewed.input)) {
+      return explain('请先预览当前内容','核对影响后再确认合入。需要支持预演核对的服务版本。');
     }
+    const confirmed=reviewed;
+    const previousInert=inj.inert;
+    inj.inert=true;
     commitBtn.disabled = true;
     try {
-      if (hierTick === null) await loadHierarchy();
-      const r = await wmFetch('POST', '/api/world-model/commit', { ...injBody(), expectedTick: hierTick });
+      const r = await wmFetch('POST', '/api/world-model/commit', {
+        ...confirmed.input,expectedTick:confirmed.tick,previewBasis:confirmed.basis,
+      });
       if (r.status === 409) {
-        const sentTick = hierTick;
-        await loadHierarchy();
-        resultBox.replaceChildren(el('div', { class: 'ss-note high' },
-          `合入被拒绝（STALE_TICK）：本面板基于第 ${sentTick} 拍，世界已推进到第 ${r.data.currentTick} 拍。总览已刷新，请重新预览后再合入。`));
-        store.setNotice('合入失败：世界已推进（STALE_TICK），请重新预览。', 'warn');
+        reviewed=null;
+        wmLastPredict=null;
+        explain('世界依据已变化','没有合入，输入仍保留。请核对工程与当前进度，重新预览后再确认。');
         return;
       }
       if (!r.ok) throw new Error(r.data.code || `HTTP_${r.status}`);
@@ -1039,6 +1053,7 @@ function renderWorldModelPanel(panel, head, ctx) {
     } catch (e) {
       resultBox.replaceChildren(el('div', { class: 'ss-note high' }, `合入失败：${e.message}`));
     } finally {
+      inj.inert=previousInert;
       commitBtn.disabled = false;
     }
   });

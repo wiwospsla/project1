@@ -8,6 +8,7 @@ import {
 } from '../../core/world_sim_plus.mjs';
 import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { predictHierarchy } from '../../core/timescale_engine.mjs';
+import {createHash} from 'node:crypto';
 import {forecastWorld} from '../../core/world_forecast.mjs';
 import { previewMandate } from '../../core/world_retention.mjs';
 import { resolveNorm } from '../../core/world_norms.mjs';
@@ -46,6 +47,16 @@ function wmAction(patch, body) {
     deltaOrder: num(body?.deltaOrder, 0),
     delayTicks: num(body?.delayTicks, 10),
   };
+}
+
+// Tick alone does not identify a snapshot: edits and project switches can preserve the tick.
+function previewBasis(ctx,sim,body) {
+  const {text,kind,ticks,deltaTension,deltaOrder,delayTicks,residualThreshold,applyWake,applyOc}=body;
+  const input={text,kind,ticks,deltaTension,deltaOrder,delayTicks,residualThreshold,applyWake,applyOc};
+  const project=ctx.getKv('rp_projects_index')?.activeId || 'default';
+  const epoch=ctx.getKv('rp_run_epoch') || 'initial';
+  const dependencies=[project,epoch,sim,ctx.getOcGraph(),ctx.getEmergence(),input];
+  return createHash('sha256').update(JSON.stringify(dependencies)).digest('hex');
 }
 
 const WM_BRANCH_CAP = 16;
@@ -230,6 +241,8 @@ export async function handleWorldModelRoute({ method, pathname, request, respons
       differences:comparison.differences}:comparison;
     sendJson(response, 200, {
       ok: true, patch, baseline, candidate, diff, stackedSteps, macroConstraintPreview,worldComparison,
+      previewBasis:!body.interventions?.length && body.text?.trim() && comparison?.ok ? previewBasis(ctx,simCur,body) : null,
+      baseTick:simCur.tick,
       horizon, delayExceedsHorizon: horizon.delayExceedsHorizon,
     });
     return true;
@@ -292,6 +305,10 @@ export async function handleWorldModelRoute({ method, pathname, request, respons
     const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
     if (body?.expectedTick !== undefined && Number(body.expectedTick) !== simCur.tick) {
       sendJson(response, 409, { ok: false, code: 'STALE_TICK', currentTick: simCur.tick });
+      return true;
+    }
+    if (Object.hasOwn(body,'previewBasis') && (body.interventions?.length || body.previewBasis!==previewBasis(ctx,simCur,body))) {
+      sendJson(response,409,{ok:false,code:'STALE_FORECAST',currentTick:simCur.tick});
       return true;
     }
     const out = injectTextIntoSim(simCur, String(body?.text || ''));
