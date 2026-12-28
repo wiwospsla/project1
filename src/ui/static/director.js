@@ -163,11 +163,12 @@ function showShotArt(s) {
     const kind = field === 'actorId' ? 'actor' : 'scene';
     const key = JSON.stringify([s.id,field]);
     if (!candidates.has(key)) {
-      const launch = node('button',`仅此镜头 · ${kind==='actor'?'人物图':'背景图'}`);
+      const cache=shotCache?.entry(s.id,field);
+      const launch = node('button',`${cache?.read()?'找回候选':'仅此镜头'} · ${kind==='actor'?'人物图':'背景图'}`);
       launch.dataset.launch = kind;
       launch.onclick = () => {
       if (current() !== s || s.locked) return;
-      const widget = window.p1ArtAssist({kind,id:s.id,label:s.speaker || '分镜',slot:`${s.id} · 仅此镜头`,
+      const widget = window.p1ArtAssist({kind,cache,id:s.id,label:s.speaker || '分镜',slot:`${s.id} · 仅此镜头`,
         onAccept:async file=>{
           const target = current();
           const valid = () => current()===target && target?.id===s.id && !target.locked && widget.isConnected;
@@ -390,12 +391,18 @@ function decode(data) {
   }
   return {board:result.board,text:data.text ?? result.board.shots.map(s => s.text).join('\n')};
 }
-function resetCandidates() {
+let batch, shotCache;
+function savedBatchKey(version) { return JSON.stringify(['shot-batch',draftKey,preset,version]); }
+function resetCandidates(nextBatch) {
+  try { shotCache?.clear(); } catch {}
+  batch = nextBatch || crypto.randomUUID();
+  shotCache = null;
+  try { shotCache = window.p1ShotCache(sessionStorage,draftKey,preset,batch); } catch {}
   candidates.clear();
   $('shot-art')?.replaceChildren();
 }
 function install(data) {
-  resetCandidates();
+  resetCandidates(data.batch);
   board = data.board;
   $('text').value = data.text;
   draw(Number.isInteger(data.selected) && board.shots[data.selected] ? data.selected : 0);
@@ -418,7 +425,7 @@ function dirty() {
   generation++;
   $('status').textContent = $('conflict').hidden ? '本地草稿' : '版本冲突 · 本地草稿已保留';
   const key = draftKey+':'+preset;
-  const value = JSON.stringify({...snapshot(),rev,selected});
+  const value = JSON.stringify({...snapshot(),rev,selected,batch});
   let tabSaved = false;
   try { sessionStorage.setItem(key,value); tabSaved = true; }
   catch { try { sessionStorage.removeItem(key); } catch {} }
@@ -452,7 +459,7 @@ async function load(discard = false) {
       const key = draftKey+':'+preset;
       const stored = readDraft(key,discard);
       if (stored) {
-        draft = {...decode(stored),selected:stored.selected};
+        draft = {...decode(stored),selected:stored.selected,batch:stored.batch};
         $('status').textContent = '已恢复本地草稿';
         if (stored.rev !== rev && !demo) { rev = stored.rev; conflict(); }
       }
@@ -464,7 +471,15 @@ async function load(discard = false) {
       if (!draft) { $('example').click(); $('generate').click(); }
       notice('独立示例 · 修改保留在本机，可导出 JSON。不会写入正式作品。');
       if (board.shots.length) $('replay').click();
-    } else install(draft || data);
+    } else {
+      if (!draft) {
+        try {
+          data.batch = sessionStorage.getItem(savedBatchKey(rev)) || crypto.randomUUID();
+          sessionStorage.setItem(savedBatchKey(rev),data.batch);
+        } catch {}
+      }
+      install(draft || data);
+    }
   } catch {
     $('status').textContent = '离线编辑';
     notice('无法读取服务器版本，可编辑和导出 JSON。请备份后刷新。');
@@ -481,11 +496,12 @@ async function load(discard = false) {
 }
 $('reload').onclick = () => { if (confirm('丢弃本地草稿并读取服务器新版？')) load(true); };
 $('save').onclick = async () => {
-  const token = generation;
+  const token = generation, savedBatch = batch;
   $('save').disabled = true;
   try {
     const saved = await request('/api/board',{...snapshot(),expectedRev:rev});
     rev = saved.rev;
+    try { sessionStorage.setItem(savedBatchKey(rev),savedBatch); } catch {}
     if (token !== generation) dirty();
     else {
       $('status').textContent = `已保存 · 版本 ${rev}`;

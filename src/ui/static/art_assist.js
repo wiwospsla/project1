@@ -56,7 +56,32 @@ async function draft(source, tolerance, current) {
 }
 
 // Mount a fresh instance for each target. Only the explicit accept action hands a file to the host.
-export function artAssist({ kind, id, label, slot, onAccept }) {
+// A new board gets a new batch even when every line of dialogue is identical.
+export function shotCache(storage, space, preset, batch) {
+  const prefix = JSON.stringify(['shot-preview-v1',space,preset,batch])+'|';
+  return {
+    entry(id, field) {
+      const key = prefix+JSON.stringify([id,field]);
+      return {
+        read() { try { return JSON.parse(storage.getItem(key)); } catch { return null; } },
+        write(value) {
+          try { storage.setItem(key,JSON.stringify(value)); return true; }
+          catch { this.remove(); return false; }
+        },
+        remove() { try { storage.removeItem(key); } catch {} }
+      };
+    },
+    clear() {
+      for (let i=storage.length-1;i>=0;i--) {
+        const key=storage.key(i);
+        if (key?.startsWith(prefix)) storage.removeItem(key);
+      }
+    }
+  };
+}
+if (typeof window !== 'undefined') window.p1ShotCache=shotCache;
+
+export function artAssist({ kind, id, label, slot, onAccept, cache }) {
   const actor = kind === 'actor';
   if (!actor && kind !== 'scene') throw new TypeError('请选择角色或场景。');
   const root = document.createElement('details');
@@ -143,7 +168,7 @@ export function artAssist({ kind, id, label, slot, onAccept }) {
     busy(false);
     status.textContent = '已取消本地等待。服务端可能仍在生成并计费，不会自动重试。';
   };
-  async function load(dataUrl, current, local) {
+  async function load(dataUrl, current, local, restored) {
     if (!current()) return;
     const format = typeof dataUrl === 'string' && dataUrl.match(formats);
     if (!format) throw new Error('需要 PNG、JPEG、WebP 或 GIF 图片。');
@@ -158,9 +183,12 @@ export function artAssist({ kind, id, label, slot, onAccept }) {
     find('original').src = dataUrl;
     download.href = dataUrl;
     download.download = file.name;
-    key.checked = !!local || actor;
+    key.checked = restored?.keyed ?? (!!local || actor);
     preview();
     find('result').hidden = false;
+    if (restored) return '已找回本标签页的未采用原图，请核对预览。';
+    if (cache && !cache.write({dataUrl,keyed:key.checked})) return '未能暂存此图，请在刷新前下载原图。';
+    if (cache) return '已暂存至本标签页，关闭或替换整份分镜前请下载原图。';
     return `已载入 ${image.naturalWidth} × ${image.naturalHeight} 图片，请核对预览后采用。`;
   }
   input.onchange = () => {
@@ -190,8 +218,11 @@ export function artAssist({ kind, id, label, slot, onAccept }) {
     const file = await draft(source, tolerance(), current);
     if (!current()) return;
     await onAccept(file);
+    cache?.remove();
     return `已采用为草稿（${file.type}，${(file.size / LIMIT * 2).toFixed(2)} MiB）。`;
   });
+  const restored=cache?.read();
+  if (restored) queueMicrotask(()=>run('正在找回原图…',current=>load(restored.dataUrl,current,null,restored),true));
   return root;
 }
 if (typeof window !== 'undefined') window.p1ArtAssist = artAssist;

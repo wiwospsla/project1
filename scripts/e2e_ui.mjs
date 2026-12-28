@@ -128,6 +128,16 @@ const VIEWS = {
     await ev(`document.querySelector('${art} .art-generate').click();document.querySelectorAll('#cards button')[0].click()`);
     await waitFor(`document.querySelector('#shot-art [data-id="shot-2"] .art-original')?.naturalWidth===1024`, 'inactive candidate');
     if (!await ev(`document.querySelector('#person').hidden`)) throw Error('wrong shot changed');
+    await ev('window.oldShotPage=true');
+    await send('Page.reload',{ignoreCache:true});
+    await waitFor(`!window.oldShotPage && document.querySelectorAll('#cards button').length>=3`,'candidate board restored');
+    await ev(`document.querySelectorAll('#cards button')[1].click()`);
+    await click('#prev');
+    await waitFor(`document.querySelector('#shot-art [data-launch="actor"]')?.textContent.includes('找回候选')`,'moved candidate');
+    await click('#next');
+    await click('#shot-art [data-launch="actor"]');
+    await waitFor(`document.querySelector('${art} .art-original')?.naturalWidth===1024`, 'restored original image');
+    if (await ev(`document.querySelector('#actorId').value.startsWith('/assets/')`)) throw Error('auto-adopted candidate');
     await ev(`document.querySelectorAll('#cards button')[1].click()`);
     await click(art+' .art-accept');
     await waitFor(`document.querySelector('#actorId').value.startsWith('/assets/')`, 'shot only');
