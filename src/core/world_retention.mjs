@@ -29,7 +29,25 @@ export function previewMandate(sim, input) {
   const decision=!demand?'无需配送':!known?'等待分区核查':!deliveries[1].arrived?'核查发运和道路':
     !gap?'各区已领足':gap.id==='hill'?'高地仍有缺口':'河岸仍有缺口';
   const access={...distribution,decision,totalOnly:deliveries[1].arrived>=demand,known};
-  return {ok:true,subjectId:node.id,label:node.label,tick:sim.tick,steps,deliveries,access};
+  const {rescue=false,localCapacity=2}=input;
+  if(typeof rescue!=='boolean'||!Number.isSafeInteger(localCapacity)||localCapacity<0||localCapacity>1000000){
+    return {ok:false,code:'INVALID_RESPONSE'};
+  }
+  const response=respondToGaps(distribution,{rescue,localCapacity,reportDay:late?3:2,day:3});
+  return {ok:true,subjectId:node.id,label:node.label,tick:sim.tick,steps,deliveries,access,response};
+}
+
+// A separate last-mile team redistributes only the unclaimed portion of the original shipment.
+export function respondToGaps(distribution,{rescue,localCapacity,reportDay,day}) {
+  const canSend=rescue && day>reportDay;
+  const budget=canSend?Math.min(distribution.left,localCapacity):0;
+  const extra=allocateBatch(budget,distribution.groups.map(g=>({id:g.id,need:g.missing,reachable:true})));
+  const groups=distribution.groups.map((g,i)=>{
+    const added=extra.groups[i].issued;
+    return {...g,added,issued:g.issued+added,missing:g.missing-added};
+  });
+  return {groups,added:extra.issued,left:distribution.left-extra.issued,issued:distribution.issued+extra.issued,
+    waiting:rescue && distribution.left>0 && !canSend,reportDay,day};
 }
 
 // Allocate whole units in explicit priority order. Inaccessible allocations stay at the depot.

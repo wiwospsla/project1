@@ -591,6 +591,32 @@ const VIEWS = {
       }
     }
     if(!(await readAccess()).state.includes('高地领到 0/2'))throw Error('access counts lost');
+    const responseActions={'开启高地补送':'#wm-rescue','延迟核查':'#wm-late','恢复核查':'#wm-late','撤销补送':'#wm-rescue'};
+    const readResponse=()=>ev(`(()=>{
+      const subjectId=document.querySelector('#wm-agency').value;
+      const state=JSON.stringify([subjectId,document.querySelector('#wm-rescue').checked,
+        document.querySelector('#wm-late').checked,document.querySelector('#wm-result').innerText]);
+      return {subjectId,state,actual:document.querySelector('#wm-response')?.innerText || ''};
+    })()`);
+    const changeResponse=async action=>{
+      if(!Object.hasOwn(responseActions,action))throw Error('unexpected response action');
+      await click(responseActions[action]);
+      await waitFor(`!!document.querySelector('#wm-response')`,action);
+      const received=(await readResponse()).state.includes('高地累计领取 2/2');
+      if(received!==['开启高地补送','恢复核查'].includes(action))throw Error('wrong final receipt');
+    };
+    if(process.env.P1_RESPONSE_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_RESPONSE_JOURNEY);
+      const receipt=await runPlayerJourney({read:readResponse,perform:changeResponse});
+      if(!receipt.ok)throw Error(JSON.stringify(receipt));
+      console.log('response journey',receipt);
+    }else{
+      const expected=['补送 2 箱','等待下一日执行','补送 2 箱','留在领取点 2 箱'];
+      for(const [i,action] of Object.keys(responseActions).entries()){
+        await changeResponse(action);
+        if((await readResponse()).actual!==expected[i])throw Error(action);
+      }
+    }
     const after=await api('GET','/api/world-model/hierarchy');
     if(JSON.stringify(before.hierarchy)!==JSON.stringify(after.hierarchy))throw Error('mandate mutated world');
     await click('#wm-mandate summary');
