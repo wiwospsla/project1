@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {experienceView,experienceBeat} from '../src/core/experience_view.mjs';
+import {experienceView,experienceBeat,experienceTopics} from '../src/core/experience_view.mjs';
+
+test('a menu report preserves attribution without disclosing the source in the label',()=>{
+  const {state,rp,source}=fixture();
+  const menu=()=>experienceTopics(experienceView(state,rp));
+  const [topic]=menu();
+  assert.equal(topic.label,'聊聊听来的消息');
+  assert.match(topic.line,/旧戏台开放.*没确认/);
+  assert.equal(topic.testimony.reportId,source.statementId);
+  const reply=testimony(state,rp,topic.choices[0].action,{});
+  assert.match(reply.line,/温迪的判断/);
+  state.actors.amber.beliefs.disclosure=[{scope:'private',text:source.text}];
+  assert.deepEqual(menu(),[]);
+});
 import {testimony} from '../src/core/testimony.mjs';
 import {createEmptyStudioState} from '../src/core/unified_studio_store.mjs';
 import {createRpWorldState} from '../src/core/rp_engine.mjs';

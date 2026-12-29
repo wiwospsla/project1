@@ -51,6 +51,22 @@ export function experienceView(studio, audience){
   return result.sort((a,b)=>b.tick-a.tick);
 }
 
+function reportBeat(record){
+  return {record,line:record.intro,testimony:record.testimony,
+    choices:[{label:'追问传话经过',action:'你是根据什么这样判断的？',delta:{}}]};
+}
+
+export function experienceTopics(records){
+  const labels={warning:'聊聊收到的预警',duty:'聊聊完成的职责',report:'聊聊听来的消息'};
+  return records.flatMap(record=>{
+    const label=record.kind==='agreement'?record.label:labels[record.kind];
+    if(!label)return [];
+    if(record.kind==='report')return [{label,...reportBeat(record)}];
+    const choices=record.action && record.reply?[{label:record.label,action:record.action,delta:{}}]:[];
+    return [{label,record,line:record.intro,choices}];
+  });
+}
+
 export function experienceBeat(records,action,plan){
   if(plan.hidden||plan.declined||plan.signatureIntentNow||plan.phase==='refusal')return null;
   const direct=records.filter(e=>e.action && e.reply);
@@ -58,8 +74,7 @@ export function experienceBeat(records,action,plan){
   if(reply)return {record:reply,line:reply.reply,choices:[]};
   const heard=records.find(e=>e.kind==='report');
   if(heard && /听说了什么|最近听说|最近有什么消息/.test(action)){
-    return {record:heard,line:heard.intro,testimony:heard.testimony,
-      choices:[{label:'追问传话经过',action:'你是根据什么这样判断的？',delta:{}}]};
+    return reportBeat(heard);
   }
   if(!direct.length||!/(最近怎么样|最近发生了什么|最近有什么事|有什么新消息|近况如何)/.test(action))return null;
   return {record:direct[0],line:direct[0].intro,choices:direct.map(({label,action})=>({label,action,delta:{}}))};

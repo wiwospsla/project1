@@ -1181,7 +1181,7 @@ function renderLiveOrangeStage(payload, mediaOnly = false) {
         if(!topics.isConnected || data.projectId!==stageProject || data.state.turn!==st.turn || data.state.companion!==st.companion){
           return vnToast('舞台进度已改变，请刷新。');
         }
-        if(!data.topics?.length)return vnToast('目前没有可主动聊起的判断，仍可以自由交谈。');
+        if(!data.topics?.length)return vnToast('目前没有可聊的近况，仍可以自由交谈。');
         const box=document.createElement('dialog');box.id='stage-topic-list';
         box.style.cssText='max-width:min(430px,90vw);border-radius:12px;padding:18px';
         box.append(el('strong',`${st.companion} · 想聊哪件事？`));

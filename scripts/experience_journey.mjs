@@ -1,4 +1,18 @@
-export async function verifyExperience({api,ev,click,send,waitFor,base}){
+export async function verifyMenu(ctx){
+  const {api,send,waitFor,base,openView,dismissSplash}=ctx;
+  await api('POST','/api/projects/import',{id:'experience_menu',name:'近况选择'});
+  const {studioRev:expectedRev,preset,projectId}=await api('GET','/api/subjects');
+  await api('POST','/api/subjects/media',{kind:'scene',id:'floral_whisper',expectedRev,preset,projectId,
+    sendWarning:{to:'windblume_plaza',delay:1}});
+  await api('POST','/api/life',{op:'step'});
+  await send('Page.navigate',{url:`${base}/`});
+  await waitFor(`document.querySelector('#btn-enter-stage')`,'stage');
+  await dismissSplash();await waitFor(`document.querySelector('.ss-tree-item')`,'shell');await openView('play');
+  await waitFor(`document.querySelector('#stage-topics')?.offsetWidth`,'topic entry');
+  await verifyExperience(ctx,true);
+}
+
+export async function verifyExperience({api,ev,click,send,waitFor,base},menu=false){
   await ev(`localStorage.setItem('p1_rp_offline_v1','1')`);
   const read=()=>ev(`(()=>{
     const subjectId=document.querySelector('#orange-speaker').innerText.trim();
@@ -8,7 +22,14 @@ export async function verifyExperience({api,ev,click,send,waitFor,base}){
     return {subjectId,actual,state:JSON.stringify([subjectId,choice,actual])};
   })()`);
   const perform=async action=>{
-    if(action==='询问近况'){
+    if(action==='选择预警话题'){
+      await click('#stage-topics');
+      await waitFor(`document.querySelector('#stage-topic-list[open]')?.innerText.includes('聊聊收到的预警')`,action);
+      if(await ev(`document.querySelector('#stage-topic-list').innerText.includes('花语花店')`))throw Error('source leaked in menu');
+      await ev(`[...document.querySelectorAll('#stage-topic-list button')].find(b=>b.innerText==='聊聊收到的预警').click()`);
+      await waitFor(`document.querySelector('#orange-choices')?.innerText.includes('追问预警来源')`,action);
+      if(await ev(`document.querySelector('#orange-text').innerText.includes('花语花店')`))throw Error('source leaked in intro');
+    }else if(action==='询问近况'){
       await ev(`document.querySelector('#orange-input').value='最近怎么样？'`);
       await click('#btn-orange-send');
       await waitFor(`document.querySelector('#orange-choices')?.innerText.includes('追问预警来源')`,action);
@@ -17,10 +38,11 @@ export async function verifyExperience({api,ev,click,send,waitFor,base}){
       await waitFor(`document.querySelector('#orange-text')?.innerText.includes('花语花店')`,action);
     }else throw Error(action);
   };
-  if(process.env.P1_EXPERIENCE_JOURNEY){
-    const {runPlayerJourney}=await import(process.env.P1_EXPERIENCE_JOURNEY);
+  const driver=menu?process.env.P1_MENU_JOURNEY:process.env.P1_EXPERIENCE_JOURNEY;
+  if(driver){
+    const {runPlayerJourney}=await import(driver);
     const proof=await runPlayerJourney({read,perform});if(!proof.ok)throw Error(JSON.stringify(proof));
-  }else{await perform('询问近况');await perform('追问来源');}
+  }else{await perform(menu?'选择预警话题':'询问近况');await perform('追问来源');}
   await verifyAdaptation({api,ev,click,send,waitFor,base},'花语花店','温迪');
 }
 

@@ -1591,6 +1591,10 @@ const VIEWS = {
     const {verifyBackup}=await import('./backup_scope_journey.mjs');
     await verifyBackup({api,ev,send,click,waitFor,base,openView,dismissSplash});
   },
+  async experience_topics(){
+    const {verifyMenu}=await import('./experience_journey.mjs');
+    await verifyMenu({api,ev,click,send,waitFor,base,openView,dismissSplash});
+  },
   async world_signals(){
     await api('POST','/api/projects/import',{id:'signals',name:'异地消息'});
     await send('Page.navigate',{url:`${base}/`});

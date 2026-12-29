@@ -19,14 +19,13 @@ function topicsFor(studio,rp,project,epoch){
   const scope=[project,epoch,rp.preset||'windblume',rp.turn,rp.scene,studio.studioRev||0];
   const plan=planScene({view:companionView(rp),action:'聊聊近况'});
   if(plan.hidden||plan.declined||plan.signatureIntentNow||plan.phase==='refusal')return [];
-  const agreements=experienceView(studio,rp).filter(e=>e.kind==='agreement')
-    .map(e=>({label:e.label,line:e.intro,choices:[],record:e}));
-  return [...publicOpinions(studio,rp,true),...agreements].map(beat=>({beat,label:beat.label,
-    id:createHash('sha256').update(JSON.stringify([...scope,beat.testimony??beat.record])).digest('hex')}));
+  const experiences=experienceTopics(experienceView(studio,rp));
+  return [...publicOpinions(studio,rp,true),...experiences].map(beat=>({beat,label:beat.label,
+    id:createHash('sha256').update(JSON.stringify([...scope,beat.record??beat.testimony])).digest('hex')}));
 }
 import {testimony} from '../../core/testimony.mjs';
 import {opinionBeat} from '../../core/belief_disclosure.mjs';
-import {experienceView,experienceBeat} from '../../core/experience_view.mjs';
+import {experienceView,experienceBeat,experienceTopics} from '../../core/experience_view.mjs';
 import { storyStyle, chooseStyle } from './story_style.mjs';
 import { planScene, guardScene, renderLocal, privateAction } from '../../core/story_compass.mjs';
 
@@ -412,7 +411,8 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
     const spCur = getKv('story_process_state') || createStoryProcessState(isDsmp ? 'dsmp_s2' : 'windblume');
     const playerAction = typeof body?.action === 'string' ? body.action.trim() : '';
-    const {statementTurn,statementActor,statementId:ref,topicId,...delta}=body?.delta && typeof body.delta==='object'?body.delta:{};
+    const {statementTurn,statementActor,statementId:ref,topicId,followId,...delta}=
+      body?.delta && typeof body.delta==='object'?body.delta:{};
     // Low-compute deterministic Gear Bus runs BEFORE the LLM so all existing engines co-drive the turn.
     const audience = resolveTurnAudience(cur, playerAction);
     const companionId = companionIdentity(audience);
@@ -455,7 +455,18 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     // Apply unified gear steering block (Story Grid / BDI / switches / event page / Studio / External Ego).
     const rawStudio = getKv('unified_studio_state', null) || createEmptyStudioState();
     const studioCur = { ...rawStudio, storyProcess: spCur, preset: isDsmp ? 'dsmp_s2' : 'windblume' };
+    const followKey=(record,turn)=>createHash('sha256').update(JSON.stringify([activeProject(),runEpoch(ctx),turn,
+      record.witness,record.preset,record.kind,record.id,record.tick,record.action,record.reply])).digest('hex');
     let topic=null;
+    if(followId!==undefined){
+      const last=cur.history.at(-1);
+      const offered=last?.turn===cur.turn && last.choices?.some(c=>c.action===playerAction && c.delta?.followId===followId);
+      const record=offered && experienceView(studioCur,audience).find(e=>e.action===playerAction && followKey(e,cur.turn)===followId);
+      if(!record || bound || topicId!==undefined || Object.keys(delta).length || !experienceBeat([record],playerAction,plan)){
+        return sendJson(response,409,{ok:false,code:'STALE_TOPIC'});
+      }
+      topic={record,line:record.reply,choices:[]};
+    }
     if(topicId!==undefined){
       if(!bound && playerAction==='聊聊近况' && !Object.keys(delta).length){
         topic=topicsFor(studioCur,cur,activeProject(),runEpoch(ctx)).find(t=>t.id===topicId)?.beat;
@@ -538,7 +549,10 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     if(beat){
       const statementId=bound?ref:beat.testimony?randomUUID():null;
       const options=beat.testimony?beat.choices.map(c=>({...c,delta:{...c.delta,
-        statementId,statementTurn:cur.turn+1,statementActor:beat.testimony.actorId}})):beat.choices;
+        statementId,statementTurn:cur.turn+1,statementActor:beat.testimony.actorId}})):beat.choices.map(c=>{
+          const record=experienceView(studioCur,audience).find(e=>e.action===c.action && e.reply);
+          return record?{...c,delta:{followId:followKey(record,cur.turn+1)}}:c;
+        });
       turnResult={...turnResult,...(beat.asNarrator?{speaker:'旁白'}:{}),narration:beat.line,
         choices:[...options,...(turnResult.choices||[])].slice(0,4),...(statementId?{statementId}:{}),
         ...(beat.testimony?{testimony:beat.testimony}:{})};
