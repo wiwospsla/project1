@@ -345,6 +345,7 @@
           body.append(grid);
         }
         if (data.policies) body.append(policyEditor(s));
+        if (s.cardId && data.sharedResources) body.append(resourceEditor(s));
       } else if (s.kind === 'actor') body.append(mediaCard('image', s.portrait, s.portraitFrom));
       if (s.links?.length) {
         const links = el('div', 'sp-row');
@@ -365,6 +366,36 @@
           body.append(line);
         }
       }
+    }
+    function resourceEditor(s) {
+      const box=el('details','sp-usages sp-resource');
+      box.append(el('summary','','共用资源与时间'),el('p','','关联后，两个地点需要同步推进。库存和物品归属保持原样。'));
+      const peers=data.subjects.filter(p=>p.kind==='scene' && p.cardId && s.cardId!==p.cardId);
+      const select=el('select'); select.setAttribute('aria-label','关联地点');
+      for(const p of peers)select.add(new Option(p.name,p.cardId));
+      const input=el('input');input.maxLength=48;input.placeholder='共用资源名称，例如渡船';input.setAttribute('aria-label','资源名称');
+      async function change(peer,label,enabled){
+        if(saving || draft)return notice('请先保存或取消素材修改。',true);
+        if(!label.trim() || !peer)return notice('请选择另一地点并填写资源名称。',true);
+        saving=head.inert=layout.inert=true;
+        try{
+          data=await request({...selection,expectedRev:data.studioRev,preset:data.preset,projectId:data.projectId,
+            resourceLink:{peer,label,enabled}});
+          renderDetail();body.querySelector('.sp-resource').open=true;emit('p1:studio-changed');
+          notice(enabled?'已关联，两个地点同步推进。':'已解除这项关联。');
+        }catch(e){notice(e.message,true);}
+        finally{saving=head.inert=layout.inert=false;}
+      }
+      for(const link of data.sharedResources.filter(l=>l.scenes.includes(s.cardId))){
+        const peer=link.scenes.find(id=>id!==s.cardId);
+        const item=el('div','sp-row');
+        item.append(el('span','',`${link.label} · ${peers.find(p=>p.cardId===peer)?.name || '地点已移除'}`),
+          button('解除关联','unlink-resource',()=>change(peer,link.label,false)));
+        box.append(item);
+      }
+      if(peers.length)box.append(select,input,button('关联资源','link-resource',()=>change(select.value,input.value,true)));
+      else box.append(el('p','','可先创建另一张地点卡。'));
+      return box;
     }
     function policyEditor(s) {
       const box = el('details','sp-usages');

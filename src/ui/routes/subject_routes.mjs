@@ -1,7 +1,7 @@
 import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { createRpWorldState } from '../../core/rp_engine.mjs';
 import { indexSubjects, mediaKey, timeSlots } from '../../core/subject_index.mjs';
-import { recordHistoryStep } from '../../core/sharded_history.mjs';
+import { normalizeHistory, recordHistoryStep } from '../../core/sharded_history.mjs';
 import { INFLUENCE_TEMPLATES, previewInfluence } from '../../core/world_influence.mjs';
 import { lifeWorld } from '../../core/life.mjs';
 import { simulateLife } from './life_routes.mjs';
@@ -19,6 +19,7 @@ export async function handleSubjects({method,pathname,request,response,ctx}) {
   const preset = rp.preset || 'windblume';
   const view = state => ({ok:true,studioRev:state.studioRev || 0,...indexSubjects(state,rp,ctx.getAssetSlots(),ctx.portraitSlotFor),
     projectId:ctx.getKv('rp_projects_index')?.activeId || 'default',preset,
+    sharedResources:(state.cube?.sharedResources || []).filter(link=>link.preset===preset),
     policies:INFLUENCE_TEMPLATES.map(({id,label})=>({id,label})),
     enabledRules:(state.cube?.influences || []).filter(r=>r.preset===preset && r.enabled).map(r=>r.id),
     impacts:(state.cube?.influenceLog || []).filter(r=>r.preset===preset && r.target!=='judgment').slice(-32)});
@@ -29,6 +30,30 @@ export async function handleSubjects({method,pathname,request,response,ctx}) {
   if (body.expectedRev !== rev && !backgroundOnly) return send(409,{ok:false,code:'STALE_STUDIO_REV'});
   const {kind,id,channel,slot} = body;
   const row = view(st).subjects.find(s => s.id === id && s.kind === kind);
+  if (body.resourceLink) {
+    const {peer,enabled,label}=body.resourceLink;
+    const projectId=ctx.getKv('rp_projects_index')?.activeId || 'default';
+    if(body.projectId!==projectId || body.preset!==preset || body.expectedRev!==rev)return send(409,{ok:false,code:'STALE_RESOURCE'});
+    const scenes=view(st).subjects.filter(s=>s.kind==='scene' && s.cardId);
+    const other=scenes.find(s=>s.cardId===peer);
+    if(kind!=='scene'||!row?.cardId||peer===row.cardId||typeof enabled!=='boolean'||(enabled&&!other)||
+       typeof peer!=='string'||typeof label!=='string'||!label.trim()||label.length>48)return send(400,{ok:false,code:'INVALID_RESOURCE'});
+    const pair=[row.cardId,peer].sort();
+    const linkId=JSON.stringify([preset,...pair,label.trim()]);
+    const links=st.cube?.sharedResources || [];
+    const sharedResources=links.filter(l=>l.id!==linkId);
+    if(enabled){
+      if(sharedResources.length>=512)return send(400,{ok:false,code:'RESOURCE_LIMIT'});
+      sharedResources.push({id:linkId,preset,scenes:pair,label:label.trim()});
+    }
+    const next={...st,studioRev:rev+1,cube:{...st.cube,sharedResources}};
+    ctx.transaction(()=>{
+      const rec=recordHistoryStep(normalizeHistory(ctx.getKv('unified_studio_history')),st,next,{label:'scene_resource'});
+      ctx.setKv('unified_studio_state',next);
+      ctx.setKv('unified_studio_history',rec.history);
+    });
+    return send(200,view(next));
+  }
   if (body.policy && kind === 'scene' && row) {
     const template = INFLUENCE_TEMPLATES.find(t=>t.id===body.policy);
     if (!template || typeof body.enabled !== 'boolean') return send(400,{ok:false,code:'INVALID_POLICY'});

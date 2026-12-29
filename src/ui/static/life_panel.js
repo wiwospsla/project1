@@ -257,6 +257,7 @@ function startLifePanel() {
     personal.hidden = !state.personal;
     ask.hidden = a.location === '尚未入场' || a.request?.status === 'pending';
     const intro = node('div');
+    if(a.localReason)intro.append(node('p','life-local-reason',a.localReason));
     cancel.hidden = a.request?.status !== 'pending' || !state.canCancel;
     if (a.request) intro.append(node('p', '', a.request.report || a.request.delay || '正在打听当地动静…'));
     const rel = a.relations?.player;

@@ -56,7 +56,7 @@ export function lifeWorld(st, rp) {
     actors[n.id] = { ...createActorCard({id:n.id,name:n.name,archetype:n.role}), lifePreset:preset };
     scenes[sc.id] = { ...sc, occupants: [...new Set([...sc.occupants, n.id])] };
   }
-  return { ...st, actors, scenes };
+  return { ...st, actors, scenes, preset };
 }
 
 export function waitingFor(s) {
@@ -105,6 +105,7 @@ export function lifeSnapshot(s, rp, sim) {
       arousal:stock(a,'arousal'), relations:{ player:a.relations.player }, linkedOcId:n?.id || null, skills:a.skills,
       training:trainingStatus(s,a,scene,scope), request:requestView(a.life?.request,scene,s.scenes),
       localScene:scope.open.includes(scene?.id)?scene.id:null, localSteps:a.life?.localSteps || 0,
+      localReason:waitingFor(s) ? scope.reasons[scene?.id] || (scene?'可单独推进':'尚未入场') : '',
       duty:patrolSource(a,{cards,rp,sim}), dutyPlan:a.life?.dutyPlan || null, dutyResult:a.life?.dutyResult || null,
       memories: n ? companionView({...rp, companion:n.name}).history
         .filter(h => h.witness === n.id && h.role === 'narrator' && !h.obsolete)

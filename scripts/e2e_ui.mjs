@@ -1346,6 +1346,8 @@ const VIEWS = {
     const after=await api('GET','/api/studio/state');
     if(after.tick!==before.tick||JSON.stringify(after.activeGamelet)!==JSON.stringify(before.activeGamelet))throw Error('game advanced');
     if(!(await ev(`document.querySelector('.life-entry')?.innerText.includes('本地第 1 步')`)))throw Error('journal missing');
+    const {verifySharedTime}=await import('./shared_time_journey.mjs');
+    await verifySharedTime({api,ev,click,waitFor});
   },
 };
 
