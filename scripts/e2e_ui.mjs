@@ -1421,6 +1421,37 @@ const VIEWS = {
       const proof=await runPlayerJourney({read,perform});if(!proof.ok)throw Error(JSON.stringify(proof));
     }else for(const action of ['询问看法','追问依据'])await perform(action);
   },
+  async testimony(){
+    await api('POST','/api/projects/import',{id:'testimony',name:'证词'});
+    await api('POST','/api/life',{op:'step'});
+    await api('POST','/api/studio/action',{op:'add_belief_slot',actorId:'venti',text:'河水正在上涨',evidenceId:'river'});
+    await send('Page.navigate',{url:`${base}/`});
+    await waitFor(`document.querySelector('#btn-enter-stage')`,'stage');
+    await dismissSplash();await waitFor(`document.querySelector('.ss-tree-item')`,'shell');await openView('play');
+    await ev(`localStorage.setItem('p1_rp_offline_v1','1');document.querySelector('#orange-input').value='你怎么看？'`);
+    await click('#btn-orange-send');
+    const choice=`document.querySelector('#orange-choices button span:last-child')?.innerText`;
+    await waitFor(`${choice}==='追问判断依据'`,'statement');
+    const read=()=>ev(`(()=>{
+      const subjectId=document.querySelector('#orange-text').dataset.statement;
+      const actual=document.querySelector('#orange-text').innerText.match(/已转告/)?.[0]||${choice};
+      return {subjectId,actual,state:JSON.stringify([subjectId,actual,document.querySelector('#orange-choices').innerText])};
+    })()`);
+    const perform=async action=>{
+      const prev=(await read()).actual;
+      await click('#orange-choices button');
+      await waitFor(`!document.querySelector('#btn-orange-send').disabled && ${choice}!==${JSON.stringify(prev)}`,action);
+      if(action==='转告在场者')await waitFor(`document.querySelector('#orange-text').innerText.includes('已转告')`,action);
+    };
+    if(process.env.P1_TESTIMONY_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_TESTIMONY_JOURNEY);
+      const result=await runPlayerJourney({read,perform});if(!result.ok)throw Error(JSON.stringify(result));
+    }else for(const a of ['追问证据','核对来源','转告在场者'])await perform(a);
+    const amber=(await api('GET','/api/studio/state')).actors.find(a=>a.id==='amber');
+    if(!amber.beliefs.suspects.includes('河水正在上涨'))throw Error('missing report');
+    const {verifyAdaptation}=await import('./experience_journey.mjs');
+    await verifyAdaptation({api,ev,click,send,waitFor,base},'已转告','旁白');
+  },
   async world_signals(){
     await api('POST','/api/projects/import',{id:'signals',name:'异地消息'});
     await send('Page.navigate',{url:`${base}/`});

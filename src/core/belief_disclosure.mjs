@@ -25,5 +25,6 @@ export function opinionBeat(studio,audience,action,plan){
   if(!claim)return null;
   if(action==='你是根据什么这样判断的？')return {line:'“这是我自己的判断。要确认，还得核实。”',choices:[]};
   if(!['你怎么看？','说说你的看法','你有什么看法？'].includes(action))return null;
-  return {line:`“依我看，${claim}”`,choices:[{label:'追问判断依据',action:'你是根据什么这样判断的？',delta:{}}]};
+  return {line:`“依我看，${claim}”`,testimony:{actorId:actor.id,text:claim},
+    choices:[{label:'追问判断依据',action:'你是根据什么这样判断的？',delta:{}}]};
 }

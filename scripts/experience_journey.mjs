@@ -21,9 +21,13 @@ export async function verifyExperience({api,ev,click,send,waitFor,base}){
     const {runPlayerJourney}=await import(process.env.P1_EXPERIENCE_JOURNEY);
     const proof=await runPlayerJourney({read,perform});if(!proof.ok)throw Error(JSON.stringify(proof));
   }else{await perform('询问近况');await perform('追问来源');}
+  await verifyAdaptation({api,ev,click,send,waitFor,base},'花语花店','温迪');
+}
+
+export async function verifyAdaptation({api,ev,click,send,waitFor,base},fragment,speaker){
   const history=(await api('GET','/api/rp/state')).state.history;
   const line=history.at(-1);
-  if(line.witness!=='venti'||!line.content.includes('花语花店'))throw Error('wrong witness');
+  if(line.witness!=='venti'||line.speaker!==speaker||!line.content.includes(fragment))throw Error('wrong witness or speaker');
   const original=await api('GET','/api/board');
   const {projectId,preset}=await api('GET','/api/works?catalog=1');
   const {makeBoard}=await import('../src/core/direction.mjs');
@@ -36,7 +40,7 @@ export async function verifyExperience({api,ev,click,send,waitFor,base}){
   await waitFor(`document.querySelector('#status')?.textContent.includes('版本')`,'director',30000);
   await waitFor(`document.querySelectorAll('#cards button').length>=2`,'two shots');
   await click('#turn-lines summary');await click('#read-lines');
-  await waitFor(`document.querySelector('#line-options button')?.innerText.includes('花语花店')`,'line available');
+  await waitFor(`document.querySelector('#line-options button')?.innerText.includes(${JSON.stringify(fragment)})`,'line available');
   await ev(`{const original=window.confirm;try{window.confirm=()=>true;document.querySelector('#line-options button').click()}
     finally{window.confirm=original}}`);
   if(await ev(`document.querySelector('#dialogue').value`)!==line.content)throw Error('line copy failed');

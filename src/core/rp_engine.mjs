@@ -408,6 +408,8 @@ export function applyRpTurn(state, { playerAction = '', delta = {}, turnResult, 
   history.push({
     role: 'narrator', speaker: turnResult.speaker, content: turnResult.narration, witness,
     mode, choices: turnResult.choices || [], scene: turnResult.nextScene || state.scene,
+    ...(mode==='offline_fallback' && turnResult.testimony ? {testimony:turnResult.testimony} : {}),
+    ...(mode==='offline_fallback' && turnResult.statementId ? {statementId:turnResult.statementId} : {}),
     loreIds: loreHits.map((l) => l.id), loreRefs, inventoryDelta, turn: turnNo,
   });
   let daily = state.daily;

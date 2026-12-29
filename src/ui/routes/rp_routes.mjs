@@ -11,6 +11,8 @@ import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { compileStudioSteeringForRp, syncRpTurnIntoStudio } from '../../core/studio_rp_bridge.mjs';
 import { callStructuredLlm } from '../../infrastructure/llm_gateway.mjs';
 
+import {randomUUID} from 'node:crypto';
+import {testimony} from '../../core/testimony.mjs';
 import {opinionBeat} from '../../core/belief_disclosure.mjs';
 import {experienceView,experienceBeat} from '../../core/experience_view.mjs';
 import { storyStyle, chooseStyle } from './story_style.mjs';
@@ -396,10 +398,18 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
     const spCur = getKv('story_process_state') || createStoryProcessState(isDsmp ? 'dsmp_s2' : 'windblume');
     const playerAction = typeof body?.action === 'string' ? body.action.trim() : '';
-    const delta = body?.delta && typeof body.delta === 'object' ? body.delta : {};
+    const {statementTurn,statementActor,statementId:ref,...delta}=body?.delta && typeof body.delta==='object'?body.delta:{};
     // Low-compute deterministic Gear Bus runs BEFORE the LLM so all existing engines co-drive the turn.
     const audience = resolveTurnAudience(cur, playerAction);
     const companionId = companionIdentity(audience);
+    const bound=statementTurn!==undefined || statementActor!==undefined || ref!==undefined;
+    if(bound){
+      const row=cur.history.at(-1);
+      if(!ref || row?.statementId!==ref || !row.testimony || row.turn!==statementTurn || row.testimony.actorId!==statementActor ||
+        !row.choices?.some(c=>c.action===playerAction && c.delta?.statementTurn===statementTurn)){
+        return sendJson(response,409,{ok:false,code:'STALE_RP_TURN'});
+      }
+    }
     const bus = runGearBusTurn({
       rpState: audience,
       simState: simCur,
@@ -458,7 +468,7 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       ? body.llmBaseUrl.replace(/\/+$/, '') : llmBase;
     const llmTimeout = Math.min(30000, Math.max(1000,
       Number(body?.timeoutMs) || Number(process.env.P1_RP_LLM_TIMEOUT_MS) || 4500));
-    if (targetBase && authHdr && body?.offline !== true) {
+    if (!bound && targetBase && authHdr && body?.offline !== true) {
       const extraHeaders = { Authorization: authHdr };
       if (targetBase.includes(':18911')) extraHeaders['x-nt-project'] = String(body?.projectId || 'p1-rp');
       const llmRes = await callStructuredLlm({
@@ -500,10 +510,17 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       if (privateMove) turnResult = {...turnResult,narration:'四周依然如常。',memoryAdd:'',promiseAdd:'',usedLore:[]};
       turnResult = renderLocal(plan,turnResult);
     }
-    const beat=!privateMove && turnResult.speaker===audience.companion &&
-      (experienceBeat(experienceView(studioCur,audience),playerAction,plan) || opinionBeat(studioCur,audience,playerAction,plan));
-    if(beat && mode==='offline_fallback'){
-      turnResult={...turnResult,narration:beat.line,choices:[...beat.choices,...(turnResult.choices||[])].slice(0,4)};
+    const beat=!privateMove && turnResult.speaker===audience.companion && mode==='offline_fallback' &&
+      (bound ? testimony(studioCur,audience,playerAction,plan) :
+        experienceBeat(experienceView(studioCur,audience),playerAction,plan) || opinionBeat(studioCur,audience,playerAction,plan));
+    if(bound && !beat)return sendJson(response,409,{ok:false,code:'STALE_RP_TURN'});
+    if(beat){
+      const statementId=bound?ref:beat.testimony?randomUUID():null;
+      const options=beat.testimony?beat.choices.map(c=>({...c,delta:{...c.delta,
+        statementId,statementTurn:cur.turn+1,statementActor:beat.testimony.actorId}})):beat.choices;
+      turnResult={...turnResult,...(beat.asNarrator?{speaker:'旁白'}:{}),narration:beat.line,
+        choices:[...options,...(turnResult.choices||[])].slice(0,4),...(statementId?{statementId}:{}),
+        ...(beat.testimony?{testimony:beat.testimony}:{})};
     }
     const rawNext = applyRpTurn(cur, { playerAction, delta, turnResult, mode });
     // Guard against LLM returning a scene ID from the wrong preset (e.g. favonius_hq inside dsmp_s2).
@@ -522,7 +539,7 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       return sendJson(response, 409, { ok: false, code: 'STALE_RP_TURN' });
     }
     const before = snapshot(ctx, cur, simCur);
-    const studioSync = syncRpTurnIntoStudio(studioCur, {
+    const studioSync = syncRpTurnIntoStudio(beat?.actors?{...studioCur,actors:beat.actors}:studioCur, {
       rpState: nextState, locations: locs, playerAction:visibleAction,
       delta,
       note: visibleAction || turnResult?.narration?.slice(0, 48) || '',

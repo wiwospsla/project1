@@ -1189,6 +1189,7 @@ function renderLiveOrangeStage(payload, mediaOnly = false) {
   const brand = document.querySelector('.brand-mark');
   if (brand) brand.textContent = isDsmp ? 'DSMP · 第二季' : '风花之刻';
   if ($('orange-text')) {
+    $('orange-text').dataset.statement=st.history?.at(-1)?.statementId || '';
     const nextTxt = turn ? (turn.narration || turn.content || '') : '';
     const presetChanged = twState.lastPreset && twState.lastPreset !== (st.preset || payload?.preset || 'windblume');
     twState.lastPreset = st.preset || payload?.preset || 'windblume';
