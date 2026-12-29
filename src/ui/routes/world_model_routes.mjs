@@ -11,6 +11,7 @@ import { predictHierarchy } from '../../core/timescale_engine.mjs';
 import {createHash} from 'node:crypto';
 import {forecastWorld} from '../../core/world_forecast.mjs';
 import { previewMandate } from '../../core/world_retention.mjs';
+import {institutionContinuity} from '../../core/institution_continuity.mjs';
 import { resolveNorm } from '../../core/world_norms.mjs';
 import {distributionFidelity,normFidelity} from '../../core/world_fidelity.mjs';
 import { applyMacroConstraints } from '../../core/oc_mind_engine.mjs';
@@ -208,6 +209,12 @@ export async function handleWorldModelRoute({ method, pathname, request, respons
     return true;
   }
 
+  if (method === 'POST' && pathname === '/api/world-model/continuity') {
+    const input=await readBody(request);
+    const result=institutionContinuity(getKv('world_sim_plus_state') || createDefaultWorldSim(),input || {});
+    sendJson(response,result.ok?200:400,result);
+    return true;
+  }
   if (method === 'POST' && pathname === '/api/world-model/norm') {
     const {subjectId,action}=await readBody(request);
     const sim=getKv('world_sim_plus_state') || createDefaultWorldSim();

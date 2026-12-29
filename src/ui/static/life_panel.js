@@ -410,7 +410,8 @@ function startLifePanel() {
     picker.replaceChildren();
     profile.replaceChildren();
     columns.hidden = retry.hidden = true;
-    tick.textContent = '';
+    tick.textContent = progress.textContent = '';
+    localStep.hidden = true;
     body.scrollTop = 0;
     lock(true);
     if (!panel.open) panel.showModal();

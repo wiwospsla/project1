@@ -602,6 +602,8 @@ const VIEWS = {
         if((await readRule()).actual!==expected[i])throw Error(action);
       }
     }
+    const {verifyContinuity}=await import('./institution_journey.mjs');
+    await verifyContinuity({api,ev,waitFor,click});
     await performRule('查询自由交易');
     if(!await ev(`document.querySelector('#wm-norm-fidelity')?.innerText.includes('不能据此推定允许')`))throw Error('missing unknown');
     await selectRule('#wm-norm-agency','inst_guild');
@@ -1425,6 +1427,10 @@ const VIEWS = {
   },
 };
 
+// A focused run has a fresh database and cannot overwrite the full-suite receipt.
+const focus=process.argv[2]==='--case' ? process.argv[3] : null;
+if(focus!==null && (!focus || !Object.hasOwn(VIEWS,focus)))throw Error(`Unknown case: ${focus}`);
+const selected=Object.entries(VIEWS).filter(([name])=>focus===null || name===focus);
 const tmp = mkdtempSync(join(tmpdir(), 'p1-e2e-ui-'));
 let app; let proc; let passed = 0;
 try {
@@ -1466,7 +1472,13 @@ try {
   await send('Runtime.enable'); await send('Network.enable'); await send('Page.enable');
   // gallery_director starts in its own document, then enters the main stage for the remaining cases.
 
-  for (const [name, fn] of Object.entries(VIEWS)) {
+  if(focus){
+    await send('Page.navigate',{url:`${base}/`});
+    await waitFor(`document.querySelector('#btn-enter-stage')`,'stage',30000);
+    await dismissSplash();
+    await waitFor(`document.querySelector('.ss-tree-item')`,'shell',30000);
+  }
+  for (const [name, fn] of selected) {
     const before = errors.length;
     try {
       await fn();
@@ -1488,6 +1500,6 @@ try {
   await sleep(300);
   try { rmSync(tmp, { recursive: true, force: true }); } catch { /* profile may be locked */ }
 }
-const total = Object.keys(VIEWS).length;
-console.log(`E2E_UI ${passed}/${total} passed`);
+const total = selected.length;
+console.log(`${focus ? 'FOCUSED_UI '+focus : 'E2E_UI'} ${passed}/${total} passed`);
 process.exit(passed === total && errors.length === 0 ? 0 : 1);

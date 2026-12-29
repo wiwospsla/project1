@@ -674,6 +674,51 @@ function renderWorldModelPanel(panel, head, ctx) {
     agency,activity,check,answer);
   panel.append(rules);
   let normSeq=0;
+  function coverage(subjectId){
+    const box=el('details',{id:'wm-coverage','data-subject':subjectId});
+    const result=el('div',{'aria-live':'polite'});
+    box.append(el('summary',{},'人员变动后，哪些义务还有人承担？'),
+      el('p',{class:'ss-note'},'只读试排班，每人同一班次承担一项。人员覆盖仅核对管辖与条款，意愿、物资和实际履行需另查。'),result);
+    let seq=0;
+    async function trial(changes={}){
+      const current=++seq;
+      result.textContent='核对中…';
+      try{
+        const r=await wmFetch('POST','/api/world-model/continuity',{subjectId,...changes});
+        if(current!==seq)return;
+        if(!r.ok || r.data.subjectId!==subjectId)throw Error();
+        const {members,people,rows,covered,support,absent,deputy,cut}=r.data;
+        const names=new Map(people.map(p=>[p.id,p.label]));
+        const change=(title,key,patch)=>{
+          const b=el('button',{type:'button',class:'ss-btn','data-coverage':key},title);
+          b.onclick=()=>trial({...changes,...patch});return b;
+        };
+        result.replaceChildren(el('strong',{id:'wm-coverage-count'},rows.length?`人员覆盖 ${covered}/${rows.length}`:'未列明履行义务'));
+        for(const row of rows){
+          const gap=row.status==='conflict'?'条款冲突':row.candidates.length?'本班人手不足':'缺少明确承担者';
+          result.append(el('p',{'data-duty':row.action},`${row.action} · ${names.get(row.assigned)||gap}`));
+        }
+        const toggle=(ids,id)=>ids.includes(id)?ids.filter(k=>k!==id):[...ids,id];
+        for(const p of members)result.append(change(`${absent.includes(p.id)?'恢复':'暂离'} · ${p.label}`,'absent',
+          {absent:toggle(absent,p.id)}));
+        const options=people.filter(p=>!members.some(m=>m.id===p.id));
+        if(rows.length && options.length){
+          const select=el('select',{'aria-label':'临时替补',class:'ss-select'});
+          select.add(new Option('不设替补',''));
+          for(const p of options)select.add(new Option(p.label,p.id));
+          select.value=deputy||'';
+          select.onchange=()=>trial({...changes,deputy:select.value||null});
+          result.append(el('div',{},'假设授予临时管辖关系'),select);
+        }
+        if(support.length)result.append(el('div',{},'支援关系只记录协助，授权和供给能力另查。'));
+        for(const edge of support)result.append(change(`${edge.label} · ${edge.available?'支援中':'支援中断'}`,
+          'support',{cut:toggle(cut,edge.id)}));
+        const reset=el('button',{type:'button',class:'ss-btn','data-coverage':'reset'},'恢复原关系');
+        reset.onclick=()=>trial();result.append(reset);
+      }catch{if(current===seq)result.textContent='无法核对当前关系，请重新查询。';}
+    }
+    box.ontoggle=()=>{if(box.open)trial();};return box;
+  }
   async function lookup(){
     const ticket=++normSeq;
     const subjectId=agency.value,action=activity.value;
@@ -694,6 +739,7 @@ function renderWorldModelPanel(panel, head, ctx) {
           micro.status==='match'?'仅凭全局统计无法判断。已回查机构条款，来源与结论一致。':'需要重新核对制度来源。';
         answer.append(el('small',{id:'wm-norm-fidelity'},note));
       }
+      answer.append(coverage(subjectId));
     }catch{if(ticket===normSeq)answer.textContent='无法核对当前条款，请刷新三层总览。';}
   }
   check.onclick=lookup;activity.onchange=agency.onchange=lookup;
