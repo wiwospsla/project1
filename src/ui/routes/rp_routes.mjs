@@ -19,8 +19,10 @@ function topicsFor(studio,rp,project,epoch){
   const scope=[project,epoch,rp.preset||'windblume',rp.turn,rp.scene,studio.studioRev||0];
   const plan=planScene({view:companionView(rp),action:'聊聊近况'});
   if(plan.hidden||plan.declined||plan.signatureIntentNow||plan.phase==='refusal')return [];
-  return publicOpinions(studio,rp,true).map(beat=>({beat,label:beat.label,
-    id:createHash('sha256').update(JSON.stringify([...scope,beat.testimony])).digest('hex')}));
+  const agreements=experienceView(studio,rp).filter(e=>e.kind==='agreement')
+    .map(e=>({label:e.label,line:e.intro,choices:[],record:e}));
+  return [...publicOpinions(studio,rp,true),...agreements].map(beat=>({beat,label:beat.label,
+    id:createHash('sha256').update(JSON.stringify([...scope,beat.testimony??beat.record])).digest('hex')}));
 }
 import {testimony} from '../../core/testimony.mjs';
 import {opinionBeat} from '../../core/belief_disclosure.mjs';

@@ -12,6 +12,21 @@ export function experienceView(studio, audience){
   const actor=cards[0];
   if(actor.lifePreset && actor.lifePreset!==preset)return [];
   const result=[];
+  const inv=actor.life?.invitation;
+  const activity={train_skill:'练习',tend_quiet:'安静坐一会儿'}[inv?.interactionId];
+  const now=studio.lifeTick??studio.tick;
+  if(inv?.id && inv.actorId===actor.id && inv.partnerId==='player' && typeof activity==='string' &&
+    Number.isSafeInteger(inv.agreed) && inv.agreed>=0 && inv.agreed<=now && Number.isSafeInteger(inv.due) && inv.due>inv.agreed){
+    const closed=Number.isSafeInteger(inv.answered) && inv.answered<=studio.tick && inv.answered>=inv.agreed;
+    const phase=inv.status==='booked'?'booked':closed && inv.status==='cancelled'?'cancelled':
+      closed && inv.status==='accepted' && now>=inv.due?'fulfilled':null;
+    if(phase){
+      const line={booked:`我们约好一起${activity}，尚未赴约。${now>=inv.due?'时间到了，等你确认。':`约在生活第 ${inv.due} 步。`}`,
+        cancelled:`我们一起${activity}的约定已取消。`,fulfilled:`我们都已赴约，一起${activity}了。`}[phase];
+      result.push({kind:'agreement',phase,witness,preset,id:inv.id,tick:inv.answered??inv.offered,
+        fact:line,label:'聊聊我们的约定',intro:`“${line}”`});
+    }
+  }
   const {suspicions}=spokenBeliefs(actor);
   const report=actor.heard?.findLast(r=>r.viaPlayer && r.statementId && r.speaker && r.preset===preset &&
     r.tick<=studio.tick && suspicions.includes(r.text) && !actor.beliefs.knows.includes(r.text));
@@ -38,7 +53,7 @@ export function experienceView(studio, audience){
 
 export function experienceBeat(records,action,plan){
   if(plan.hidden||plan.declined||plan.signatureIntentNow||plan.phase==='refusal')return null;
-  const direct=records.filter(e=>e.kind!=='report');
+  const direct=records.filter(e=>e.action && e.reply);
   const reply=direct.find(e=>e.action===action);
   if(reply)return {record:reply,line:reply.reply,choices:[]};
   const heard=records.find(e=>e.kind==='report');

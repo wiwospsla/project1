@@ -1351,6 +1351,10 @@ const VIEWS = {
       } finally {await ev('if(window.realFetch)window.fetch=window.realFetch;void 0');}
     } finally {await ev('window.peer?.close()');}
   },
+  async agreement_view(){
+    const {verifyAgreement}=await import('./agreement_journey.mjs');
+    await verifyAgreement({api,ev,send,click,waitFor,base,openView,dismissSplash});
+  },
   async shared_plan(){
     const {verifySharedPlan}=await import('./shared_plan_journey.mjs');
     await verifySharedPlan({api,ev,send,click,waitFor,base,openView,dismissSplash});
