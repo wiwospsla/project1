@@ -5,10 +5,22 @@ export function canTell(actor,text,listenerId=null){
   return rule.scope==='public'||(rule.scope==='recipient' && !!listenerId && listenerId===rule.recipientId);
 }
 
-const titleFor=(actor,text)=>actor.beliefs?.topicTitles?.find(t=>t.text===text)?.title;
+// No entry means ordinary speech. A damaged entry must never fall back to its hidden text.
+function titleFor(actor,text){
+  const entries=actor.beliefs?.topicTitles;
+  if(entries===undefined)return undefined;
+  if(!Array.isArray(entries))return null;
+  const matching=entries.filter(t=>t?.text===text);
+  if(!matching.length)return undefined;
+  const title=matching[0].title;
+  return matching.length===1 && typeof title==='string' && title.trim() ? title.trim() : null;
+}
 
 export function spokenBeliefs(actor,listenerId=null,{includeTopics=false}={}){
-  const visible=key=>(actor.beliefs?.[key]||[]).filter(text=>canTell(actor,text,listenerId) && (includeTopics||!titleFor(actor,text)));
+  const visible=key=>(actor.beliefs?.[key]||[]).filter(text=>{
+    const title=titleFor(actor,text);
+    return canTell(actor,text,listenerId) && (title===undefined || (includeTopics && title!==null));
+  });
   const beliefs=[...new Set([...visible('knows'),...visible('misreads')])];
   return {beliefs,suspicions:visible('suspects')};
 }

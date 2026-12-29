@@ -109,3 +109,50 @@ test('a scheduled training step defers the invitation to the next idle step',()=
   assert.equal(life(one).invitation.status,'open');
   assert.equal(life(one).invitation.interactionId,'tend_quiet');
 });
+test('answering over HTTP needs the current revision and epoch, reload keeps the invite for one accept',async t=>{
+  const {mkdtempSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {createMondstadtRpgServer}=await import('../src/ui/mondstadt_rpg_server.mjs');
+  const dir=mkdtempSync(join(tmpdir(),'p1-invite-'));
+  const app=createMondstadtRpgServer({configDir:join(dir,'config'),configPath:join(dir,'config/app.json'),
+    dbPath:join(dir,'db.sqlite'),assetsDir:join(dir,'assets'),dataPath:join(dir,'user.json')});
+  t.after(async()=>{await app.stop();rmSync(dir,{recursive:true,force:true});});
+  const {port}=await app.start(0,'127.0.0.1');
+  async function api(path,body,status=200){
+    const r=await fetch(`http://127.0.0.1:${port}/api/${path}`,body&&{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const result=await r.json();assert.equal(r.status,status,result.code);
+    if(path==='life' && r.ok){
+      result.studioRev=Number(r.headers.get('X-P1-Life-Revision'));
+      result.epoch=r.headers.get('X-P1-Life-Epoch');
+    }
+    return result;
+  }
+  const venti=view=>view.actors.find(a=>a.id==='venti');
+  await api('life',{op:'interact',actorId:'venti',interactionId:'tend_quiet'});
+  const opened=await api('life',{op:'step'});
+  const invitation=venti(opened).invitation;
+  assert.equal(invitation.status,'open');
+  assert.ok(invitation.id);
+  assert.ok(Number.isInteger(opened.studioRev));
+  assert.ok(opened.epoch);
+  const oldEpoch=opened.epoch,{projectId,preset}=opened;
+  await api('rp/save-slot',{slot:1});
+  await api('rp/load-slot',{slot:1});
+  const loaded=await api('life');
+  assert.equal(venti(loaded).invitation.id,invitation.id);
+  assert.equal(venti(loaded).invitation.status,'open');
+  assert.notEqual(loaded.epoch,oldEpoch);
+  const answer={op:'answerInvite',actorId:'venti',inviteId:invitation.id,accept:true,projectId,preset};
+  const stale=await api('life',{...answer,expectedRev:loaded.studioRev,epoch:oldEpoch},409);
+  assert.equal(stale.code,'STALE_INVITATION');
+  const kept=await api('life');
+  assert.equal(venti(kept).invitation.status,'open');
+  assert.equal(venti(kept).activity,venti(loaded).activity);
+  const accepted=await api('life',{...answer,expectedRev:kept.studioRev,epoch:kept.epoch});
+  assert.equal(venti(accepted).invitation.status,'accepted');
+  assert.equal(venti(accepted).activity,'安静陪坐');
+  const replay=await api('life',{...answer,expectedRev:accepted.studioRev,epoch:accepted.epoch},409);
+  assert.equal(replay.code,'STALE_INVITATION');
+});
