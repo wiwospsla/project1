@@ -346,6 +346,7 @@
         }
         if (data.policies) body.append(policyEditor(s));
         if (s.cardId && data.sharedResources) body.append(resourceEditor(s));
+        if (s.cardId && data.sceneSignals) body.append(signalEditor(s));
       } else if (s.kind === 'actor') body.append(mediaCard('image', s.portrait, s.portraitFrom));
       if (s.links?.length) {
         const links = el('div', 'sp-row');
@@ -366,6 +367,34 @@
           body.append(line);
         }
       }
+    }
+    function signalEditor(s) {
+      const box=el('details','sp-usages sp-signals');
+      box.append(el('summary','','跨地点预警'),el('p','','以全局生活推进计时。到达时通知当地在场人物，局部推进不会加速送达。'));
+      const peers=data.subjects.filter(p=>p.kind==='scene' && p.cardId && p.cardId!==s.cardId);
+      const destination=el('select');destination.setAttribute('aria-label','预警目的地');
+      for(const p of peers)destination.add(new Option(p.name,p.cardId));
+      for(const m of data.sceneSignals.filter(m=>m.from===s.cardId)){
+        box.append(el('p','sp-pending',`发往${peers.find(p=>p.cardId===m.to)?.name || '待恢复地点'} · 还需 ${m.remaining} 刻`));
+      }
+      for(const m of data.signalHistory.filter(m=>m.to===s.cardId).slice(-4)){
+        box.append(el('p','',`第 ${m.received} 刻收到来自${m.source}的预警`));
+      }
+      const delay=el('input');delay.type='number';delay.min='1';delay.max='30';delay.value='2';delay.setAttribute('aria-label','送达所需刻数');
+      if(peers.length)box.append(destination,el('small','','送达所需刻数（1–30）'),delay,button('发出预警','send-warning',async()=>{
+        if(saving || draft)return notice('请先保存或取消素材修改。',true);
+        if(!delay.value || !delay.reportValidity())return;
+        saving=head.inert=layout.inert=true;
+        try{
+          data=await request({...selection,expectedRev:data.studioRev,preset:data.preset,projectId:data.projectId,
+            sendWarning:{to:destination.value,delay:Number(delay.value)}});
+          renderDetail();body.querySelector('.sp-signals').open=true;emit('p1:studio-changed');
+          notice('预警已发出。');
+        }catch(e){notice(e.message,true);}
+        finally{saving=head.inert=layout.inert=false;}
+      }));
+      else box.append(el('p','','请先创建另一张地点卡。'));
+      return box;
     }
     function resourceEditor(s) {
       const box=el('details','sp-usages sp-resource');

@@ -257,6 +257,10 @@ function startLifePanel() {
     personal.hidden = !state.personal;
     ask.hidden = a.location === '尚未入场' || a.request?.status === 'pending';
     const intro = node('div');
+    if(a.notice){
+      intro.append(node('p','life-notice',a.notice.received===state.tick?'收到异地预警':a.notice.responded?'预警已处理':'已收到预警，保留原安排'));
+      intro.append(node('small','',`第 ${a.notice.received} 刻 · 来自${a.notice.source}`));
+    }
     if(a.localReason)intro.append(node('p','life-local-reason',a.localReason));
     cancel.hidden = a.request?.status !== 'pending' || !state.canCancel;
     if (a.request) intro.append(node('p', '', a.request.report || a.request.delay || '正在打听当地动静…'));

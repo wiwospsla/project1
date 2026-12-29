@@ -1,5 +1,6 @@
 import { createActorCard, createSceneCard, interactWithActor, SOLO_INTERACTION_CATALOG } from './entity_cards.mjs';
 import { injectPulse, stepTimescale } from './timescale_engine.mjs';
+import {advanceSignals} from './scene_signals.mjs';
 import { lifeScope } from './life_scope.mjs';
 import { matchIdentity } from './actor_identity.mjs';
 import { resolveDuty, reviewDuty } from './world_norms.mjs';
@@ -106,6 +107,7 @@ export function lifeSnapshot(s, rp, sim) {
       training:trainingStatus(s,a,scene,scope), request:requestView(a.life?.request,scene,s.scenes),
       localScene:scope.open.includes(scene?.id)?scene.id:null, localSteps:a.life?.localSteps || 0,
       localReason:waitingFor(s) ? scope.reasons[scene?.id] || (scene?'可单独推进':'尚未入场') : '',
+      notice:a.life?.notice || null,
       duty:patrolSource(a,{cards,rp,sim}), dutyPlan:a.life?.dutyPlan || null, dutyResult:a.life?.dutyResult || null,
       memories: n ? companionView({...rp, companion:n.name}).history
         .filter(h => h.witness === n.id && h.role === 'narrator' && !h.obsolete)
@@ -180,12 +182,14 @@ export function lifeAction(state, body, context={}) {
   }
   if (!local && waitingFor(state)) return {ok:false,code:'AWAIT_PLAYER'};
   const tick = state.tick + Number(!local);
+  const {cube,arrivals}=local?{cube:state.cube,arrivals:new Map()}:advanceSignals(state);
   const actors = {...state.actors};
   const scenes = {...state.scenes};
   for (const sc of Object.values(scenes)) {
     if(local && sc.id!==body.sceneId)continue;
     let dyn = sc.dynamics;
-    const alert = stock(sc,'alertLevel') >= 60 || stock(sc,'noise') >= 65;
+    const messages=arrivals.get(sc.id) || [];
+    const alert = messages.length>0 || stock(sc,'alertLevel') >= 60 || stock(sc,'noise') >= 65;
     for (const id of sc.occupants) {
       const card = actors[id];
       if (!card || (!local && card.life?.lastTick === tick)) continue;
@@ -199,7 +203,8 @@ export function lifeAction(state, body, context={}) {
       const routine = routines.find(([pattern]) => pattern.test(card.archetype));
       const schedule = routine?.[1] || ['work','train','observe','rest'];
       const job = tired ? 'rest' : plan !== 'auto' ? plan : alert ? 'observe' : schedule[(tick + localSteps - 1) % schedule.length];
-      const reason = tired ? '体力不足，先缓一缓' : plan !== 'auto' ? '照你的安排' : alert ? '周围动静引起注意' : '按自己的节奏';
+      const reason = tired ? '体力不足，先缓一缓' : plan !== 'auto' ? '照你的安排'
+        : messages.length ? '收到异地预警，查看现场' : alert ? '周围动静引起注意' : '按自己的节奏';
       const [label, fatigue, tension, gain] = jobs[job];
       let d = change(card.dynamics,id,'fatigue',fatigue);
       d = change(d,id,'arousal',tension);
@@ -215,6 +220,11 @@ export function lifeAction(state, body, context={}) {
         entry = `委托回报 · ${request.report}`;
       }
       const dutyPatch={};
+      if(messages.length){
+        const {source,from,received,id:signalId}=messages.at(-1);
+        dutyPatch.notice={source,from,received,signalId,responded:job==='observe' && plan==='auto'};
+        entry+=` · 预警来自${messages.map(m=>m.source).join('、')}`;
+      }
       if (pending && (patrol || review==='withdrawn')) {
         dutyPatch.dutyPlan=null;
         dutyPatch.dutyResult={...pending,status:patrol?'done':'withdrawn',tick,sceneId:sc.id};
@@ -234,6 +244,6 @@ export function lifeAction(state, body, context={}) {
     scenes[sc.id] = tickSceneBackground({...sc,dynamics:dyn},1);
   }
   if(local)return {ok:true,state:{...state,actors,scenes}};
-  const rt = runCubeRuntimeTick({...state,tick,actors,scenes,activeActorId:'__unbound_actor__',activeSceneId:'__unbound_scene__'});
+  const rt = runCubeRuntimeTick({...state,cube,tick,actors,scenes,activeActorId:'__unbound_actor__',activeSceneId:'__unbound_scene__'});
   return {ok:true,state:{...rt.state,activeActorId:state.activeActorId,activeSceneId:state.activeSceneId}};
 }

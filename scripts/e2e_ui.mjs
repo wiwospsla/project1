@@ -1349,6 +1349,44 @@ const VIEWS = {
     const {verifySharedTime}=await import('./shared_time_journey.mjs');
     await verifySharedTime({api,ev,click,waitFor});
   },
+  async world_signals(){
+    await api('POST','/api/projects/import',{id:'signals',name:'异地消息'});
+    await send('Page.navigate',{url:`${base}/`});
+    await waitFor(`document.querySelector('#btn-enter-stage')`,'stage');
+    await dismissSplash();
+    await waitFor(`document.querySelector('.ss-tree-item')`, 'shell');
+    await openView('play');
+    await click('.ss-topbar [data-ss-subjects]');
+    const source='#subject-panel [data-action="select"][data-id="floral_whisper"]';
+    await waitFor(`!!document.querySelector('${source}')`, 'warning source');await click(source);
+    await click('.sp-signals summary');
+    await ev(`document.querySelector('.sp-signals select').value='windblume_plaza'`);
+    await click('[data-action="send-warning"]');
+    await waitFor(`document.querySelector('.sp-pending')?.innerText.includes('还需 2 刻')`, 'in transit');
+    await click('#subject-panel [data-action="close"]');await click('#orange-speaker');
+    await waitFor(`document.querySelector('#life-panel[open] .life-profile strong')`, 'receiver');
+    const read=()=>ev(`(()=>{
+      const p=document.querySelector('#life-panel');
+      const subjectId=p.querySelector('select[aria-label="切换人物"]').value;
+      const actual=p.querySelector('.life-notice')?.innerText || p.querySelector('.life-profile strong').innerText.split(' · ')[0];
+      return {subjectId,state:JSON.stringify([p.querySelector('.life-clock').innerText,p.querySelector('.life-profile').innerText]),actual};
+    })()`);
+    const perform=async action=>{
+      await click('#life-step');await waitFor(`!document.querySelector('#life-step').disabled`,action);
+      if(action==='等待第二刻' && !await ev(`document.querySelector('.life-entry').innerText.includes('预警来自花语花店') &&
+        document.querySelector('.life-profile strong').innerText==='留意周围'`))throw Error('wrong receiver response');
+    };
+    if(process.env.P1_SIGNALS_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_SIGNALS_JOURNEY);
+      const receipt=await runPlayerJourney({read,perform});
+      if(!receipt.ok)throw Error(JSON.stringify(receipt));
+    }else{
+      for(const [action,expected] of [['等待第一刻','练习'],['等待第二刻','收到异地预警'],['继续生活','预警已处理']]){
+        await perform(action);if((await read()).actual!==expected)throw Error('warning '+action);
+      }
+    }
+    if((await api('GET','/api/subjects')).signalHistory.length!==1)throw Error('duplicate warning');
+  },
 };
 
 const tmp = mkdtempSync(join(tmpdir(), 'p1-e2e-ui-'));

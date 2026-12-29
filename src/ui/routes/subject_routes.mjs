@@ -1,3 +1,5 @@
+import {randomUUID} from 'node:crypto';
+import {dispatchSignal} from '../../core/scene_signals.mjs';
 import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { createRpWorldState } from '../../core/rp_engine.mjs';
 import { indexSubjects, mediaKey, timeSlots } from '../../core/subject_index.mjs';
@@ -19,6 +21,8 @@ export async function handleSubjects({method,pathname,request,response,ctx}) {
   const preset = rp.preset || 'windblume';
   const view = state => ({ok:true,studioRev:state.studioRev || 0,...indexSubjects(state,rp,ctx.getAssetSlots(),ctx.portraitSlotFor),
     projectId:ctx.getKv('rp_projects_index')?.activeId || 'default',preset,
+    sceneSignals:(state.cube?.sceneSignals||[]).filter(m=>m.preset===preset),
+    signalHistory:(state.cube?.signalHistory||[]).filter(m=>m.preset===preset),
     sharedResources:(state.cube?.sharedResources || []).filter(link=>link.preset===preset),
     policies:INFLUENCE_TEMPLATES.map(({id,label})=>({id,label})),
     enabledRules:(state.cube?.influences || []).filter(r=>r.preset===preset && r.enabled).map(r=>r.id),
@@ -30,6 +34,22 @@ export async function handleSubjects({method,pathname,request,response,ctx}) {
   if (body.expectedRev !== rev && !backgroundOnly) return send(409,{ok:false,code:'STALE_STUDIO_REV'});
   const {kind,id,channel,slot} = body;
   const row = view(st).subjects.find(s => s.id === id && s.kind === kind);
+  if (body.sendWarning) {
+    const {to,delay}=body.sendWarning;
+    if(body.projectId!==(ctx.getKv('rp_projects_index')?.activeId || 'default') || body.preset!==preset || body.expectedRev!==rev){
+      return send(409,{ok:false,code:'STALE_SIGNAL'});
+    }
+    if(kind!=='scene'||!row?.cardId)return send(400,{ok:false,code:'INVALID_ORIGIN'});
+    const queued=dispatchSignal(lifeWorld(st,rp),{from:row.cardId,to,delay,id:randomUUID()});
+    if(!queued.ok)return send(400,queued);
+    const next={...st,cube:queued.state.cube,studioRev:rev+1};
+    ctx.transaction(()=>{
+      const rec=recordHistoryStep(normalizeHistory(ctx.getKv('unified_studio_history')),st,next,{label:'scene_signal'});
+      ctx.setKv('unified_studio_state',next);
+      ctx.setKv('unified_studio_history',rec.history);
+    });
+    return send(200,view(next));
+  }
   if (body.resourceLink) {
     const {peer,enabled,label}=body.resourceLink;
     const projectId=ctx.getKv('rp_projects_index')?.activeId || 'default';
