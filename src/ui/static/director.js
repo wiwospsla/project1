@@ -1,4 +1,4 @@
-import { makeBoard, editBoard, sampleBoard, playbackManifest } from '/core/direction.mjs';
+import { makeBoard, editBoard, sampleBoard, playbackManifest, storyLinks, unreachableShots } from '/core/direction.mjs';
 
 const $ = id => document.getElementById(id);
 const cameras = new Map(Object.entries({portrait:'立绘',wide:'全景',medium:'中景',close:'近景',panel:'分格',detail:'特写'}));
@@ -276,6 +276,87 @@ function draw(index = 0, keepTime = false) {
   if (keepTime) transport.refresh();
   else transport.seek(target);
 }
+const mapDialog=$('story-map');
+let mapIndex=0,mapUndo=[],trail=[];
+function mapEdit(from,to,remove=false){
+  const r=editBoard(board,{type:'story-link',from,to,remove});
+  if(!r.ok){$('map-msg').textContent=({locked:'请先解锁连线两端的镜头。',duplicate:'这条连接已经存在。'})[r.code]||'请选择不同的镜头。';return;}
+  mapUndo.push(board);if(mapUndo.length>50)mapUndo.shift();
+  board=r.board;dirty();trail=[mapIndex];paintMap();
+}
+function paintMap(){
+  const shots=board.shots,links=storyLinks(board),at=shots[mapIndex];
+  const ids=new Map(shots.map((s,i)=>[s.id,i]));
+  const outs=links.filter(e=>e.from===at.id),ins=links.filter(e=>e.to===at.id);
+  const space=$('map-space'),info=$('map-info'),picker=$('map-target');
+  const last=picker.value;
+  const isolated=new Set(unreachableShots(board));
+  const positions=shots.map((s,i)=>[24+i*210,50+(i%3===1?104:0)]);
+  const layer=node('div','');layer.style.cssText=`width:${shots.length*210+24}px;height:290px`;
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('width','100%');svg.setAttribute('height','100%');layer.append(svg);
+  for(const [key,color] of [['out','#9bf1ca'],['in','#ffca77'],['other','#7397b9']]){
+    const arrow=document.createElementNS(svg.namespaceURI,'marker');
+    for(const [name,value] of Object.entries({id:`story-${key}`,orient:'auto',refX:9,refY:5,markerWidth:10,markerHeight:10,markerUnits:'userSpaceOnUse'}))arrow.setAttribute(name,value);
+    const tip=document.createElementNS(svg.namespaceURI,'path');
+    tip.setAttribute('d','M0 0 L10 5 L0 10 Z');tip.setAttribute('fill',color);arrow.append(tip);svg.append(arrow);
+  }
+  for(const edge of links){
+    const i=ids.get(edge.from),j=ids.get(edge.to),[x,y]=positions[i],[u,v]=positions[j];
+    const line=document.createElementNS(svg.namespaceURI,'path');
+    const tint=i===mapIndex?'#9bf1ca':j===mapIndex?'#ffca77':'#52718a';
+    const a=x+76,b=u+76,mid=i<j?8:278;
+    const start=i<j?y:y+74,end=i<j?v-2:v+76;
+    line.setAttribute('d',`M${a} ${start} C${a} ${mid} ${b} ${mid} ${b} ${end}`);
+    line.setAttribute('marker-end',`url(#story-${i===mapIndex?'out':j===mapIndex?'in':'other'})`);
+    line.setAttribute('stroke',tint);line.setAttribute('fill','none');line.setAttribute('stroke-width',i===mapIndex||j===mapIndex?'3':'1.5');
+    svg.append(line);
+  }
+  const go=i=>{mapIndex=i;trail.push(i);paintMap();};
+  const title=i=>`${i+1} · ${shots[i].speaker||'旁白'} · ${shots[i].text.slice(0,16)}`;
+  picker.replaceChildren();
+  shots.forEach((s,i)=>{
+    const b=node('button','');b.type='button';b.dataset.star=s.id;
+    b.style.left=positions[i][0]+'px';b.style.top=positions[i][1]+'px';
+    b.setAttribute('aria-pressed',String(i===mapIndex));b.title=title(i);
+    if(isolated.has(s.id))b.dataset.isolated='true';
+    b.append(node('small',`${isolated.has(s.id)?'断线 · ':''}${s.locked?'锁定 · ':''}${i+1}  ${s.speaker||'旁白'}`),node('span',s.text.slice(0,10)));
+    b.onclick=()=>{trail=[i];mapIndex=i;paintMap();};layer.append(b);
+    if(i!==mapIndex)picker.add(new Option(title(i),s.id));
+  });
+  space.replaceChildren(layer);space.scrollLeft=Math.max(0,positions[mapIndex][0]-space.clientWidth/2+76);
+  if(ids.has(last)&&last!==at.id)picker.value=last;
+  const count=node('strong',`${outs.length} 条去向`);count.id='map-count';
+  info.replaceChildren(count,node('p',`${mapIndex+1} · ${at.speaker||'旁白'}　${at.text}`));
+  for(const [label,edges,out] of [['来路',ins,false],['试走',outs,true]]){
+    const row=node('div','');row.className='row';row.append(node('small',label));
+    for(const {from,to} of edges){
+      const i=ids.get(out?to:from),b=node('button',title(i)),cut=node('button','断开');
+      b.dataset.route=out?to:from;b.onclick=()=>go(i);cut.onclick=()=>mapEdit(from,to,true);
+      cut.disabled=at.locked||shots[i].locked;cut.setAttribute('aria-label',`断开 ${ids.get(from)+1} 到 ${ids.get(to)+1}`);
+      const group=node('div','');group.append(b,cut);row.append(group);
+    }
+    if(!edges.length)row.append(node('small',out?'这里是终点':'没有上游'));
+    info.append(row);
+  }
+  const missing=[...isolated].map(id=>ids.get(id)+1);
+  $('map-msg').textContent='路径　'+trail.slice(-24).map(i=>i+1).join(' → ')+
+    (missing.length?`　从起点不可达 ${missing.length} 镜 · ${missing.slice(0,12).join('、')}${missing.length>12?'…':''}`:'　全部可达');
+  $('map-undo').disabled=!mapUndo.length;
+  $('map-add').disabled=$('map-in').disabled=!!at.locked||shots.length<2;
+  $('map-add').onclick=()=>mapEdit(at.id,picker.value);
+  $('map-in').onclick=()=>mapEdit(picker.value,at.id);
+}
+$('map-open').onclick=()=>{
+  if(!board.shots.length)return notice('请先生成镜头卡。');
+  transport.pause();mapIndex=Math.max(0,selected);trail=[mapIndex];mapUndo=[];
+  mapDialog.showModal();paintMap();
+};
+$('map-home').onclick=()=>{mapIndex=0;trail=[0];paintMap();};
+$('map-undo').onclick=()=>{if(mapUndo.length){board=mapUndo.pop();dirty();trail=[mapIndex];paintMap();}};
+$('map-close').onclick=()=>mapDialog.close();
+$('map-jump').onclick=()=>{mapDialog.close();draw(mapIndex);$('dialogue').focus();};
+mapDialog.onclose=()=>{mapUndo=[];};
 function change(op) {
   const id = current()?.id;
   const result = editBoard(board,{id,...op});

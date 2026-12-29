@@ -27,7 +27,13 @@
 <div id="notice" role="alert" hidden></div>
 <div id="conflict" hidden>服务器版本有变化。请先导出本地作品，再读取新版。 <button id="reload">读取新版</button></div>
 <main inert>
-<section class="script"><div class="row"><h2>剧本</h2><button id="example">填入示例</button></div>
+<section class="script"><div class="row"><h2>剧本</h2><button id="example">填入示例</button><button id="map-open">✧ 故事星图</button></div>
+<dialog id="story-map" aria-label="故事星图">
+<div class="row"><h2>故事星图</h2><button id="map-home">回到起点</button><button id="map-undo">撤销连线</button><button id="map-close">返回分镜</button></div>
+<p>选中一镜查看上下游。连线只用于剧本试走，成片沿用分镜顺序。返回后点「保存作品」保存连线。</p>
+<div id="map-space"></div><div id="map-info"></div>
+<div class="row"><select id="map-target" aria-label="选择连接镜头"></select><button id="map-add">添加去向</button><button id="map-in">添加来路</button><button id="map-jump">编辑此镜</button></div>
+<p id="map-msg" role="status"></p></dialog>
 <textarea id="text" maxlength="100000" rows="6" aria-label="剧本文本" placeholder="每行写一句，例如：&#10;舟（挥手）：明天见！[等待]"></textarea>
 <small>按标点拆镜，句末加 [等待] 可停住。重新生成会替换整份分镜。</small>
 <div id="styles" aria-label="演出风格"><button data-style="vn">视觉小说</button><button data-style="film">电影</button><button data-style="comic">漫画</button></div>

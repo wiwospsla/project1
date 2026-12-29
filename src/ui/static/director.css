@@ -9,6 +9,22 @@ h2{font-size:15px}
 nav{margin-left:auto}
 #works:not([hidden]){display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
 #work-list{width:auto;flex:1 1 130px;min-width:0;max-width:460px}
+#story-map{width:min(1140px,96vw);max-height:94dvh;color:var(--ink);background:#101d29;border:1px solid #507182;border-radius:16px;padding:20px}
+#story-map::backdrop{background:#030913ba}
+#map-space{overflow:auto;max-height:48dvh;border:1px solid #354b5f;border-radius:12px;background:radial-gradient(circle,#35546c 1px,transparent 1px) 0 0/28px 28px,linear-gradient(145deg,#14283b,#08121d)}
+#map-space>div{position:relative;isolation:isolate}
+#map-space svg{position:absolute;inset:0;pointer-events:none}
+#map-space button{position:absolute;width:152px;height:74px;overflow:hidden;text-align:left;background:#192d41;border:1px solid #53728c;box-shadow:0 3px 16px #0005}
+#map-space button[aria-pressed=true]{background:#19463e;color:#dcffed;border-color:#a8dfca;box-shadow:0 0 28px #4cc9a441}
+#map-space button small{display:block;color:#e9c183}
+#map-space button[data-isolated]{border:2px dashed #f7a682}
+#map-info button{white-space:normal;overflow-wrap:anywhere}
+#map-info .row>div{min-width:0;max-width:100%}
+#map-info{margin:12px 0;overflow-wrap:anywhere}
+#map-info p{white-space:pre-wrap;max-height:16vh;overflow:auto}
+#map-info .row{margin:.5em 0}
+#map-target{max-width:100%;width:auto;flex:1;min-width:140px}
+#map-msg{color:#efcd90}
 #copy-dialog{max-width:min(400px,92vw);border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--ink)}
 #copy-dialog h2{margin-bottom:12px}
 #copy-dialog::backdrop{background:#0009}

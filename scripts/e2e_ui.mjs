@@ -1587,6 +1587,10 @@ const VIEWS = {
     const {verifyAdaptation}=await import('./experience_journey.mjs');
     await verifyAdaptation({api,ev,click,send,waitFor,base},'就说到这里','温迪');
   },
+  async story_map(){
+    const {verifyStoryMap}=await import('./story_map_journey.mjs');
+    await verifyStoryMap({api,ev,send,click,waitFor,base});
+  },
   async gallery_live(){
     const {verifyGalleryLive}=await import('./gallery_live_journey.mjs');
     await verifyGalleryLive({api,ev,click,send,waitFor,base});
@@ -1660,14 +1664,18 @@ const groups=[all.slice(0,split),all.slice(split)];
 const shard=process.argv[2]==='--group'?Number(process.argv[3]):null;
 if(focus===null && shard===null && !process.env.P1_UI_SERIAL){
   const started=Date.now();
-  const ok=await Promise.all(groups.map((cases,index)=>new Promise(resolve=>{
-    const child=spawn(process.execPath,[process.argv[1],'--group',String(index)],{stdio:'inherit'});
-    child.once('error',err=>{console.error(err.message);resolve(false);});
+  const first=Promise.withResolvers();
+  const ok=await Promise.all(groups.map((cases,index)=>(index?first.promise:Promise.resolve()).then(()=>new Promise(resolve=>{
+    const child=spawn(process.execPath,[process.argv[1],'--group',String(index)],{
+      stdio:index?'inherit':['inherit','inherit','inherit','ipc']});
+    if(!index)child.once('message',()=>first.resolve());
+    child.once('error',err=>{first.resolve();console.error(err.message);resolve(false);});
     child.once('exit',code=>{
+      first.resolve();
       console.log(`UI group ${index} · ${cases.length} cases · ${Date.now()-started}ms · exit ${code}`);
       resolve(code===0);
     });
-  })));
+  }))));
   console.log(`E2E_UI ${ok.every(Boolean)?`${all.length}/${all.length} passed`:'failed'} · ${Date.now()-started}ms`);
   process.exit(ok.every(Boolean)?0:1);
 }
@@ -1712,7 +1720,17 @@ try {
     }
   };
   await send('Runtime.enable'); await send('Network.enable'); await send('Page.enable');
-  // gallery_director starts in its own document, then enters the main stage for the remaining cases.
+  // A fresh Edge profile can block its first synchronous storage read for tens of seconds.
+  // Check isolation on a non-UI document; never seed app state or extend case deadlines.
+  const profileStart = performance.now();
+  const health = `${base}/api/health`;
+  await send('Page.navigate', {url: health});
+  await waitFor(`location.href === ${JSON.stringify(health)} && document.readyState === 'complete'`, 'profile origin');
+  const storage = await sendCdp(ws, pending, ++seq, 'Runtime.evaluate', {
+    expression: 'localStorage.length === 0 && sessionStorage.length === 0', returnByValue: true,
+  }, 60000);
+  if (storage.result?.value !== true || errors.length) throw Error(`Edge profile not clean: ${errors.join('; ')}`);
+  console.log(`UI_PROFILE_READY ${Math.round(performance.now()-profileStart)}ms`);
 
   if(focus){
     await send('Page.navigate',{url:`${base}/`});
@@ -1721,6 +1739,8 @@ try {
     await waitFor(`document.querySelector('.ss-tree-item')`,'shell',30000);
   }
   for (const [name, fn] of selected) {
+    const started=performance.now();
+    console.log(`UI_START ${name}`);
     const before = errors.length;
     try {
       await fn();
@@ -1730,6 +1750,8 @@ try {
       passed++; console.log(`PASS ${name}`);
     } catch (e) { console.log(`FAIL ${name}: ${e.message}`); }
     finally {
+      console.log(`UI_END ${name} ${Math.round(performance.now()-started)}`);
+      if(shard===0 && name===selected[0][0] && process.connected)process.send('first-case-finished');
       if (name === 'actor_link') await ev(`document.querySelector('#other-editor')?.remove()`);
     }
   }

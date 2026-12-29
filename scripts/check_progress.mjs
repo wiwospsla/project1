@@ -98,6 +98,16 @@ function main(mode) {
       timeout: name === 'browser' ? 300000 : 600000,
       env: { ...process.env, P1_E2E_REQUIRE: '1', P1_SHOT_DIR: dir } });
     const output = [r.stdout, r.stderr, r.error?.message].filter(Boolean).join('\n');
+    if(name==='browser'){
+      const running=new Set(),times=[];
+      for(const [,event,view,ms] of output.matchAll(/^UI_(START|END) (\w+)(?: (\d+))?/gm)){
+        if(event==='START')running.add(view);
+        else {running.delete(view);times.push({view,ms:Number(ms)});}
+      }
+      step.slowest=times.sort((a,b)=>b.ms-a.ms).slice(0,5);
+      step.incomplete=[...running];
+      console.log('UI slowest (ms)',step.slowest.map(t=>`${t.view}=${t.ms}`).join(' '),'incomplete',step.incomplete);
+    }
     step.log = `${name}.log`;
     writeFileSync(join(dir, step.log), output);
     step.logHash = createHash('sha256').update(output).digest('hex');

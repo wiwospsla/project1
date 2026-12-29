@@ -117,6 +117,22 @@ function validPatch(patch, schema) {
     Object.entries(patch).every(([key, value]) => Object.hasOwn(schema, key) && schema[key](value));
 }
 
+// Legacy boards follow the cut. Explicit story links survive edits to the cut by shot ID.
+export function storyLinks(board){
+  return board.storyLinks ?? board.shots.slice(1).map(({id},i)=>({from:board.shots[i].id,to:id}));
+}
+export function unreachableShots(board){
+  const next=new Map(board.shots.map(s=>[s.id,[]]));
+  for(const {from,to} of storyLinks(board))next.get(from)?.push(to);
+  const seen=new Set(),stack=board.shots.length?[board.shots[0].id]:[];
+  while(stack.length){
+    const id=stack.pop();
+    if(seen.has(id))continue;
+    seen.add(id);
+    for(const to of next.get(id)||[])stack.push(to);
+  }
+  return board.shots.filter(s=>!seen.has(s.id)).map(s=>s.id);
+}
 function validBoard(board) {
   if (!record(board) || !Array.isArray(board.shots) || !styleName(board.style)) return false;
   const ids = new Set();
@@ -126,6 +142,16 @@ function validBoard(board) {
     if (end + shot.duration <= end || end + shot.duration > Number.MAX_SAFE_INTEGER) return false;
     end += shot.duration;
     ids.add(shot.id);
+  }
+  if(board.storyLinks!==undefined){
+    if(!Array.isArray(board.storyLinks)||board.storyLinks.length>10000)return false;
+    const seen=new Set();
+    for(const edge of board.storyLinks){
+      if(!ids.has(edge?.from)||!ids.has(edge.to)||edge.from===edge.to)return false;
+      const key=JSON.stringify([edge.from,edge.to]);
+      if(seen.has(key))return false;
+      seen.add(key);
+    }
   }
   return board.resumed === undefined || (Array.isArray(board.resumed) && board.resumed.every(id => ids.has(id)));
 }
@@ -139,6 +165,16 @@ export function editBoard(board, op) {
   function save(changes = {}) {
     const next = { ...board, shots, resumed: [], ...changes };
     return validBoard(next) ? { ok: true, board: next } : fail('invalid_board');
+  }
+  if (type === 'story-link') {
+    const {from,to,remove=false}=op;
+    const ends=shots.filter(s=>s.id===from||s.id===to);
+    if(ends.length!==2)return fail('invalid_link');
+    if(ends.some(s=>s.locked))return fail('locked');
+    const links=storyLinks(board);
+    const same=e=>e.from===from && e.to===to;
+    if(links.some(same)!==remove)return fail(remove?'not_found':'duplicate');
+    return save({storyLinks:remove?links.filter(e=>!same(e)):[...links,{from,to}],resumed:board.resumed??[]});
   }
   if (type === 'replay') return save();
   if (type === 'resume') {
