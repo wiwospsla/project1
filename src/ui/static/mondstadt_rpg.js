@@ -1173,7 +1173,28 @@ function renderLiveOrangeStage(payload, mediaOnly = false) {
         window.dispatchEvent(new CustomEvent('p1:media', { detail: { slot: currentBgSlot, label: `${locName} · 背景` } }));
       } else $('btn-quick-bg')?.click();
     });
-    sceneBar.replaceChildren(changeBg, ` 场景 · ${locName}（${slotZh}）— ${vibe || live.companion || st.companion || ''}`);
+    const topics=el('button','聊聊近况',{type:'button',id:'stage-topics',class:'ss-btn'});
+    topics.onclick=async()=>{
+      topics.disabled=true;
+      try{
+        const data=await req('/api/rp/state',{cache:'no-store',headers:stageHeaders()});
+        if(!topics.isConnected || data.projectId!==stageProject || data.state.turn!==st.turn || data.state.companion!==st.companion){
+          return vnToast('舞台进度已改变，请刷新。');
+        }
+        if(!data.topics?.length)return vnToast('目前没有可主动聊起的判断，仍可以自由交谈。');
+        const box=document.createElement('dialog');box.id='stage-topic-list';
+        box.style.cssText='max-width:min(430px,90vw);border-radius:12px;padding:18px';
+        box.append(el('strong',`${st.companion} · 想聊哪件事？`));
+        for(const t of data.topics){
+          const b=el('button',t.label,{type:'button',class:'ss-btn'});
+          b.style.cssText='display:block;white-space:normal;margin:8px 0;overflow-wrap:anywhere';
+          b.onclick=()=>{box.close();sendRpTurn('聊聊近况',{topicId:t.id});};box.append(b);
+        }
+        const cancel=el('button','先不聊',{type:'button'});cancel.onclick=()=>box.close();box.append(cancel);
+        box.onclose=()=>box.remove();document.body.append(box);box.showModal();
+      }catch{vnToast('无法核对当前话题。');}finally{topics.disabled=false;}
+    };
+    sceneBar.replaceChildren(changeBg,topics, ` 场景 · ${locName}（${slotZh}）— ${vibe || live.companion || st.companion || ''}`);
   }
   if ($('vn-player-name')) {
     $('vn-player-name').textContent = `${st.playerName || '旅者'} · 你的行动`;
@@ -1513,6 +1534,7 @@ async function sendRpTurn(action = '', delta = {}) {
     const r = await res.json();
     if (r.code === 'STALE_PROJECT') throw new Error(staleStageMessage);
     if (r.code === 'STALE_RUN') throw new Error('进度已变，请先核对当前存档。');
+    if (r.code === 'STALE_TOPIC') throw new Error('话题已变化，请重新打开近况。');
     if (!res.ok || !r.ok) throw new Error(r.code || `HTTP ${res.status}`);
     const view = r.replayed ? await req('/api/rp/state',{cache:'no-store'}) : r;
     if (view.projectId && view.projectId !== stageProject) throw new Error('原工程已提交，请切回查看。');

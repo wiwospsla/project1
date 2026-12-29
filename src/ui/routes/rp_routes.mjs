@@ -11,7 +11,17 @@ import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { compileStudioSteeringForRp, syncRpTurnIntoStudio } from '../../core/studio_rp_bridge.mjs';
 import { callStructuredLlm } from '../../infrastructure/llm_gateway.mjs';
 
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
+import {publicOpinions} from '../../core/belief_disclosure.mjs';
+
+// Bind a suggested conversation to its current speaker and branch. Never accept a client-supplied claim.
+function topicsFor(studio,rp,project,epoch){
+  const scope=[project,epoch,rp.preset||'windblume',rp.turn,rp.scene,studio.studioRev||0];
+  const plan=planScene({view:companionView(rp),action:'聊聊近况'});
+  if(plan.hidden||plan.declined||plan.signatureIntentNow||plan.phase==='refusal')return [];
+  return publicOpinions(studio,rp).map(beat=>({beat,label:beat.label,
+    id:createHash('sha256').update(JSON.stringify([...scope,beat.testimony])).digest('hex')}));
+}
 import {testimony} from '../../core/testimony.mjs';
 import {opinionBeat} from '../../core/belief_disclosure.mjs';
 import {experienceView,experienceBeat} from '../../core/experience_view.mjs';
@@ -292,6 +302,8 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     const liveUi = buildLiveStageUi({ rpState, simState: simCur, storyProcess: spCur, turn: turnObj });
     return sendJson(response, 200, {
       ok: true, mode, projectId:activeProject(), preset: isDsmp ? 'dsmp_s2' : 'windblume',
+      topics:topicsFor(getKv('unified_studio_state')||createEmptyStudioState(),rpState,activeProject(),runEpoch(ctx))
+        .map(({id,label})=>({id,label})),
       previousReceipt:lookupReceipt(ctx,activeProject(),request.headers),
       state: rpState, phases: isDsmp ? DSMP_PHASES : [],
       inventoryDelta: lastNarrator?.inventoryDelta || [],
@@ -398,7 +410,7 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
     const spCur = getKv('story_process_state') || createStoryProcessState(isDsmp ? 'dsmp_s2' : 'windblume');
     const playerAction = typeof body?.action === 'string' ? body.action.trim() : '';
-    const {statementTurn,statementActor,statementId:ref,...delta}=body?.delta && typeof body.delta==='object'?body.delta:{};
+    const {statementTurn,statementActor,statementId:ref,topicId,...delta}=body?.delta && typeof body.delta==='object'?body.delta:{};
     // Low-compute deterministic Gear Bus runs BEFORE the LLM so all existing engines co-drive the turn.
     const audience = resolveTurnAudience(cur, playerAction);
     const companionId = companionIdentity(audience);
@@ -441,6 +453,13 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     // Apply unified gear steering block (Story Grid / BDI / switches / event page / Studio / External Ego).
     const rawStudio = getKv('unified_studio_state', null) || createEmptyStudioState();
     const studioCur = { ...rawStudio, storyProcess: spCur, preset: isDsmp ? 'dsmp_s2' : 'windblume' };
+    let topic=null;
+    if(topicId!==undefined){
+      if(!bound && playerAction==='聊聊近况' && !Object.keys(delta).length){
+        topic=topicsFor(studioCur,cur,activeProject(),runEpoch(ctx)).find(t=>t.id===topicId)?.beat;
+      }
+      if(!topic)return sendJson(response,409,{ok:false,code:'STALE_TOPIC'});
+    }
     const studioSteer = compileStudioSteeringForRp(studioCur, { rpState: audience, locations: locs });
     const speaker = spCur.characters?.[companionId];
     const role = speaker && speaker.name === audience.companion
@@ -468,7 +487,7 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       ? body.llmBaseUrl.replace(/\/+$/, '') : llmBase;
     const llmTimeout = Math.min(30000, Math.max(1000,
       Number(body?.timeoutMs) || Number(process.env.P1_RP_LLM_TIMEOUT_MS) || 4500));
-    if (!bound && targetBase && authHdr && body?.offline !== true) {
+    if (!bound && !topic && targetBase && authHdr && body?.offline !== true) {
       const extraHeaders = { Authorization: authHdr };
       if (targetBase.includes(':18911')) extraHeaders['x-nt-project'] = String(body?.projectId || 'p1-rp');
       const llmRes = await callStructuredLlm({
@@ -511,8 +530,8 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       turnResult = renderLocal(plan,turnResult);
     }
     const beat=!privateMove && turnResult.speaker===audience.companion && mode==='offline_fallback' &&
-      (bound ? testimony(studioCur,audience,playerAction,plan) :
-        experienceBeat(experienceView(studioCur,audience),playerAction,plan) || opinionBeat(studioCur,audience,playerAction,plan));
+      (topic || (bound ? testimony(studioCur,audience,playerAction,plan) :
+        experienceBeat(experienceView(studioCur,audience),playerAction,plan) || opinionBeat(studioCur,audience,playerAction,plan)));
     if(bound && !beat)return sendJson(response,409,{ok:false,code:'STALE_RP_TURN'});
     if(beat){
       const statementId=bound?ref:beat.testimony?randomUUID():null;

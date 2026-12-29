@@ -13,18 +13,21 @@ export function spokenBeliefs(actor,listenerId=null){
 
 import {actorBinding} from './actor_identity.mjs';
 
-export function opinionBeat(studio,audience,action,plan){
+export function publicOpinions(studio,audience){
   const ids=Object.keys(audience.relationships||{}).filter(id=>audience.relationships[id].name===audience.companion);
-  if(ids.length!==1 || plan.hidden || plan.declined || plan.signatureIntentNow || plan.phase==='refusal')return null;
+  if(ids.length!==1 || (studio.preset && studio.preset!==(audience.preset||'windblume')))return [];
   const cards=Object.values(studio.actors).filter(a=>actorBinding(a)===ids[0]);
-  if(cards.length!==1)return null;
+  if(cards.length!==1 || (cards[0].lifePreset && cards[0].lifePreset!==studio.preset))return [];
   const actor=cards[0];
-  if(actor.lifePreset && actor.lifePreset!==studio.preset)return null;
-  const {beliefs}=spokenBeliefs(actor);
-  const claim=beliefs.at(-1);
-  if(!claim)return null;
+  return spokenBeliefs(actor).beliefs.map(text=>({label:`聊聊「${text}」`,line:`“依我看，${text}”`,
+    testimony:{actorId:actor.id,text},choices:[{label:'追问判断依据',action:'你是根据什么这样判断的？',delta:{}}]}));
+}
+
+export function opinionBeat(studio,audience,action,plan){
+  if(plan.hidden || plan.declined || plan.signatureIntentNow || plan.phase==='refusal')return null;
+  const latest=publicOpinions(studio,audience).at(-1);
+  if(!latest)return null;
   if(action==='你是根据什么这样判断的？')return {line:'“这是我自己的判断。要确认，还得核实。”',choices:[]};
   if(!['你怎么看？','说说你的看法','你有什么看法？'].includes(action))return null;
-  return {line:`“依我看，${claim}”`,testimony:{actorId:actor.id,text:claim},
-    choices:[{label:'追问判断依据',action:'你是根据什么这样判断的？',delta:{}}]};
+  return latest;
 }

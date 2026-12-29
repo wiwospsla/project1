@@ -1483,6 +1483,46 @@ const VIEWS = {
     }else for(const a of ['询问听闻','核对传话人'])await follow(a);
     await verifyAdaptation({api,ev,click,send,waitFor,base},'你转告我的','安柏','amber');
   },
+  async topics(){
+    await api('POST','/api/projects/import',{id:'choir',name:'合唱队'});
+    await api('POST','/api/life',{op:'step'});
+    for(const text of ['旧录音少了一声换气','最后一场排练提前了','保密曲目']){
+      const disclosure=text==='保密曲目'?'private':'public';
+      await api('POST','/api/studio/action',{op:'add_belief_slot',actorId:'venti',bucket:'misreads',text,disclosure});
+    }
+    await send('Page.navigate',{url:`${base}/`});
+    await waitFor(`document.querySelector('#btn-enter-stage')`,'stage');
+    await dismissSplash();await waitFor(`document.querySelector('.ss-tree-item')`,'shell');await openView('play');
+    await waitFor(`document.querySelector('#stage-topics')?.offsetWidth`,'topic entry');
+    await click('#stage-topics');
+    await waitFor(`document.querySelector('#stage-topic-list[open]')`,'topics open');
+    const labels=await ev(`document.querySelector('#stage-topic-list').innerText`);
+    if(!labels.includes('换气')||!labels.includes('排练')||labels.includes('保密曲目'))throw Error('wrong topics');
+    const read=()=>ev(`(()=>{
+      const subjectId=document.querySelector('#orange-speaker').innerText.trim();
+      const options=[...document.querySelectorAll('#orange-choices button span:last-child')].map(e=>e.innerText);
+      const actual=document.querySelector('#orange-text').innerText.match(/就说到这里/)?.[0]||options.find(x=>x==='暂不转告')||options[0];
+      return {subjectId,actual,state:JSON.stringify([subjectId,actual,options])};
+    })()`);
+    const perform=async action=>{
+      if(action==='选择第一项判断'){
+        await click('#stage-topic-list button');
+        await waitFor(`document.querySelector('#orange-text').innerText.includes('换气')`,action);
+      }else if(action==='询问依据'){
+        await click('#orange-choices button');
+        await waitFor(`document.querySelector('#orange-choices').innerText.includes('暂不转告')`,action);
+      }else if(action==='保留消息'){
+        await ev(`[...document.querySelectorAll('#orange-choices button')].find(e=>e.innerText.includes('暂不转告')).click()`);
+        await waitFor(`document.querySelector('#orange-text').innerText.includes('就说到这里')`,action);
+      }else throw Error(action);
+    };
+    if(process.env.P1_TOPICS_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_TOPICS_JOURNEY);
+      const proof=await runPlayerJourney({read,perform});if(!proof.ok)throw Error(JSON.stringify(proof));
+    }else for(const a of ['选择第一项判断','询问依据','保留消息'])await perform(a);
+    const {verifyAdaptation}=await import('./experience_journey.mjs');
+    await verifyAdaptation({api,ev,click,send,waitFor,base},'就说到这里','温迪');
+  },
   async world_signals(){
     await api('POST','/api/projects/import',{id:'signals',name:'异地消息'});
     await send('Page.navigate',{url:`${base}/`});
