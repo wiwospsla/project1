@@ -15,8 +15,9 @@ const stripRev = ({ studioRev: _rev, ...rest }) => rest;
 // Studio routes. ctx: { sendJson, readBody, getKv, setKv, getOcGraph }.
 export async function handleStudioRoute({ method, pathname, request, response, ctx }) {
   const { readBody, getKv, setKv, getOcGraph } = ctx;
+  const activeProject=()=>getKv('rp_projects_index')?.activeId || 'default';
   const send = (res, status, payload) => {
-    ctx.sendJson(res, status, payload?.canonical ? { ...payload, ocRev: ocRevision(getOcGraph()) } : payload);
+    ctx.sendJson(res, status, payload?.canonical ? { ...payload, projectId:activeProject(), ocRev: ocRevision(getOcGraph()) } : payload);
     return true;
   };
 
@@ -44,6 +45,10 @@ export async function handleStudioRoute({ method, pathname, request, response, c
     const spCur = getKv('story_process_state') || createStoryProcessState(isDsmp ? 'dsmp_s2' : 'windblume');
     const cur = { ...rawCur, storyProcess: spCur, preset: isDsmp ? 'dsmp_s2' : 'windblume' };
     const opName = String(body?.op || '').trim();
+    const backup=['export_project_bundle','import_project_bundle'].includes(opName);
+    if(backup && body.projectId!==undefined && body.projectId!==activeProject()){
+      return send(response,409,{ok:false,code:'STALE_PROJECT'});
+    }
     // Optional optimistic lock: callers that omit expectedRev keep the old last-write-wins behavior.
     const curRev = Number(rawCur.studioRev || 0);
     if (body?.expectedRev !== undefined && Number(body.expectedRev) !== curRev) {

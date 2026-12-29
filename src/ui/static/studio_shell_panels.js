@@ -29,7 +29,7 @@ const FORM_OPTS = [
 const TRIG_OPTS = [['autorun', '一满足就插话'], ['parallel', '后台盯着'], ['action', '点它触发'], ['touch', '走近触发']];
 
 export function renderExtendedCenterPanel(cat, st, ctx) {
-  const { runOp, store, getAssetAudit, setAssetAudit, getLastDice, setLastDice, getLastExport, setLastExport, audio } = ctx;
+  const { runOp, store, getAssetAudit, setAssetAudit, getLastDice, setLastDice, audio } = ctx;
   const snap = st.snap;
   if (!snap) return null;
   const panel = el('div', { class: 'ss-panel' });
@@ -472,22 +472,38 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
       }
     }
     // Full portable project export/import (io_slot: ext_project_export)
-    const expTa = el('textarea', { class: 'ss-textarea', rows: '3', placeholder: '点「导出全包 JSON」生成完整可移植工程包，或粘贴导入恢复…', style: 'margin-top:8px' });
-    if (getLastExport()) expTa.value = getLastExport();
-    const expRow = el('div', { class: 'ss-row', style: 'margin-top:5px' });
-    const bExp = el('button', { type: 'button', class: 'ss-btn primary', id: 'ss-btn-export-proj' }, '导出全包 JSON');
-    bExp.addEventListener('click', async () => {
-      const d = await runOp({ op: 'export_project_bundle' });
-      if (d?.actionResult?.projectBundle) {
-        const txt = JSON.stringify(d.actionResult.projectBundle, null, 2);
-        setLastExport(txt);
-        expTa.value = txt;
-        store.setNotice('已生成 p1.portable_project.v1 全包 JSON', 'ok');
-      }
-    });
+    const expTa=el('textarea',{class:'ss-textarea',rows:'3',placeholder:'粘贴工作台备份 JSON 以恢复…'});
+    const expRow=el('div',{class:'ss-row',style:'margin-top:5px'});
+    const bExp=el('button',{type:'button',class:'ss-btn primary',id:'ss-btn-export-proj'},'工作台备份');
+    const scope={projectId:snap.projectId,expectedRev:snap.studioRev};
+    bExp.onclick=()=>{
+      const dialog=el('dialog',{id:'ss-backup',class:'ss-panel','aria-label':'工作台备份',style:'width:min(520px,90vw);margin:auto'});
+      const title=el('h3',{},'工作台备份');
+      const output=el('textarea',{class:'ss-textarea',readonly:'',rows:'6',hidden:'','aria-label':'备份 JSON'});
+      const generate=el('button',{type:'button',class:'ss-btn primary',id:'ss-backup-create'},'生成备份');
+      const close=el('button',{type:'button',class:'ss-btn',id:'ss-backup-close'},'关闭并清空');
+      const controller=new AbortController();
+      close.onclick=()=>dialog.close();
+      dialog.onclose=()=>{controller.abort();output.value='';dialog.remove();};
+      generate.onclick=async()=>{
+        generate.disabled=true;
+        try{
+          const r=await fetch('/api/studio/action',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({op:'export_project_bundle',...scope}),signal:controller.signal,cache:'no-store'});
+          const data=await r.json();
+          if(!dialog.open)return;
+          if(!r.ok||!data.actionResult?.projectBundle||data.projectId!==scope.projectId)throw Error();
+          output.value=JSON.stringify(data.actionResult.projectBundle,null,2);
+          title.textContent='已生成备份';output.hidden=false;output.focus();output.select();
+        }catch{if(dialog.open)title.textContent='未能生成，请刷新工作台后重试';}
+      };
+      dialog.append(title,el('p',{},'含生活手记、角色设定和插件参数。请私下保存，分享给观众请使用导演页的「分享成品」。'),
+        output,generate,close);
+      document.body.append(dialog);dialog.showModal();
+    };
     const bImp = el('button', { type: 'button', class: 'ss-btn warn' }, '导入全包恢复');
     bImp.addEventListener('click', () => {
-      try { runOp({ op: 'import_project_bundle', bundle: JSON.parse(expTa.value || '{}') }); }
+      try { runOp({ op: 'import_project_bundle', ...scope, bundle: JSON.parse(expTa.value || '{}') }); }
       catch { store.setNotice('工程包 JSON 格式不正确', 'warn'); }
     });
     expRow.append(bExp, bImp);

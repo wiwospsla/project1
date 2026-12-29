@@ -1587,6 +1587,10 @@ const VIEWS = {
     const {verifyAdaptation}=await import('./experience_journey.mjs');
     await verifyAdaptation({api,ev,click,send,waitFor,base},'就说到这里','温迪');
   },
+  async backup_scope(){
+    const {verifyBackup}=await import('./backup_scope_journey.mjs');
+    await verifyBackup({api,ev,send,click,waitFor,base,openView,dismissSplash});
+  },
   async world_signals(){
     await api('POST','/api/projects/import',{id:'signals',name:'异地消息'});
     await send('Page.navigate',{url:`${base}/`});

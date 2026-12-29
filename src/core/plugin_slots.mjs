@@ -171,7 +171,11 @@ export function importProjectBundle(bundle) {
   if (bundle.studioState.schema !== 'p1.studio_state.v1') {
     return { ok: false, code: 'INVALID_STUDIO_SCHEMA' };
   }
-  return { ok: true, state: JSON.parse(JSON.stringify(bundle.studioState)), pluginParams: bundle.pluginParams || {} };
+  return {
+    ok: true,
+    state: JSON.parse(JSON.stringify(bundle.studioState)),
+    pluginParams: JSON.parse(JSON.stringify(bundle.pluginParams || {})),
+  };
 }
 
 // Register the 5 concrete built-in extension plugins into a SlotHub.

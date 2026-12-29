@@ -85,7 +85,6 @@ function initStudioShell() {
   let icebergReport = { diagnosis: null, replay: null, explain: {}, evidence: {} };
   let assetAudit = null;
   let lastDice = null;
-  let lastExport = '';
 
   const legacyHome = el('div', { id: 'ss-legacy-pool', hidden: '' });
   const legacySlot = el('div', { id: 'ss-legacy-slot', hidden: '' });
@@ -1639,8 +1638,6 @@ function initStudioShell() {
       setAssetAudit: (v) => { assetAudit = v; renderCenterCards(store.getState()); },
       getLastDice: () => lastDice,
       setLastDice: (v) => { lastDice = v; renderCenterCards(store.getState()); },
-      getLastExport: () => lastExport,
-      setLastExport: (v) => { lastExport = v; },
     });
     if (extPanel) cardHost.append(extPanel);
   }
