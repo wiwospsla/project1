@@ -1451,6 +1451,35 @@ const VIEWS = {
     if(!amber.beliefs.suspects.includes('河水正在上涨'))throw Error('missing report');
     const {verifyAdaptation}=await import('./experience_journey.mjs');
     await verifyAdaptation({api,ev,click,send,waitFor,base},'已转告','旁白');
+    await send('Page.navigate',{url:`${base}/`});
+    await waitFor(`document.querySelector('#btn-enter-stage')`,'return to stage');
+    await dismissSplash();await waitFor(`document.querySelector('.ss-tree-item')`,'shell');await openView('play');
+    const say=async text=>{
+      await ev(`document.querySelector('#orange-input').value=${JSON.stringify(text)}`);
+      await click('#btn-orange-send');
+      await waitFor(`!document.querySelector('#btn-orange-send').disabled`,'reply');
+    };
+    await say('找安柏');
+    await waitFor(`document.querySelector('#orange-speaker').innerText.includes('安柏')`,'receiver');
+    const receiver=()=>ev(`(()=>{
+      const subjectId=document.querySelector('#orange-speaker').innerText.trim();
+      const actual=document.querySelector('#orange-text').innerText.match(/你转告我的/)?.[0]||${choice};
+      return {subjectId,actual,state:JSON.stringify([subjectId,actual,document.querySelector('#orange-choices').innerText])};
+    })()`);
+    const follow=async action=>{
+      if(action==='询问听闻'){
+        await say('你听说了什么？');
+        await waitFor(`document.querySelector('#orange-text').innerText.includes('河水正在上涨')`,'heard claim');
+      }else if(action==='核对传话人'){
+        await click('#orange-choices button');
+        await waitFor(`document.querySelector('#orange-text').innerText.includes('温迪的判断')`,'attribution');
+      }else throw Error(action);
+    };
+    if(process.env.P1_RECEIVER_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_RECEIVER_JOURNEY);
+      const result=await runPlayerJourney({read:receiver,perform:follow});if(!result.ok)throw Error(JSON.stringify(result));
+    }else for(const a of ['询问听闻','核对传话人'])await follow(a);
+    await verifyAdaptation({api,ev,click,send,waitFor,base},'你转告我的','安柏','amber');
   },
   async world_signals(){
     await api('POST','/api/projects/import',{id:'signals',name:'异地消息'});

@@ -16,7 +16,15 @@ export function testimony(studio,rp,action,plan){
   const cards=Object.values(studio.actors).filter(a=>actorBinding(a)===last.witness);
   const actor=cards[0], scene=studio.scenes[rp.scene];
   if(cards.length!==1 || actor.id!==prior.actorId || last.speaker!==rp.companion || rp.relationships[last.witness]?.name!==rp.companion ||
-    (actor.lifePreset && actor.lifePreset!==studio.preset) || !spokenBeliefs(actor).beliefs.includes(prior.text))return null;
+    (actor.lifePreset && actor.lifePreset!==studio.preset))return null;
+  const visible=spokenBeliefs(actor);
+  if(prior.reportId){
+    const report=actor.heard?.find(r=>r.statementId===prior.reportId && r.text===prior.text && r.viaPlayer &&
+      r.speaker && r.preset===studio.preset && r.tick<=studio.tick && !actor.beliefs.knows.includes(r.text));
+    if(!report || !visible.suspicions.includes(prior.text) || action!==ask)return null;
+    return {line:`“是你转告我的。你说这是${report.speaker}的判断，我还没亲眼确认。”`,choices:[]};
+  }
+  if(!visible.beliefs.includes(prior.text))return null;
   if(action===stop)return {line:'“好，就说到这里。”',choices:[]};
   const choices=[choice('转告在场者',share),choice('暂不转告',stop)];
   if(action===ask)return {line:'“这是我自己的判断。要确认，还得核实。”',choices:[choice('核对来源',inspect),...choices],testimony:prior};
@@ -38,7 +46,7 @@ export function testimony(studio,rp,action,plan){
     if(Object.values(studio.scenes).filter(s=>s.occupants.includes(id)).length!==1)continue;
     const heard=to.heard||[], seen=new Set(heard.filter(r=>r.text===text).map(r=>r.originId||r.sourceId));
     const extra=[...roots].filter(k=>k && k!==id && !seen.has(k)).map(originId=>({originId,sourceId:actor.id,text,
-      sceneId:scene.id,tick:studio.tick,viaPlayer:true}));
+      sceneId:scene.id,tick:studio.tick+1,viaPlayer:true,statementId:last.statementId,speaker:last.speaker,preset:studio.preset}));
     if(!extra.length)continue;
     actors[id]={...to,heard:[...heard,...extra],beliefs:{...to.beliefs,suspects:[...new Set([...to.beliefs.suspects,text])]}};
     count++;

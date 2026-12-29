@@ -1,3 +1,4 @@
+import {spokenBeliefs} from './belief_disclosure.mjs';
 import {actorBinding} from './actor_identity.mjs';
 
 // Read a character's own record. Never infer a witness from current location or a matching display name.
@@ -11,6 +12,12 @@ export function experienceView(studio, audience){
   const actor=cards[0];
   if(actor.lifePreset && actor.lifePreset!==preset)return [];
   const result=[];
+  const {suspicions}=spokenBeliefs(actor);
+  const report=actor.heard?.findLast(r=>r.viaPlayer && r.statementId && r.speaker && r.preset===preset &&
+    r.tick<=studio.tick && suspicions.includes(r.text) && !actor.beliefs.knows.includes(r.text));
+  if(report)result.push({witness,preset,kind:'report',id:report.statementId,tick:report.tick,source:report.speaker,
+    fact:`玩家转述了${report.speaker}的判断“${report.text}”，未经本人核实`,
+    intro:`“我听说${report.text}。这事我还没确认。”`,testimony:{actorId:actor.id,text:report.text,reportId:report.statementId}});
   const notice=actor.life?.notice;
   const delivery=notice && studio.cube?.signalHistory?.find(m=>m.id===notice.signalId && m.kind==='warning' &&
     m.preset===preset && m.received===notice.received && m.from===notice.from && m.source===notice.source);
@@ -30,8 +37,14 @@ export function experienceView(studio, audience){
 
 export function experienceBeat(records,action,plan){
   if(plan.hidden||plan.declined||plan.signatureIntentNow||plan.phase==='refusal')return null;
-  const reply=records.find(e=>e.action===action);
+  const direct=records.filter(e=>e.kind!=='report');
+  const reply=direct.find(e=>e.action===action);
   if(reply)return {record:reply,line:reply.reply,choices:[]};
-  if(!records.length||!/(最近怎么样|最近发生了什么|最近有什么事|有什么新消息|近况如何)/.test(action))return null;
-  return {record:records[0],line:records[0].intro,choices:records.map(({label,action})=>({label,action,delta:{}}))};
+  const heard=records.find(e=>e.kind==='report');
+  if(heard && /听说了什么|最近听说|最近有什么消息/.test(action)){
+    return {record:heard,line:heard.intro,testimony:heard.testimony,
+      choices:[{label:'追问传话经过',action:'你是根据什么这样判断的？',delta:{}}]};
+  }
+  if(!direct.length||!/(最近怎么样|最近发生了什么|最近有什么事|有什么新消息|近况如何)/.test(action))return null;
+  return {record:direct[0],line:direct[0].intro,choices:direct.map(({label,action})=>({label,action,delta:{}}))};
 }

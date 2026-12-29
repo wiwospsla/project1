@@ -24,10 +24,10 @@ export async function verifyExperience({api,ev,click,send,waitFor,base}){
   await verifyAdaptation({api,ev,click,send,waitFor,base},'花语花店','温迪');
 }
 
-export async function verifyAdaptation({api,ev,click,send,waitFor,base},fragment,speaker){
+export async function verifyAdaptation({api,ev,click,send,waitFor,base},fragment,speaker,witness='venti'){
   const history=(await api('GET','/api/rp/state')).state.history;
   const line=history.at(-1);
-  if(line.witness!=='venti'||line.speaker!==speaker||!line.content.includes(fragment))throw Error('wrong witness or speaker');
+  if(line.witness!==witness||line.speaker!==speaker||!line.content.includes(fragment))throw Error('wrong witness or speaker');
   const original=await api('GET','/api/board');
   const {projectId,preset}=await api('GET','/api/works?catalog=1');
   const {makeBoard}=await import('../src/core/direction.mjs');
