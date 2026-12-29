@@ -1587,6 +1587,10 @@ const VIEWS = {
     const {verifyAdaptation}=await import('./experience_journey.mjs');
     await verifyAdaptation({api,ev,click,send,waitFor,base},'就说到这里','温迪');
   },
+  async gallery_live(){
+    const {verifyGalleryLive}=await import('./gallery_live_journey.mjs');
+    await verifyGalleryLive({api,ev,click,send,waitFor,base});
+  },
   async clock_preview(){
     const {verifyClockPreview}=await import('./clock_preview_journey.mjs');
     await verifyClockPreview({api,ev,click,send,waitFor,base,openView,dismissSplash});

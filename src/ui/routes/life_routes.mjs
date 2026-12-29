@@ -97,6 +97,9 @@ export function createLifeController(ctx, testInterval) {
           (body.preset !== undefined && body.preset !== (rp().preset || 'windblume'))) {
         return sendJson(response,409,{ok:false,code:'STALE_PROJECT'});
       }
+      if(body.epoch!==undefined && body.epoch!==(getKv('rp_run_epoch')||'initial')){
+        return sendJson(response,409,{ok:false,code:'STALE_INVITATION'});
+      }
       if (body.op === 'configure') {
         const intervalMs = body.intervalMs ?? config().intervalMs;
         if (typeof body.enabled !== 'boolean' || ![10000,30000,60000].includes(intervalMs)) {

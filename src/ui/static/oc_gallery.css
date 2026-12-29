@@ -56,6 +56,16 @@
 #oc-gallery .oc-entry { border-left:2px solid #c9ae7d; padding-left:14px; }
 #oc-gallery section>.oc-row { margin-block:10px; }
 #oc-gallery progress { flex:1; height:10px; accent-color:#538375; }
+#oc-gallery .oc-live { background:#edf3e9; border:1px solid #c0d3c6; border-radius:18px; padding:14px; }
+#oc-gallery .oc-live-status { color:#20534a; font-size:18px; }
+#oc-gallery .oc-live .oc-hint { margin:6px 0 10px; font-size:12px; }
+#oc-gallery .oc-bubble { padding:10px 14px; border-radius:3px 15px 15px; background:#fffdf8; margin:8px 0; }
+#oc-gallery .oc-growth { margin:8px 0; font-variant-numeric:tabular-nums; }
+@media (prefers-reduced-motion:no-preference){
+  #oc-gallery .oc-bubble { animation:oc-appear .25s ease-out; }
+  #oc-gallery .oc-art:has(+section #oc-accept) .oc-frame { animation:oc-appear .35s ease-out; }
+}
+@keyframes oc-appear { from { opacity:.55; transform:translateY(5px) } }
 #oc-gallery .oc-field { display:grid; gap:5px; color:#665337; font-size:14px; margin-bottom:14px; }
 #oc-gallery :is(input,textarea,select) { width:100%; color:var(--ink); }
 #oc-gallery textarea { resize:vertical; min-height:78px; }

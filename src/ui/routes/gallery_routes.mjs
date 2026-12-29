@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createActorCard } from '../../core/entity_cards.mjs';
-import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
+import { applyStudioAction, createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { createRpWorldState } from '../../core/rp_engine.mjs';
 import { lifeWorld, lifeSnapshot } from '../../core/life.mjs';
 import { mediaKey } from '../../core/subject_index.mjs';
@@ -22,7 +22,9 @@ export async function handleGallery({method,request,response,ctx}) {
   const identity = a => JSON.stringify([preset,slotOf(a)]);
   const binding = a => mediaKey(preset,slotOf(a),'image','default');
   function view(state) {
-    const snap = lifeSnapshot(lifeWorld(state,rp),rp);
+    const world=lifeWorld(state,rp);
+    const snap = lifeSnapshot(world,rp,ctx.getKv('world_sim_plus_state'));
+    const places=Object.values(world.scenes).map(({id,name})=>({id,name}));
     const actors = snap.actors.map(a => {
       const record = library[identity(a)] || {};
       const active = state.cube?.mediaBindings?.[binding(a)];
@@ -37,7 +39,10 @@ export async function handleGallery({method,request,response,ctx}) {
       actors.push({...entry.base,archived:true,location:'尚未入场',profile:entry.profile || {},looks:entry.looks || [],
         activeLookId:'',portrait:entry.looks?.[0]?.url || '',rev:entry.rev});
     }
-    return {...snap,actors,projectId:ctx.getKv('rp_projects_index')?.activeId || 'default'};
+    const clock=ctx.getKv('life_clock')||{enabled:false,intervalMs:30000};
+    return {...snap,actors,places,clock,studioRev:ctx.getKv('unified_studio_state')?.studioRev||0,
+      epoch:ctx.getKv('rp_run_epoch')||'initial',
+      projectId:ctx.getKv('rp_projects_index')?.activeId || 'default'};
   }
   if (!body) return send(200,view(st));
   if (body.projectId !== undefined && body.projectId !== (ctx.getKv('rp_projects_index')?.activeId || 'default')) {
@@ -70,6 +75,17 @@ export async function handleGallery({method,request,response,ctx}) {
   const record = {...library[key],rev:actor.rev+1};
   const save = () => {library[key]=record; ctx.setKv('oc_gallery_v1',library);};
   let next = st;
+  if(body.op==='place'){
+    const world=lifeWorld(st,rp);
+    if(actor.archived||!body.projectId||body.epoch!==(ctx.getKv('rp_run_epoch')||'initial')||
+      body.studioRev!==(st.studioRev||0)||Object.values(world.scenes).some(s=>s.occupants.includes(actor.id))){
+      return fail('STALE_PLACEMENT','地点或人生已变化，请刷新。',409);
+    }
+    const placed=applyStudioAction(world,{op:'place_actor',actorId:actor.id,sceneId:body.sceneId});
+    if(!placed.ok)return fail('INVALID_PLACE','地点已不存在');
+    ctx.transaction(()=>commit(placed.state));
+    return send(200,view({...placed.state,studioRev:(st.studioRev||0)+1}));
+  }
   if (body.op === 'join' && actor.archived) {
     const card = {...createActorCard(record.base), independent:true,linkedOcId:null};
     next = {...st,actors:{...st.actors,[card.id]:card}};

@@ -127,7 +127,7 @@ function mountGallery() {
     try {
       if (payload) Object.assign(payload,{projectId:state.projectId,preset:state.preset});
       if (life) {
-        await api('/api/life', { ...payload, actorId:actor.id }, signal);
+        await api('/api/life', { ...payload, actorId:actor.id,epoch:state.epoch,expectedRev:state.studioRev }, signal);
         committed = true;
         dirty = false;
         window.dispatchEvent(new Event('p1:studio-changed'));
@@ -270,11 +270,78 @@ function mountGallery() {
     if (!entries.length) box.append(hint('这页还没有记录。'));
     for (const l of entries) box.append(el('small', '', `第 ${l[key] ?? '—'} ${unit}`), el('p', 'oc-entry', l.text));
   }
+  function paintLive(live,a){
+    const clock=state.clock||{},inv=a.invitation;
+    const run=body=>guard(()=>request(body,true));
+    const bar=row(el('small','',`生活第 ${state.lifeTick} 步 · ${clock.enabled?'实时中':'已暂停'}`),
+      button(clock.enabled?'暂停实时':'开启实时相处','clock',()=>run({op:'configure',enabled:!clock.enabled,intervalMs:clock.enabled?clock.intervalMs:10000})),
+      button('推进一步','step',()=>run({op:'step'})));
+    const status=el('b','oc-live-status',a.activity||'自由活动');
+    const bubble=el('p','oc-bubble',a.lifeLog?.at(-1)?.text||a.profile?.bio||'还没有一起度过的时光。');
+    const rel=a.relations?.player;
+    const stats=el('small','oc-growth',`练习 ${a.practice||0}　熟悉 ${score(rel?.familiarity)}　信任 ${score(rel?.trust)}`);
+    live.replaceChildren(bar,hint(state.waiting||'开启后整个世界每 10 秒推进一步，离开人物馆后仍会继续。'),status,bubble,stats);
+    if(!inv)return;
+    const choice=row();
+    const answer=accept=>run({op:'answerInvite',inviteId:inv.id,accept});
+    const plan=action=>run({op:'planTogether',inviteId:inv.id,action});
+    if(inv.status==='open'){
+      status.textContent='邀请你一起';
+      bubble.textContent=inv.interactionId==='train_skill'?'刚才那一段，我还想和你再练一次。现在有空吗？':'上回一起坐着很舒服。要不要再陪我一会儿？';
+      choice.append(button('好啊','accept',()=>answer(true),'oc-primary'),button('约下次','book',()=>plan('book')),button('先不了','decline',()=>answer(false)));
+    }else if(inv.status==='booked'){
+      status.textContent=`约好第 ${inv.due} 步 · ${inv.label}`;
+      if(state.lifeTick>=inv.due){
+        if(a.inviteDelay)choice.append(hint(a.inviteDelay));
+        else choice.append(button('一起赴约','attend',()=>plan('attend'),'oc-primary'));
+      }
+      choice.append(button('改期','postpone',()=>plan('postpone')),button('取消约定','cancel-plan',()=>plan('cancel')));
+    }else if(inv.status==='accepted'&&a.lifeLog?.at(-1)?.text.startsWith('接受邀请'))status.textContent='已一起完成';
+    live.append(choice);
+  }
+  let polling=false;
+  async function syncLife(){
+    if(polling||pending||!root.open||document.hidden||tab!=='today'||!actor||actor.archived||!warning.hidden)return;
+    const live=page.querySelector('#oc-live'),previous=state,who=actor.id,gen=generation;
+    if(!live)return;
+    polling=true;
+    try{
+      const data=await api('/api/gallery',null,AbortSignal.timeout(5000));
+      if(gen!==generation||pending||state!==previous||!live.isConnected||!root.open||!warning.hidden)return;
+      if(data.projectId!==state.projectId||data.preset!==state.preset||data.epoch!==state.epoch){
+        say('工程或存档已切换。输入仍在，请核对后刷新。',true);return;
+      }
+      if(data.studioRev===state.studioRev&&data.clock.enabled===state.clock.enabled&&data.clock.intervalMs===state.clock.intervalMs)return;
+      const next=list(data.actors).find(a=>a.id===who);
+      if(!next||next.archived)return say('人物已离开，请刷新。',true);
+      data.actors=list(data.actors);state=data;actor=next;
+      paintLive(live,actor);
+      for(const meter of page.querySelectorAll('progress[data-metric]')){
+        meter.value=actor[meter.dataset.metric]||0;meter.parentNode.lastChild.textContent=String(score(actor[meter.dataset.metric]));
+      }
+      const detail=page.querySelector('.oc-activity');
+      detail.textContent=actor.activity;detail.nextElementSibling.textContent=actor.reason;
+    }catch{if(root.open&&gen===generation&&!pending)say('同步中断，正在重试。',true);}
+    finally{polling=false;}
+  }
+  setInterval(syncLife,2000);
+  document.addEventListener('visibilitychange',syncLife);
   function today(box) {
     const a = actor;
-    box.append(heading(Object.hasOwn(plans, a.activity) ? plans[a.activity] : a.activity || '今日近况'), el('p', '', a.reason || a.profile?.bio || '尚未留下近况。'));
+    const live=el('div','oc-live');
+    live.id='oc-live';live.setAttribute('aria-live','polite');box.append(live);
+    if(a.location==='尚未入场' && state.places?.length){
+      const place=el('select');place.id='oc-place';place.setAttribute('aria-label','生活地点');
+      for(const s of state.places)place.add(new Option(s.name,s.id));
+      box.append(field('选择生活地点',place),button('从这里开始生活','settle',()=>guard(()=>request({op:'place',
+        sceneId:place.value,epoch:state.epoch,studioRev:state.studioRev})),'oc-primary'));
+    }
+    paintLive(live,a);
+    box.append(el('h3','oc-activity',Object.hasOwn(plans,a.activity)?plans[a.activity]:a.activity||'今日近况'),
+      el('p','',a.reason||a.profile?.bio||'尚未留下近况。'));
     for (const [key, label] of Object.entries({ fatigue:'疲劳', safety:'安全感', arousal:'兴奋度' })) {
       const bar = el('progress');
+      bar.dataset.metric=key;
       bar.max = 100;
       bar.value = a[key] || 0;
       bar.setAttribute('aria-label', label);
