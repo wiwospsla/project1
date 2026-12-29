@@ -810,10 +810,18 @@ function initStudioShell() {
         const fact = el('input', { class: 'ss-input', id: 'ss-known-fact', placeholder: '角色已知的消息', maxlength: '120' });
         const evidence = el('input', { class: 'ss-input', id: 'ss-fact-source', placeholder: '出处编号，同一份材料填相同编号', maxlength: '96' });
         const record = el('button', { type: 'button', class: 'ss-btn', id: 'ss-add-fact' }, '记入角色认知');
+        const bucket=el('select',{class:'ss-select','aria-label':'认知类型',id:'ss-belief-type'});
+        for(const [v,t] of [['knows','已知'],['suspects','怀疑'],['misreads','本人信以为真，作者判为误读']])bucket.add(new Option(t,v));
+        const audience=el('select',{class:'ss-select','aria-label':'可以告诉谁',id:'ss-disclose'});
+        audience.add(new Option('沿用范围（新消息默认公开）',''));
+        audience.add(new Option('仅自己知道','private'));audience.add(new Option('可公开','public'));
+        for(const p of snap.actors.filter(p=>p.id!==act.id))audience.add(new Option(`仅告诉 ${p.name} · ${p.id}`,`to:${p.id}`));
         record.addEventListener('click', () => {
-          if (fact.value.trim()) runOp({ op: 'add_belief_slot', actorId: act.id, text: fact.value, evidenceId: evidence.value });
+          const recipient=audience.value.startsWith('to:');
+          if (fact.value.trim()) runOp({op:'add_belief_slot',actorId:act.id,text:fact.value,evidenceId:evidence.value,bucket:bucket.value,
+            disclosure:recipient?'recipient':audience.value||undefined,recipientId:recipient?audience.value.slice(3):undefined});
         });
-        sourceRow.append(fact, evidence, record);
+        sourceRow.append(fact, evidence,bucket,audience,record);
         head.append(sourceRow);
         if (!sc.occupants.includes(act.id)) {
           const place = el('button', { class: 'ss-btn', type: 'button', id: 'ss-place-actor' }, '放入当前场景');

@@ -1387,6 +1387,40 @@ const VIEWS = {
     }
     if(!await ev(`document.querySelector('.life-entry')?.innerText.includes('练习')`))throw Error('skipped routine');
   },
+  async disclosure(){
+    await api('POST','/api/projects/import',{id:'opinion',name:'判断与证词'});
+    await api('POST','/api/life',{op:'step'});
+    for(const [text,bucket,disclosure] of [['红匣里的号码','knows','private'],['旧桥已经修好','misreads','public']]){
+      const result=await api('POST','/api/studio/action',{op:'add_belief_slot',actorId:'venti',text,bucket,disclosure});
+      if(!result.ok)throw Error(result.code);
+    }
+    await send('Page.navigate',{url:`${base}/`});
+    await waitFor(`document.querySelector('#btn-enter-stage')`,'stage');
+    await dismissSplash();await waitFor(`document.querySelector('.ss-tree-item')`,'shell');await openView('play');
+    await ev(`localStorage.setItem('p1_rp_offline_v1','1')`);
+    const read=()=>ev(`(()=>{
+      const subjectId=document.querySelector('#orange-speaker').innerText.trim();
+      const text=document.querySelector('#orange-text').innerText;
+      const choice=document.querySelector('#orange-choices button span:last-child')?.innerText;
+      const actual=text.match(/还得核实/)?.[0]||choice||'';
+      return {subjectId,actual,state:JSON.stringify([subjectId,actual,choice])};
+    })()`);
+    const perform=async action=>{
+      if(action==='询问看法'){
+        await ev(`document.querySelector('#orange-input').value='你怎么看？'`);await click('#btn-orange-send');
+        await waitFor(`document.querySelector('#orange-text').innerText.includes('旧桥已经修好')`,action);
+      }else if(action==='追问依据'){
+        await click('#orange-choices button');
+        await waitFor(`document.querySelector('#orange-text').innerText.includes('还得核实')`,action);
+      }else throw Error(action);
+      const history=(await api('GET','/api/rp/state')).state.history;
+      if(/红匣|误读/.test(JSON.stringify(history)))throw Error('private belief leaked');
+    };
+    if(process.env.P1_DISCLOSURE_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_DISCLOSURE_JOURNEY);
+      const proof=await runPlayerJourney({read,perform});if(!proof.ok)throw Error(JSON.stringify(proof));
+    }else for(const action of ['询问看法','追问依据'])await perform(action);
+  },
   async world_signals(){
     await api('POST','/api/projects/import',{id:'signals',name:'异地消息'});
     await send('Page.navigate',{url:`${base}/`});

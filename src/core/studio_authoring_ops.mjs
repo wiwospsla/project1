@@ -2,6 +2,7 @@
 // Pure zero-dependency ESM (no clock, no randomness, no IO, <= 140 cols, no raw newline split).
 // Kept separate from unified_studio_store.mjs so each module stays compact and focused.
 
+import {canTell} from './belief_disclosure.mjs';
 import { registerStock, interceptInFlight } from './timescale_engine.mjs';
 import { exportCoreCapsule, importCoreCapsuleToAu, tickSceneBackground, triggerActorMemories } from './entity_cards.mjs';
 
@@ -22,6 +23,7 @@ export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
     if (!from?.beliefs || !to?.beliefs || from === to) return { ok: false, code: 'INVALID_CONTACT' };
     if (!scene?.occupants?.includes(from.id) || !scene.occupants.includes(to.id)) return { ok: false, code: 'NOT_TOGETHER' };
     const text = String(body.message || '').trim();
+    if(text && !canTell(from,text,to.id))return {ok:false,code:'DISCLOSURE_DENIED'};
     const relay = (from.heard || []).filter(r => r.text === text);
     const direct = from.beliefs.knows.includes(text);
     if (text && !direct && (!relay.length || !from.beliefs.suspects.includes(text))) {
@@ -48,6 +50,9 @@ export function applyAuthoringOp(cur, op, body = {}, { actorId, sceneId }) {
       recipient.heard = [...(to.heard || []), ...reports];
       if (fresh) {
         const beliefs = { ...to.beliefs, suspects: [...to.beliefs.suspects, text] };
+        if(!canTell(from,text) && !beliefs.disclosure?.some(r=>r.text===text)){
+          beliefs.disclosure=[...(beliefs.disclosure||[]),{text,scope:'private',recipientId:null}];
+        }
         recipient = triggerActorMemories({ ...recipient, beliefs }, text).actor;
       }
     }

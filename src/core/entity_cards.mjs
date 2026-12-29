@@ -156,6 +156,7 @@ export function createActorCard({
       knows: [...(beliefs.knows || [])],
       suspects: [...(beliefs.suspects || [])],
       misreads: [...(beliefs.misreads || [])],
+      ...(beliefs.disclosure ? {disclosure:beliefs.disclosure.map(r=>({...r}))} : {}),
       blindSpot: String(beliefs.blindSpot || ''),
     },
     relations: { ...relations },

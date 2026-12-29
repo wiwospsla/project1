@@ -11,6 +11,7 @@ import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { compileStudioSteeringForRp, syncRpTurnIntoStudio } from '../../core/studio_rp_bridge.mjs';
 import { callStructuredLlm } from '../../infrastructure/llm_gateway.mjs';
 
+import {opinionBeat} from '../../core/belief_disclosure.mjs';
 import {experienceView,experienceBeat} from '../../core/experience_view.mjs';
 import { storyStyle, chooseStyle } from './story_style.mjs';
 import { planScene, guardScene, renderLocal, privateAction } from '../../core/story_compass.mjs';
@@ -500,7 +501,7 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       turnResult = renderLocal(plan,turnResult);
     }
     const beat=!privateMove && turnResult.speaker===audience.companion &&
-      experienceBeat(experienceView(studioCur,audience),playerAction,plan);
+      (experienceBeat(experienceView(studioCur,audience),playerAction,plan) || opinionBeat(studioCur,audience,playerAction,plan));
     if(beat && mode==='offline_fallback'){
       turnResult={...turnResult,narration:beat.line,choices:[...beat.choices,...(turnResult.choices||[])].slice(0,4)};
     }

@@ -60,6 +60,15 @@ export function applySlotOp(cur, op, body = {}, { actorId, sceneId }) {
     const list = a.beliefs[bucket].includes(text) ? a.beliefs[bucket] : [...a.beliefs[bucket], text];
     const evidence = String(body.evidenceId || '').trim().slice(0, 96);
     const beliefs = { ...a.beliefs, [bucket]: list };
+    if(body.disclosure!==undefined){
+      const scope=body.disclosure,recipientId=body.recipientId;
+      if(!['public','private','recipient'].includes(scope) || (scope==='recipient' &&
+        (typeof recipientId!=='string'||recipientId===aid||!Object.hasOwn(cur.actors,recipientId)))){
+        return {ok:false,code:'INVALID_DISCLOSURE'};
+      }
+      beliefs.disclosure=(beliefs.disclosure||[]).filter(r=>r.text!==text);
+      beliefs.disclosure.push({text,scope,recipientId:scope==='recipient'?recipientId:null});
+    }
     if (bucket === 'knows' && evidence) {
       const prior = a.beliefs.origins || [];
       if (!prior.some(r => r.text === text && r.evidence === evidence)) beliefs.origins = [...prior, { text, evidence }];
