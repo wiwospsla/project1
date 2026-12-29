@@ -291,6 +291,16 @@ function startLifePanel() {
       intro.append(description);
     }
     else if (text(a.reason)) intro.append(node('p', '', text(a.reason)));
+    const d=a.decision;
+    if(d && (d.duty!=='none'||d.selected==='request'||d.request==='pending')){
+      const box=node('div','life-decision');
+      const label={request:'委托已兑现',duty:'职责已履行',rest:'体力不足，先休息',plan:'执行个人安排',routine:'按日程行动',alert:'留意周围'};
+      const duty={deferred:'职责顺延',withdrawn:'原职责已撤销',review:'职责待核对'};
+      box.append(node('small','',`上次生活推进 · 第 ${d.lifeTick} 步 `),node('strong','',label[d.selected]));
+      if(d.request==='pending')box.append(node('span','',' · 委托仍待办'));
+      if(duty[d.duty])box.append(node('span','',` · ${duty[d.duty]}`));
+      intro.append(box);
+    }
     if (a.duty || a.dutyPlan || a.dutyResult) {
       const box=node('details','life-duty');
       box.open=!!a.dutyPlan || !!a.dutyResult;

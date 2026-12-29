@@ -107,7 +107,7 @@ export function lifeSnapshot(s, rp, sim) {
       training:trainingStatus(s,a,scene,scope), request:requestView(a.life?.request,scene,s.scenes),
       localScene:scope.open.includes(scene?.id)?scene.id:null, localSteps:a.life?.localSteps || 0,
       localReason:waitingFor(s) ? scope.reasons[scene?.id] || (scene?'可单独推进':'尚未入场') : '',
-      notice:a.life?.notice || null, invitation:a.life?.invitation || null,
+      notice:a.life?.notice || null, invitation:a.life?.invitation || null,decision:a.life?.decision || null,
       duty:patrolSource(a,{cards,rp,sim}), dutyPlan:a.life?.dutyPlan || null, dutyResult:a.life?.dutyResult || null,
       memories: n ? companionView({...rp, companion:n.name}).history
         .filter(h => h.witness === n.id && h.role === 'narrator' && !h.obsolete)
@@ -268,6 +268,11 @@ export function lifeAction(state, body, context={}) {
         dutyPatch.dutyPlan={...pending,review:'valid'};
         entry+=tired?' · 巡防等体力恢复':' · 巡防等委托完成';
       }
+      // Snapshot the scheduling evidence, without attributing an inner motive to the actor.
+      const selected=tired?'rest':investigate?'request':patrol?'duty':plan!=='auto'?'plan':alert||revisit?'alert':'routine';
+      const duty=!pending?'none':patrol?'done':review==='withdrawn'?'withdrawn':review==='valid'?'deferred':'review';
+      dutyPatch.decision={selected,duty,request:request?.status||'none',lifeTick,localSteps,
+        institution:pending?.institution||null,recognition:'unknown'};
       if(local)entry=`本地第 ${localSteps} 步 · ${entry}`;
       actors[id] = mark({...card,dynamics:stepTimescale(d,1).state},tick,entry,
         {activity,reason,practice,request,lastTick:local?card.life?.lastTick:tick,localSteps,...dutyPatch,

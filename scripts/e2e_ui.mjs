@@ -1351,6 +1351,10 @@ const VIEWS = {
       } finally {await ev('if(window.realFetch)window.fetch=window.realFetch;void 0');}
     } finally {await ev('window.peer?.close()');}
   },
+  async action_reasons(){
+    const {verifyActionReasons}=await import('./action_reasons_journey.mjs');
+    await verifyActionReasons({api,ev,click,waitFor,base,send,openView,dismissSplash});
+  },
   async invitations(){
     const {verifyInvitations}=await import('./invitations_journey.mjs');
     await verifyInvitations({api,ev,send,click,waitFor,base,openView,dismissSplash});
