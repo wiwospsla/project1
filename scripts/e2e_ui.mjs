@@ -1587,6 +1587,10 @@ const VIEWS = {
     const {verifyAdaptation}=await import('./experience_journey.mjs');
     await verifyAdaptation({api,ev,click,send,waitFor,base},'就说到这里','温迪');
   },
+  async clock_preview(){
+    const {verifyClockPreview}=await import('./clock_preview_journey.mjs');
+    await verifyClockPreview({api,ev,click,send,waitFor,base,openView,dismissSplash});
+  },
   async stage_plans(){
     const {verifyStagePlans}=await import('./stage_plans_journey.mjs');
     await verifyStagePlans({api,ev,click,send,waitFor,base,openView,dismissSplash});
@@ -1645,7 +1649,26 @@ const VIEWS = {
 // A focused run has a fresh database and cannot overwrite the full-suite receipt.
 const focus=process.argv[2]==='--case' ? process.argv[3] : null;
 if(focus!==null && (!focus || !Object.hasOwn(VIEWS,focus)))throw Error(`Unknown case: ${focus}`);
-const selected=Object.entries(VIEWS).filter(([name])=>focus===null || name===focus);
+const all=Object.entries(VIEWS);
+const split=all.findIndex(([name])=>name==='agreement_view');
+if(split<=0)throw Error('missing independent project group');
+const groups=[all.slice(0,split),all.slice(split)];
+const shard=process.argv[2]==='--group'?Number(process.argv[3]):null;
+if(focus===null && shard===null && !process.env.P1_UI_SERIAL){
+  const started=Date.now();
+  const ok=await Promise.all(groups.map((cases,index)=>new Promise(resolve=>{
+    const child=spawn(process.execPath,[process.argv[1],'--group',String(index)],{stdio:'inherit'});
+    child.once('error',err=>{console.error(err.message);resolve(false);});
+    child.once('exit',code=>{
+      console.log(`UI group ${index} · ${cases.length} cases · ${Date.now()-started}ms · exit ${code}`);
+      resolve(code===0);
+    });
+  })));
+  console.log(`E2E_UI ${ok.every(Boolean)?`${all.length}/${all.length} passed`:'failed'} · ${Date.now()-started}ms`);
+  process.exit(ok.every(Boolean)?0:1);
+}
+const selected=shard===null?all.filter(([name])=>focus===null || name===focus):groups[shard];
+if(!selected?.length)throw Error('unknown or empty case group');
 const tmp = mkdtempSync(join(tmpdir(), 'p1-e2e-ui-'));
 let app; let proc; let passed = 0;
 try {
@@ -1716,5 +1739,5 @@ try {
   try { rmSync(tmp, { recursive: true, force: true }); } catch { /* profile may be locked */ }
 }
 const total = selected.length;
-console.log(`${focus ? 'FOCUSED_UI '+focus : 'E2E_UI'} ${passed}/${total} passed`);
+console.log(`${focus ? 'FOCUSED_UI '+focus : shard===null?'E2E_UI':'GROUP_UI '+shard} ${passed}/${total} passed`);
 process.exit(passed === total && errors.length === 0 ? 0 : 1);

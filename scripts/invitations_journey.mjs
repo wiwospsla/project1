@@ -6,6 +6,7 @@ export async function verifyInvitations({api,ev,send,click,waitFor,base,openView
   await dismissSplash();
   await waitFor(`document.querySelector('.ss-tree-item')`,'shell');
   await openView('play');
+  await waitFor(`document.querySelector('#life-panel') && document.querySelector('#orange-speaker')?.offsetWidth`,'life ready');
   await click('#orange-speaker');
   await waitFor(`document.querySelector('#life-panel[open] .life-profile strong')`,'life panel');
   const chosen=await ev(`(()=>{

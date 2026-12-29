@@ -12,6 +12,7 @@ export async function verifyInitiative({api,ev,send,click,waitFor,base,openView,
   if(!queued.ok || queued.sceneSignals?.length!==1 || queued.sceneSignals[0].remaining!==1){
     throw Error(`warning not queued ${queued.code || ''}`);
   }
+  await waitFor(`document.querySelector('#life-panel') && document.querySelector('#orange-speaker')?.offsetWidth`,'life ready');
   await click('#orange-speaker');
   await waitFor(`document.querySelector('#life-panel[open] .life-profile strong')`,'receiver');
   const chosen=await ev(`(()=>{

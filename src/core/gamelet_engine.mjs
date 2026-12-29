@@ -142,19 +142,7 @@ export function stepClocksGamelet(g, {
     costVector.arousal = -6;
     costVector.safety = 6;
     note = `稳住处境（${g.position} -> ${nextPos}），对方时钟顺走 +1`;
-    return {
-      ok: true,
-      costVector,
-      gamelet: {
-        ...g,
-        position: nextPos,
-        clocks,
-        bargainsTaken: bargains,
-        flashbacksUsed: flashbacks,
-        log: [...g.log, note].slice(-16),
-      },
-      summary: note,
-    };
+    g = { ...g, position: nextPos };
   } else {
     return { ok: false, code: 'UNKNOWN_CLOCK_MOVE' };
   }
@@ -212,14 +200,33 @@ export function createWitsDuelGamelet({
 
 const witsNames = { press: '追问', guard: '防守', feint: '试探', reframe: '转移话题' };
 
-export function availableGameletMoves(g) {
+function previewClockMove(g, args, actor) {
+  const {gamelet:after,costVector}=stepClocksGamelet(g,args);
+  const clocks=after.clocks.map(({label,filled,size},i)=>({label,from:g.clocks[i].filled,to:filled,size}))
+    .filter(c=>c.from!==c.to || c.to===c.size);
+  const costs=[];
+  if(actor && actor.id===g.actorId){
+    const next=applyGameletVectorToActor(actor,costVector,{reason:g.type}).actor;
+    for(const [key,delta] of Object.entries(costVector)){
+      if(!delta)continue;
+      const value=a=>key==='debt' ? a.relations.player?.debt??0 : a.dynamics.stocks[`${a.id}.${key}`]?.value;
+      const from=value(actor),to=value(next);
+      if(Number.isFinite(from)&&Number.isFinite(to))costs.push({key,from,to});
+    }
+  }
+  return {clocks,costs,position:after.position,settled:after.settled};
+}
+
+export function availableGameletMoves(g, actor=null) {
   if (!g || g.settled) return [];
   const options = (field, labels) => Object.entries(labels).map(([key, label]) => ({ label, args: { [field]: key } }));
   if (g.type === 'wits_duel') return options('playerMove', witsNames);
   if (g.type === 'beat_tension') return options('mode', Object.fromEntries(Object.entries(BEAT_MODES)
     .map(([id, mode]) => [id, mode.note.split('：')[0]])));
   if (g.type === 'tactical_duel') return options('action', { STRIKE: '进攻', GUARD: '防御', INTERRUPT: '打断' });
-  return options('move', { push: '推进', devils_bargain: '交换筹码', flashback: '启用后手', hold_position: '稳住局面' });
+  const moves=options('move', { push: '推进', devils_bargain: '交换筹码', flashback: '启用后手', hold_position: '稳住局面' });
+  if(g.type!=='progress_clocks')return moves;
+  return moves.map(m=>({...m,preview:previewClockMove(g,m.args,actor)}));
 }
 
 // Opponent chooses from prior public exchanges only. Explicit moves remain available for author previews.

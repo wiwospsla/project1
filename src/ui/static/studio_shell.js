@@ -1569,8 +1569,19 @@ function initStudioShell() {
         const actions = el('div', { class: 'ss-row' });
         for (const move of snap.gameletMoves || []) {
           const btn = el('button', { type: 'button', class: 'ss-btn', 'data-gamelet-move': move.label }, move.label);
-          btn.addEventListener('click', () => runOp({ op: 'step_gamelet', ...move.args }));
-          actions.append(btn);
+          btn.addEventListener('click', () => runOp({ op: 'step_gamelet', ...move.args, expectedRev:snap.studioRev }));
+          const p=move.preview;
+          if(!p){actions.append(btn);continue;}
+          const row=el('div',{class:'ss-card','data-clock-choice':move.args.move});
+          const labels={arousal:'唤醒',fatigue:'疲劳',exposure:'暴露',debt:'人情债',safety:'安全感'};
+          const positions={controlled:'有利',risky:'有风险',desperate:'危急'};
+          const fmt=n=>Number(n.toFixed(3));
+          const effects=p.clocks.map(c=>`${c.label} ${c.from}→${c.to}/${c.size}`);
+          if(p.position!==g.position)effects.push(`处境转为${positions[p.position]||p.position}`);
+          const costs=p.costs.map(c=>`${labels[c.key]||c.key} ${fmt(c.from)}→${fmt(c.to)}`);
+          row.append(btn,el('strong',{'data-clock-result':''},p.settled?'本步结束':'继续行动'),
+            el('div',{},effects.join(' · ')),el('small',{},costs.join(' · ')));
+          actions.append(row);
         }
         panel.append(actions);
         if (g.lastExchange?.comparison) {

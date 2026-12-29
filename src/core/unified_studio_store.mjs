@@ -170,7 +170,7 @@ export function buildStudioSnapshot(state) {
     activeGamelet: st.activeGamelet,
     pendingGamelets: (st.pendingGamelets || []).map(({ instanceId, title, type, round, actorId, sceneId }) =>
       ({ instanceId, title, type, round, actorId, sceneId })),
-    gameletMoves: availableGameletMoves(st.activeGamelet),
+    gameletMoves: availableGameletMoves(st.activeGamelet, st.actors[st.activeGamelet?.actorId]),
     lastResult: st.lastResult,
     vibeHistory: (st.vibeHistory || []).slice(-6).reverse(),
     auBranches: (st.auBranches || []).map((b) => ({
