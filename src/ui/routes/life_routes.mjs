@@ -33,7 +33,7 @@ export function createLifeController(ctx, testInterval) {
   function perform(body) {
     const current = raw();
     const player = rp();
-    if(body.op==='answerInvite' && (body.expectedRev!==(current.studioRev||0) || !body.projectId || !body.preset ||
+    if(['answerInvite','planTogether'].includes(body.op) && (body.expectedRev!==(current.studioRev||0) || !body.projectId || !body.preset ||
       body.epoch!==(getKv('rp_run_epoch')||'initial'))){
       return {ok:false,code:'STALE_INVITATION'};
     }

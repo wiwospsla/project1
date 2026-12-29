@@ -261,13 +261,21 @@ function startLifePanel() {
     const intro = node('div');
     if(a.invitation){
       const inv=a.invitation;
-      const labels={open:'邀请你一起',declined:'已婉拒',accepted:'已接受'};
+      const due=inv.status==='booked' && state.lifeTick>=inv.due;
+      const labels={open:'邀请你一起',declined:'已婉拒',accepted:'已接受',cancelled:'已取消',
+        booked:due?(a.inviteDelay||'可以赴约'):inv.rescheduled?'已改期':'已约好'};
+      const arrange=action=>request({op:'planTogether',actorId:a.id,inviteId:inv.id,expectedRev:state.studioRev,epoch:state.epoch,action});
       const status=node('span','',labels[inv.status]);status.id='life-invite-status';
       const row=node('div','life-row');
       row.append(status,node('span','',inv.label));
       if(inv.status==='open'){
         const answer=accept=>request({op:'answerInvite',actorId:a.id,inviteId:inv.id,accept,expectedRev:state.studioRev,epoch:state.epoch});
-        row.append(button('一起做',()=>answer(true),'life-invite-yes'),button('婉拒',()=>answer(false),'life-invite-no'));
+        row.append(button('一起做',()=>answer(true),'life-invite-yes'),button('约好下一步',()=>arrange('book'),'life-book'),
+          button('婉拒',()=>answer(false),'life-invite-no'));
+      }else if(inv.status==='booked'){
+        row.append(node('small','',`生活第 ${inv.due} 步起 · 等你确认`));
+        if(due && !a.inviteDelay)row.append(button('确认赴约',()=>arrange('attend'),'life-attend'));
+        row.append(button('推迟一步',()=>arrange('postpone'),'life-postpone'),button('取消约定',()=>arrange('cancel'),'life-cancel-plan'));
       }
       intro.append(row);
     }
