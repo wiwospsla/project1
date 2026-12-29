@@ -203,9 +203,15 @@ export function lifeAction(state, body, context={}) {
       const plan = investigate ? 'observe' : patrol ? 'work' : card.life?.plan || 'auto';
       const routine = routines.find(([pattern]) => pattern.test(card.archetype));
       const schedule = routine?.[1] || ['work','train','observe','rest'];
-      const job = tired ? 'rest' : plan !== 'auto' ? plan : alert ? 'observe' : schedule[(lifeTick + localSteps - 1) % schedule.length];
+      const prior=card.life?.notice;
+      const revisit=!local && !tired && plan==='auto' && !alert && prior?.responded===false &&
+        state.cube?.signalHistory?.some(m=>m.id===prior.signalId && m.kind==='warning' && m.to===sc.id &&
+          m.preset===state.preset && m.received===prior.received && m.received<=state.tick && m.from===prior.from);
+      const routineJob=schedule[(lifeTick + localSteps - 1) % schedule.length];
+      const job = tired ? 'rest' : plan !== 'auto' ? plan : (alert || revisit) ? 'observe' : routineJob;
       const reason = tired ? '体力不足，先缓一缓' : plan !== 'auto' ? '照你的安排'
-        : messages.length ? '收到异地预警，查看现场' : alert ? '周围动静引起注意' : '按自己的节奏';
+        : messages.length ? '收到异地预警，查看现场' : alert ? '周围动静引起注意'
+          : revisit ? '主动核实先前收到的预警' : '按自己的节奏';
       const [label, fatigue, tension, gain] = jobs[job];
       let d = change(card.dynamics,id,'fatigue',fatigue);
       d = change(d,id,'arousal',tension);
@@ -221,6 +227,7 @@ export function lifeAction(state, body, context={}) {
         entry = `委托回报 · ${request.report}`;
       }
       const dutyPatch={};
+      if(revisit)dutyPatch.notice={...prior,responded:true,checkedAt:lifeTick};
       if(messages.length){
         const {source,from,received,id:signalId}=messages.at(-1);
         dutyPatch.notice={source,from,received,lifeReceived:lifeTick,signalId,responded:job==='observe' && plan==='auto'};

@@ -1315,6 +1315,10 @@ const VIEWS = {
       } finally {await ev('if(window.realFetch)window.fetch=window.realFetch;void 0');}
     } finally {await ev('window.peer?.close()');}
   },
+  async initiative(){
+    const {verifyInitiative}=await import('./initiative_journey.mjs');
+    await verifyInitiative({api,ev,send,click,waitFor,base,openView,dismissSplash});
+  },
   async local_time(){
     await api('POST','/api/projects/import',{id:'clock_test',name:'局部时间'});
     await api('POST','/api/studio/action',{op:'launch_gamelet',type:'wits_duel',title:'待决协商'});

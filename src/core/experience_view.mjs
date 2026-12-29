@@ -24,7 +24,8 @@ export function experienceView(studio, audience){
   if(delivery && delivery.received<=studio.tick){
     result.push({witness,preset,kind:'warning',id:delivery.id,tick:delivery.received,source:delivery.source,
       fact:`收到来自${delivery.source}的预警，尚未证实具体原因`,label:'追问预警来源',action:'那份预警是从哪里传来的？',
-      intro:'“刚收到一份预警。消息还得核实。”',reply:`“${delivery.source}传来的。我只收到了消息，没亲眼见到那边的事。”`});
+      intro:notice.checkedAt?'“我在这附近看过了。那边究竟发生了什么，还得再问问。”':'“刚收到一份预警。消息还得核实。”',
+      reply:`“${delivery.source}传来的。我只收到了消息，没亲眼见到那边的事。”`});
   }
   const duty=actor.life?.dutyResult;
   if(duty?.status==='done' && duty.actorId===`act_${witness}` && duty.tick<=studio.tick){
