@@ -5,21 +5,24 @@ export function canTell(actor,text,listenerId=null){
   return rule.scope==='public'||(rule.scope==='recipient' && !!listenerId && listenerId===rule.recipientId);
 }
 
-export function spokenBeliefs(actor,listenerId=null){
-  const visible=key=>(actor.beliefs?.[key]||[]).filter(text=>canTell(actor,text,listenerId));
+const titleFor=(actor,text)=>actor.beliefs?.topicTitles?.find(t=>t.text===text)?.title;
+
+export function spokenBeliefs(actor,listenerId=null,{includeTopics=false}={}){
+  const visible=key=>(actor.beliefs?.[key]||[]).filter(text=>canTell(actor,text,listenerId) && (includeTopics||!titleFor(actor,text)));
   const beliefs=[...new Set([...visible('knows'),...visible('misreads')])];
   return {beliefs,suspicions:visible('suspects')};
 }
 
 import {actorBinding} from './actor_identity.mjs';
 
-export function publicOpinions(studio,audience){
+export function publicOpinions(studio,audience,includeTopics=false){
   const ids=Object.keys(audience.relationships||{}).filter(id=>audience.relationships[id].name===audience.companion);
   if(ids.length!==1 || (studio.preset && studio.preset!==(audience.preset||'windblume')))return [];
   const cards=Object.values(studio.actors).filter(a=>actorBinding(a)===ids[0]);
   if(cards.length!==1 || (cards[0].lifePreset && cards[0].lifePreset!==studio.preset))return [];
   const actor=cards[0];
-  return spokenBeliefs(actor).beliefs.map(text=>({label:`聊聊「${text}」`,line:`“依我看，${text}”`,
+  return spokenBeliefs(actor,null,{includeTopics}).beliefs.map(text=>({
+    label:`聊聊「${titleFor(actor,text)||text}」`,line:`“依我看，${text}”`,
     testimony:{actorId:actor.id,text},choices:[{label:'追问判断依据',action:'你是根据什么这样判断的？',delta:{}}]}));
 }
 

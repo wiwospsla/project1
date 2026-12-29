@@ -50,6 +50,16 @@ export function applySlotOp(cur, op, body = {}, { actorId, sceneId }) {
       },
     };
   }
+  if(op==='set_topic_title'){
+    const a=cur.actors[body.actorId];
+    if(!a?.beliefs?.topicTitles?.some(t=>t.text===body.text)||typeof body.topicTitle!=='string'||body.topicTitle.length>48){
+      return {ok:false,code:'INVALID_TOPIC'};
+    }
+    const title=body.topicTitle.trim();
+    const topicTitles=a.beliefs.topicTitles.flatMap(t=>t.text!==body.text?[t]:title?[{...t,title}]:[]);
+    const next={...a,beliefs:{...a.beliefs,topicTitles}};
+    return {ok:true,state:{...cur,actors:{...cur.actors,[a.id]:next}}};
+  }
   if (op === 'add_belief_slot') {
     const aid = String(body.actorId || actorId);
     const a = cur.actors?.[aid];
@@ -60,6 +70,11 @@ export function applySlotOp(cur, op, body = {}, { actorId, sceneId }) {
     const list = a.beliefs[bucket].includes(text) ? a.beliefs[bucket] : [...a.beliefs[bucket], text];
     const evidence = String(body.evidenceId || '').trim().slice(0, 96);
     const beliefs = { ...a.beliefs, [bucket]: list };
+    if(body.topicTitle!==undefined){
+      if(typeof body.topicTitle!=='string'||body.topicTitle.length>48||bucket==='suspects')return {ok:false,code:'INVALID_TOPIC'};
+      beliefs.topicTitles=(beliefs.topicTitles||[]).filter(t=>t.text!==text);
+      if(body.topicTitle.trim())beliefs.topicTitles.push({text,title:body.topicTitle.trim()});
+    }
     if(body.disclosure!==undefined){
       const scope=body.disclosure,recipientId=body.recipientId;
       if(!['public','private','recipient'].includes(scope) || (scope==='recipient' &&

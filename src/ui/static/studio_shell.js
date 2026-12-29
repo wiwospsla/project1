@@ -816,13 +816,28 @@ function initStudioShell() {
         audience.add(new Option('沿用范围（新消息默认公开）',''));
         audience.add(new Option('仅自己知道','private'));audience.add(new Option('可公开','public'));
         for(const p of snap.actors.filter(p=>p.id!==act.id))audience.add(new Option(`仅告诉 ${p.name} · ${p.id}`,`to:${p.id}`));
+        const topic=el('input',{class:'ss-input',id:'ss-topic-title',maxlength:'48',placeholder:'话题标题（可选，点选才揭示）',
+          'aria-label':'话题标题'});
+        bucket.onchange=()=>{topic.disabled=bucket.value==='suspects';};
         record.addEventListener('click', () => {
           const recipient=audience.value.startsWith('to:');
           if (fact.value.trim()) runOp({op:'add_belief_slot',actorId:act.id,text:fact.value,evidenceId:evidence.value,bucket:bucket.value,
+            topicTitle:topic.disabled?undefined:topic.value.trim()||undefined,
             disclosure:recipient?'recipient':audience.value||undefined,recipientId:recipient?audience.value.slice(3):undefined});
         });
-        sourceRow.append(fact, evidence,bucket,audience,record);
+        sourceRow.append(fact, evidence,bucket,audience,topic,record);
         head.append(sourceRow);
+        for(const {text,title} of act.beliefs.topicTitles||[]){
+          const row=el('div',{class:'ss-row'});
+          const edit=el('input',{class:'ss-input',maxlength:'48','aria-label':`修改标题 ${title}`});
+          edit.value=title;
+          const update=el('button',{type:'button',class:'ss-btn'},'更新标题');
+          update.onclick=()=>{
+            if(!edit.value.trim()&&!confirm('移除标题后，可公开的正文将直接显示在话题菜单，也可进入普通对话。继续？'))return;
+            runOp({op:'set_topic_title',actorId:act.id,text,topicTitle:edit.value.trim(),expectedRev:snap.studioRev});
+          };
+          row.append(el('small',{},text),edit,update);head.append(row);
+        }
         if (!sc.occupants.includes(act.id)) {
           const place = el('button', { class: 'ss-btn', type: 'button', id: 'ss-place-actor' }, '放入当前场景');
           place.addEventListener('click', () => runOp({ op: 'place_actor', actorId: act.id, sceneId: sc.id }));

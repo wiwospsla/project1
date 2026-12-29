@@ -19,7 +19,7 @@ function topicsFor(studio,rp,project,epoch){
   const scope=[project,epoch,rp.preset||'windblume',rp.turn,rp.scene,studio.studioRev||0];
   const plan=planScene({view:companionView(rp),action:'聊聊近况'});
   if(plan.hidden||plan.declined||plan.signatureIntentNow||plan.phase==='refusal')return [];
-  return publicOpinions(studio,rp).map(beat=>({beat,label:beat.label,
+  return publicOpinions(studio,rp,true).map(beat=>({beat,label:beat.label,
     id:createHash('sha256').update(JSON.stringify([...scope,beat.testimony])).digest('hex')}));
 }
 import {testimony} from '../../core/testimony.mjs';

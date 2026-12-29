@@ -1483,6 +1483,10 @@ const VIEWS = {
     }else for(const a of ['询问听闻','核对传话人'])await follow(a);
     await verifyAdaptation({api,ev,click,send,waitFor,base},'你转告我的','安柏','amber');
   },
+  async reveal(){
+    const {verifyReveal}=await import('./reveal_journey.mjs');
+    await verifyReveal({api,ev,click,send,waitFor,base,dismissSplash,openView});
+  },
   async topics(){
     await api('POST','/api/projects/import',{id:'choir',name:'合唱队'});
     await api('POST','/api/life',{op:'step'});

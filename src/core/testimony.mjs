@@ -17,7 +17,7 @@ export function testimony(studio,rp,action,plan){
   const actor=cards[0], scene=studio.scenes[rp.scene];
   if(cards.length!==1 || actor.id!==prior.actorId || last.speaker!==rp.companion || rp.relationships[last.witness]?.name!==rp.companion ||
     (actor.lifePreset && actor.lifePreset!==studio.preset))return null;
-  const visible=spokenBeliefs(actor);
+  const visible=spokenBeliefs(actor,null,{includeTopics:true});
   if(prior.reportId){
     const report=actor.heard?.find(r=>r.statementId===prior.reportId && r.text===prior.text && r.viaPlayer &&
       r.speaker && r.preset===studio.preset && r.tick<=studio.tick && !actor.beliefs.knows.includes(r.text));
