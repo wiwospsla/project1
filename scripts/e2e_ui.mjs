@@ -1587,6 +1587,10 @@ const VIEWS = {
     const {verifyAdaptation}=await import('./experience_journey.mjs');
     await verifyAdaptation({api,ev,click,send,waitFor,base},'就说到这里','温迪');
   },
+  async stage_plans(){
+    const {verifyStagePlans}=await import('./stage_plans_journey.mjs');
+    await verifyStagePlans({api,ev,click,send,waitFor,base,openView,dismissSplash});
+  },
   async backup_scope(){
     const {verifyBackup}=await import('./backup_scope_journey.mjs');
     await verifyBackup({api,ev,send,click,waitFor,base,openView,dismissSplash});

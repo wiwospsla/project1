@@ -25,7 +25,8 @@ function topicsFor(studio,rp,project,epoch){
 }
 import {testimony} from '../../core/testimony.mjs';
 import {opinionBeat} from '../../core/belief_disclosure.mjs';
-import {experienceView,experienceBeat,experienceTopics} from '../../core/experience_view.mjs';
+import {experienceView,experienceBeat,experienceTopics,planOptions} from '../../core/experience_view.mjs';
+import {lifeAction} from '../../core/life.mjs';
 import { storyStyle, chooseStyle } from './story_style.mjs';
 import { planScene, guardScene, renderLocal, privateAction } from '../../core/story_compass.mjs';
 
@@ -456,16 +457,31 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     const rawStudio = getKv('unified_studio_state', null) || createEmptyStudioState();
     const studioCur = { ...rawStudio, storyProcess: spCur, preset: isDsmp ? 'dsmp_s2' : 'windblume' };
     const followKey=(record,turn)=>createHash('sha256').update(JSON.stringify([activeProject(),runEpoch(ctx),turn,
-      record.witness,record.preset,record.kind,record.id,record.tick,record.action,record.reply])).digest('hex');
+      record.witness,record.preset,record.kind,record.id,record.tick,record.action,record.reply,
+      record.actorId,record.due,record.lifeTick,record.phase])).digest('hex');
     let topic=null;
     if(followId!==undefined){
       const last=cur.history.at(-1);
       const offered=last?.turn===cur.turn && last.choices?.some(c=>c.action===playerAction && c.delta?.followId===followId);
-      const record=offered && experienceView(studioCur,audience).find(e=>e.action===playerAction && followKey(e,cur.turn)===followId);
-      if(!record || bound || topicId!==undefined || Object.keys(delta).length || !experienceBeat([record],playerAction,plan)){
-        return sendJson(response,409,{ok:false,code:'STALE_TOPIC'});
+      const stale=()=>sendJson(response,409,{ok:false,code:'STALE_TOPIC'});
+      if(!offered||bound||topicId!==undefined||Object.keys(delta).length||privateMove)return stale();
+      const records=experienceView(studioCur,audience);
+      const record=records.find(e=>e.action===playerAction && followKey(e,cur.turn)===followId);
+      if(record){
+        topic=experienceBeat([record],playerAction,plan);
+        if(!topic)return stale();
+      }else{
+        if(plan.hidden||plan.declined||plan.signatureIntentNow||plan.phase==='refusal')return stale();
+        const agreement=records.find(e=>e.kind==='agreement');
+        const option=agreement && planOptions(agreement).find(c=>c.action===playerAction);
+        if(!option||followKey({...agreement,action:playerAction},cur.turn)!==followId)return stale();
+        const result=lifeAction(studioCur,{op:'planTogether',actorId:agreement.actorId,inviteId:agreement.id,action:option.command});
+        if(!result.ok)return stale();
+        const actors=result.state.actors;
+        const due=actors[agreement.actorId].life.invitation.due;
+        const line=option.command==='cancel'?'“这次的约定已取消。以后想见面，我们再约。”':`“已经改期，生活第 ${due} 步再见。”`;
+        topic={line,actors,choices:[]};
       }
-      topic={record,line:record.reply,choices:[]};
     }
     if(topicId!==undefined){
       if(!bound && playerAction==='聊聊近况' && !Object.keys(delta).length){
@@ -553,6 +569,9 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
           const record=experienceView(studioCur,audience).find(e=>e.action===c.action && e.reply);
           return record?{...c,delta:{followId:followKey(record,cur.turn+1)}}:c;
         });
+      if(beat.record?.kind==='agreement')for(const {label,action} of planOptions(beat.record)){
+        options.push({label,action,delta:{followId:followKey({...beat.record,action},cur.turn+1)}});
+      }
       turnResult={...turnResult,...(beat.asNarrator?{speaker:'旁白'}:{}),narration:beat.line,
         choices:[...options,...(turnResult.choices||[])].slice(0,4),...(statementId?{statementId}:{}),
         ...(beat.testimony?{testimony:beat.testimony}:{})};

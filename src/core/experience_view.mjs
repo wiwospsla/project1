@@ -24,6 +24,7 @@ export function experienceView(studio, audience){
       const line={booked:`我们约好一起${activity}，尚未赴约。${now>=inv.due?'时间到了，等你确认。':`约在生活第 ${inv.due} 步。`}`,
         cancelled:`我们一起${activity}的约定已取消。`,fulfilled:`我们都已赴约，一起${activity}了。`}[phase];
       result.push({kind:'agreement',phase,witness,preset,id:inv.id,tick:inv.answered??inv.offered,
+        actorId:actor.id,due:inv.due,lifeTick:now,
         fact:line,label:'聊聊我们的约定',intro:`“${line}”`});
     }
   }
@@ -54,6 +55,14 @@ export function experienceView(studio, audience){
 function reportBeat(record){
   return {record,line:record.intro,testimony:record.testimony,
     choices:[{label:'追问传话经过',action:'你是根据什么这样判断的？',delta:{}}]};
+}
+
+export function planOptions(record){
+  if(record.kind!=='agreement'||record.phase!=='booked')return [];
+  return [
+    {label:'推迟一步',action:'把我们的约定推迟一步吧。',command:'postpone'},
+    {label:'取消这次约定',action:'这次就先取消吧。',command:'cancel'},
+  ];
 }
 
 export function experienceTopics(records){
