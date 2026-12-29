@@ -6,7 +6,7 @@
 
 const DEFAULT_MAX_STEPS = 40;
 const TRACKED_SLICES = Object.freeze([
-  'tick', 'activeActorId', 'activeSceneId', 'actors', 'scenes', 'switches',
+  'tick', 'lifeTick', 'activeActorId', 'activeSceneId', 'actors', 'scenes', 'switches',
   'pages', 'commonEvents', 'activeGamelet', 'pendingGamelets', 'vibeHistory', 'auBranches',
   'cube', 'pluginRegistry', 'lastResult', 'stageAudio', 'rpBranch',
 ]);

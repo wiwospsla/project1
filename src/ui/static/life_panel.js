@@ -45,7 +45,8 @@ function startLifePanel() {
   const localStep=button('只推进此地',()=>request({op:'localStep',actorId:actor.id,sceneId:actor.localScene,
     expectedRev:state.studioRev}),'life-local-step');
   localStep.hidden=true;
-  clock.append(label, interval, tick, step,localStep);
+  const progress=node('small','life-progress');
+  clock.append(label, interval, progress,tick, step,localStep);
   const profile = node('section', 'life-profile');
   const columns = node('div', 'life-columns');
   const actions = node('section');
@@ -240,7 +241,8 @@ function startLifePanel() {
     picker.selectedIndex = people.indexOf(actor);
     toggle.checked = !!state.enabled;
     interval.value = String([10000, 30000, 60000].includes(state.intervalMs) ? state.intervalMs : 30000);
-    tick.textContent = `第 ${text(state.tick) || '0'} 刻 · ${state.fault || state.waiting || (state.enabled ? '自动生活中' : '已暂停')}`;
+    progress.textContent=state.lifeTick==null?'':`回合 ${state.turn} · 生活 ${state.lifeTick}`;
+    tick.textContent = `工作台第 ${text(state.tick) || '0'} 刻 · ${state.fault || state.waiting || (state.enabled ? '自动生活中' : '已暂停')}`;
     step.disabled = !!state.waiting;
     localStep.hidden=!actor?.localScene;
     if(actor?.localScene){
@@ -258,8 +260,10 @@ function startLifePanel() {
     ask.hidden = a.location === '尚未入场' || a.request?.status === 'pending';
     const intro = node('div');
     if(a.notice){
-      intro.append(node('p','life-notice',a.notice.received===state.tick?'收到异地预警':a.notice.responded?'预警已处理':'已收到预警，保留原安排'));
-      intro.append(node('small','',`第 ${a.notice.received} 刻 · 来自${a.notice.source}`));
+      const received=a.notice.lifeReceived ?? a.notice.received;
+      const current=received===(state.lifeTick ?? state.tick);
+      intro.append(node('p','life-notice',current?'收到异地预警':a.notice.responded?'预警已处理':'已收到预警，保留原安排'));
+      intro.append(node('small','',`生活第 ${received} 步 · 来自${a.notice.source}`));
     }
     if(a.localReason)intro.append(node('p','life-local-reason',a.localReason));
     cancel.hidden = a.request?.status !== 'pending' || !state.canCancel;

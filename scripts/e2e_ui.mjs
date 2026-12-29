@@ -1349,6 +1349,42 @@ const VIEWS = {
     const {verifySharedTime}=await import('./shared_time_journey.mjs');
     await verifySharedTime({api,ev,click,waitFor});
   },
+  async world_clocks(){
+    await api('POST','/api/projects/import',{id:'mixed_clock',name:'独立时钟'});
+    await send('Page.navigate',{url:`${base}/`});
+    await waitFor(`document.querySelector('#btn-enter-stage')`,'stage');
+    await dismissSplash();await waitFor(`document.querySelector('.ss-tree-item')`, 'shell');
+    await openView('play');
+    const open=async()=>{
+      await waitFor(`document.querySelector('#life-panel') && document.querySelector('#orange-speaker')?.offsetWidth`,'life ready');
+      await click('#orange-speaker');
+      await waitFor(`document.querySelector('#life-panel[open] .life-progress')?.innerText`, 'clock shown');
+    };
+    await open();
+    const read=()=>ev(`(()=>{
+      const p=document.querySelector('#life-panel[open]');
+      return {subjectId:p.querySelector('select[aria-label="切换人物"]').value,state:p.querySelector('.life-clock').innerText,
+        actual:p.querySelector('.life-progress').innerText};
+    })()`);
+    const perform=async action=>{
+      if(action==='推进玩家回合'){
+        await click('#life-close');
+        await ev(`localStorage.setItem('p1_rp_offline_v1','1');document.querySelector('#orange-input').value='观察广场'`);
+        await click('#btn-orange-send');
+        await waitFor(`!document.querySelector('#btn-orange-send').disabled`, 'turn sent');
+        await open();
+      }else if(action==='推进人物生活'){
+        await click('#life-step');await waitFor(`!document.querySelector('#life-step').disabled`,action);
+      }else throw Error('unknown time action');
+    };
+    if(process.env.P1_CLOCKS_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_CLOCKS_JOURNEY);
+      const proof=await runPlayerJourney({read,perform});if(!proof.ok)throw Error(JSON.stringify(proof));
+    }else for(const [action,expected] of [['推进玩家回合','回合 1 · 生活 0'],['推进人物生活','回合 1 · 生活 1']]){
+      await perform(action);if((await read()).actual!==expected)throw Error(action);
+    }
+    if(!await ev(`document.querySelector('.life-entry')?.innerText.includes('练习')`))throw Error('skipped routine');
+  },
   async world_signals(){
     await api('POST','/api/projects/import',{id:'signals',name:'异地消息'});
     await send('Page.navigate',{url:`${base}/`});

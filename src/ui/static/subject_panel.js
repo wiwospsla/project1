@@ -378,7 +378,7 @@
         box.append(el('p','sp-pending',`发往${peers.find(p=>p.cardId===m.to)?.name || '待恢复地点'} · 还需 ${m.remaining} 刻`));
       }
       for(const m of data.signalHistory.filter(m=>m.to===s.cardId).slice(-4)){
-        box.append(el('p','',`第 ${m.received} 刻收到来自${m.source}的预警`));
+        box.append(el('p','',`生活第 ${m.lifeReceived??m.received} 步收到来自${m.source}的预警`));
       }
       const delay=el('input');delay.type='number';delay.min='1';delay.max='30';delay.value='2';delay.setAttribute('aria-label','送达所需刻数');
       if(peers.length)box.append(destination,el('small','','送达所需刻数（1–30）'),delay,button('发出预警','send-warning',async()=>{

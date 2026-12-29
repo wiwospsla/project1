@@ -19,7 +19,7 @@ export function advanceSignals(state){
     }
     if(item.remaining>1){pending.push({...item,remaining:item.remaining-1});continue;}
     if(!arrivals.has(item.to))arrivals.set(item.to,[]);
-    arrivals.get(item.to).push({...item,remaining:0,received:state.tick+1});
+    arrivals.get(item.to).push({...item,remaining:0,received:state.tick+1,lifeReceived:(state.lifeTick??state.tick)+1});
   }
   const history=[...(state.cube.signalHistory||[]),...[...arrivals.values()].flat()].slice(-128);
   return {cube:{...state.cube,sceneSignals:pending,signalHistory:history},arrivals};

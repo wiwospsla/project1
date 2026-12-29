@@ -113,7 +113,7 @@ export function lifeSnapshot(s, rp, sim) {
         .filter(h => h.witness === n.id && h.role === 'narrator' && !h.obsolete)
         .slice(-6).map(h => ({turn:h.turn, text:h.content})) : [] };
   });
-  return { ok:true, actors, companionId, tick:s.tick, waiting:waitingFor(s),
+  return { ok:true, actors, companionId, tick:s.tick, lifeTick:s.lifeTick??s.tick, turn:rp.turn??0, waiting:waitingFor(s),
     preset:rp.preset || 'windblume', personal:true, canCancel:true };
 }
 
@@ -182,6 +182,7 @@ export function lifeAction(state, body, context={}) {
   }
   if (!local && waitingFor(state)) return {ok:false,code:'AWAIT_PLAYER'};
   const tick = state.tick + Number(!local);
+  const lifeTick = (state.lifeTick ?? state.tick) + Number(!local);
   const {cube,arrivals}=local?{cube:state.cube,arrivals:new Map()}:advanceSignals(state);
   const actors = {...state.actors};
   const scenes = {...state.scenes};
@@ -202,7 +203,7 @@ export function lifeAction(state, body, context={}) {
       const plan = investigate ? 'observe' : patrol ? 'work' : card.life?.plan || 'auto';
       const routine = routines.find(([pattern]) => pattern.test(card.archetype));
       const schedule = routine?.[1] || ['work','train','observe','rest'];
-      const job = tired ? 'rest' : plan !== 'auto' ? plan : alert ? 'observe' : schedule[(tick + localSteps - 1) % schedule.length];
+      const job = tired ? 'rest' : plan !== 'auto' ? plan : alert ? 'observe' : schedule[(lifeTick + localSteps - 1) % schedule.length];
       const reason = tired ? '体力不足，先缓一缓' : plan !== 'auto' ? '照你的安排'
         : messages.length ? '收到异地预警，查看现场' : alert ? '周围动静引起注意' : '按自己的节奏';
       const [label, fatigue, tension, gain] = jobs[job];
@@ -222,7 +223,7 @@ export function lifeAction(state, body, context={}) {
       const dutyPatch={};
       if(messages.length){
         const {source,from,received,id:signalId}=messages.at(-1);
-        dutyPatch.notice={source,from,received,signalId,responded:job==='observe' && plan==='auto'};
+        dutyPatch.notice={source,from,received,lifeReceived:lifeTick,signalId,responded:job==='observe' && plan==='auto'};
         entry+=` · 预警来自${messages.map(m=>m.source).join('、')}`;
       }
       if (pending && (patrol || review==='withdrawn')) {
@@ -244,6 +245,7 @@ export function lifeAction(state, body, context={}) {
     scenes[sc.id] = tickSceneBackground({...sc,dynamics:dyn},1);
   }
   if(local)return {ok:true,state:{...state,actors,scenes}};
-  const rt = runCubeRuntimeTick({...state,cube,tick,actors,scenes,activeActorId:'__unbound_actor__',activeSceneId:'__unbound_scene__'});
+  const rt = runCubeRuntimeTick({...state,cube,tick,lifeTick,actors,scenes,
+    activeActorId:'__unbound_actor__',activeSceneId:'__unbound_scene__'});
   return {ok:true,state:{...rt.state,activeActorId:state.activeActorId,activeSceneId:state.activeSceneId}};
 }

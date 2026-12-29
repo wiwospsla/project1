@@ -84,7 +84,7 @@ export function createEmptyStudioState() {
   });
   return {
     schema: 'p1.studio_state.v1',
-    tick: 0,
+    tick: 0, lifeTick: 0,
     actors: { oc_1: actor },
     scenes: { sc_1: scene },
     switches: {},
@@ -557,7 +557,7 @@ export function applyStudioAction(state, body = {}, ocGraph = null) {
       ok: true,
       state: {
         ...cur,
-        tick: (cur.tick || 0) + 1,
+        tick: (cur.tick || 0) + 1, lifeTick:cur.lifeTick ?? cur.tick ?? 0,
         actors: { ...cur.actors, [actor.id]: r.actor },
         scenes: nextScenes,
         lastResult: { kind: 'solo_interact', vector: r.appliedVector, triggered: r.triggeredMemories },
@@ -568,7 +568,7 @@ export function applyStudioAction(state, body = {}, ocGraph = null) {
     const n = Math.max(1, Math.min(20, Math.trunc(Number(body.ticks) || 1)));
     const nextScenes = {};
     for (const [k, sc] of Object.entries(cur.scenes)) nextScenes[k] = tickSceneBackground(sc, n);
-    let nextState = { ...cur, tick: (cur.tick || 0) + n, scenes: nextScenes };
+    let nextState = { ...cur, tick: (cur.tick || 0) + n, lifeTick:cur.lifeTick ?? cur.tick ?? 0, scenes: nextScenes };
     const pluginReg = ensurePluginRegistry(nextState);
     const icebergOn = pluginReg.plugins?.core_iceberg_sim?.enabled !== false;
     let cubeTransitions = [];

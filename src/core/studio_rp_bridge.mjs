@@ -153,6 +153,7 @@ export function syncRpTurnIntoStudio(studioState, { playerAction = '', delta = {
   const baseState = {
     ...studioState,
     tick: (studioState.tick || 0) + 1,
+    lifeTick: studioState.lifeTick ?? studioState.tick ?? 0,
     activeActorId: actor?.id || '__unbound_actor__', activeSceneId: scene?.id || '__unbound_scene__',
     actors: nextActor ? { ...studioState.actors, [nextActor.id]: nextActor } : studioState.actors,
     scenes: nextScene ? { ...studioState.scenes, [nextScene.id]: nextScene } : studioState.scenes,
