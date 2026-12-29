@@ -259,6 +259,18 @@ function startLifePanel() {
     personal.hidden = !state.personal;
     ask.hidden = a.location === '尚未入场' || a.request?.status === 'pending';
     const intro = node('div');
+    if(a.invitation){
+      const inv=a.invitation;
+      const labels={open:'邀请你一起',declined:'已婉拒',accepted:'已接受'};
+      const status=node('span','',labels[inv.status]);status.id='life-invite-status';
+      const row=node('div','life-row');
+      row.append(status,node('span','',inv.label));
+      if(inv.status==='open'){
+        const answer=accept=>request({op:'answerInvite',actorId:a.id,inviteId:inv.id,accept,expectedRev:state.studioRev,epoch:state.epoch});
+        row.append(button('一起做',()=>answer(true),'life-invite-yes'),button('婉拒',()=>answer(false),'life-invite-no'));
+      }
+      intro.append(row);
+    }
     if(a.notice){
       const received=a.notice.lifeReceived ?? a.notice.received;
       const current=received===(state.lifeTick ?? state.tick);
@@ -359,6 +371,11 @@ function startLifePanel() {
       const data = await response.json();
       if (seq !== version || !panel.open) return;
       const changed = state && (data.projectId !== state.projectId || data.preset !== state.preset);
+      if (['STALE_INVITATION','INVITE_UNAVAILABLE'].includes(data.code)) {
+        retry.hidden=false;
+        status.textContent=data.code==='STALE_INVITATION'?'邀约或进度已更新，请重新读取。':'请等对方恢复体力、回到原地点并结束待决活动后再接受。';
+        return;
+      }
       if (['STALE_LOCAL_STEP','LOCAL_STEP_BLOCKED'].includes(data.code)) {
         retry.hidden=false;
         status.textContent='待决范围或地点已改变，本次没有推进。请重新读取。';
@@ -373,6 +390,7 @@ function startLifePanel() {
       if (changed) actor = null;
       state = data;
       state.studioRev = Number(response.headers.get('X-P1-Life-Revision') ?? -1);
+      state.epoch=response.headers.get('X-P1-Life-Epoch');
       if (['interact', 'talk'].includes(payload?.op)) {
         notes.delete(noteKey(payload.actorId));
         note.value = '';

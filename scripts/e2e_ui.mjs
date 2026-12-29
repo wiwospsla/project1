@@ -451,40 +451,76 @@ const VIEWS = {
     await ev(`window.dispatchEvent(new Event('p1:studio-changed'))`);
   },
   async life_media() {
-    await api('POST','/api/rp/turn',{offline:true, action:'听一首广场小曲'});
-    await openView('play');
-    await click('#rm-face-frame');
-    await waitFor(`document.querySelector('#life-panel[open] .life-shared')?.textContent.includes('广场小曲')`, 'witness history');
-    const png = await ev(`(() => { const c = document.createElement('canvas'); c.width=39; c.height=48;
-      c.getContext('2d').fillRect(0,0,39,48); return c.toDataURL() })()`);
-    const path = join(tmp, 'life-test.png');
-    writeFileSync(path, Buffer.from(png.split(',')[1], 'base64'));
-    const replace = async (button, image) => {
-      await click(button);
-      await waitFor(`document.querySelector('#life-media[open]')`, 'image editor');
-      const doc = await send('DOM.getDocument');
-      const input = await send('DOM.querySelector',{nodeId:doc.root.nodeId, selector:'#life-media input'});
-      await send('DOM.setFileInputFiles',{nodeId:input.nodeId, files:[path]});
-      await waitFor(`!document.querySelector('#life-apply').disabled`, 'preview decoded');
-      if (await ev(`document.querySelector('${image}').naturalWidth === 39`)) throw Error('preview changed stage');
-      await click('#life-apply');
-      await waitFor(`document.querySelector('${image}').naturalWidth === 39`, 'stage updated');
-    };
-    await replace('#life-portrait','#orange-portrait');
-    await waitFor(`document.querySelector('#life-panel .life-face')?.naturalWidth === 39`, 'portrait in profile');
-    await ev(`window.dispatchEvent(new CustomEvent('p1:life-open',{detail:{actorId:'amber'}}))`);
-    await waitFor(`document.querySelector('#life-panel h3')?.textContent==='安柏'`, 'other actor');
-    if (await ev(`!!document.querySelector('.life-shared') || document.querySelector('.life-face')?.naturalWidth === 39`)) {
-      throw Error('other actor inherited image or memory');
+    let step = 'rp turn';
+    // 脱敏定位：只报步骤、弹窗开合与像素宽度，不含正文、路径或账号信息。
+    const locate = () => ev(`(() => { const w = sel => document.querySelector(sel)?.naturalWidth ?? -1;
+      return JSON.stringify({ open: [...document.querySelectorAll('dialog[open]')].map(d => d.id).filter(Boolean),
+        portrait: w('#orange-portrait'), bg: w('#orange-bg') }); })()`).catch(() => '{"dialogs":"unreadable"}');
+    // 失败后先走产品自身的返回路径收回弹窗（临时放开 confirm），再兜底 close，避免 dialog[open] 挡住下一场景。
+    const closeDialogs = () => ev(`(() => {
+      const confirmSaved = window.confirm;
+      try {
+        window.confirm = () => true;
+        const media = document.getElementById('life-media');
+        if (media?.open) media.querySelector('#life-media-back')?.click();
+        for (const id of ['life-media', 'life-panel']) {
+          const d = document.getElementById(id);
+          if (d?.open) d.close();
+        }
+        return true;
+      } catch { return false; } finally { window.confirm = confirmSaved; }
+    })()`).catch(() => false);
+    try {
+      await api('POST','/api/rp/turn',{offline:true, action:'听一首广场小曲'});
+      step = 'play view'; await openView('play');
+      step = 'companion panel'; await click('#rm-face-frame');
+      step = 'witness history';
+      await waitFor(`document.querySelector('#life-panel[open] .life-shared')?.textContent.includes('广场小曲')`,
+        'witness history');
+      step = 'test image';
+      const png = await ev(`(() => { const c = document.createElement('canvas'); c.width=39; c.height=48;
+        c.getContext('2d').fillRect(0,0,39,48); return c.toDataURL() })()`);
+      const path = join(tmp, 'life-test.png');
+      writeFileSync(path, Buffer.from(png.split(',')[1], 'base64'));
+      const replace = async (button, image) => {
+        step = `replace ${button}`;
+        await click(button);
+        await waitFor(`document.querySelector('#life-media[open]')`, 'image editor');
+        const doc = await send('DOM.getDocument');
+        const input = await send('DOM.querySelector',{nodeId:doc.root.nodeId, selector:'#life-media input'});
+        await send('DOM.setFileInputFiles',{nodeId:input.nodeId, files:[path]});
+        await waitFor(`!document.querySelector('#life-apply').disabled`, 'preview decoded');
+        if (await ev(`document.querySelector('${image}').naturalWidth === 39`)) throw Error('preview changed stage');
+        await click('#life-apply');
+        await waitFor(`document.querySelector('${image}').naturalWidth === 39`, 'stage updated');
+      };
+      step = 'portrait stage'; await replace('#life-portrait','#orange-portrait');
+      step = 'portrait in profile';
+      await waitFor(`document.querySelector('#life-panel .life-face')?.naturalWidth === 39`, 'portrait in profile');
+      step = 'other actor';
+      await ev(`window.dispatchEvent(new CustomEvent('p1:life-open',{detail:{actorId:'amber'}}))`);
+      await waitFor(`document.querySelector('#life-panel h3')?.textContent==='安柏'`, 'other actor');
+      step = 'other actor isolation';
+      if (await ev(`!!document.querySelector('.life-shared') || document.querySelector('.life-face')?.naturalWidth === 39`)) {
+        throw Error('other actor inherited image or memory');
+      }
+      step = 'return portrait';
+      await click('#life-close'); await click('#orange-speaker');
+      await waitFor(`document.querySelector('#life-panel .life-face')?.naturalWidth === 39`, 'return portrait');
+      step = 'restore portrait';
+      await click('#life-portrait'); await click('#life-reset');
+      await waitFor(`document.querySelector('#orange-portrait').naturalWidth !== 39`, 'restore portrait');
+      step = 'close panel';
+      await click('#life-close');
+      step = 'background stage'; await replace('#stage-change-bg','#orange-bg');
+      step = 'restore background';
+      await click('#stage-change-bg'); await click('#life-reset');
+      await waitFor(`document.querySelector('#orange-bg').naturalWidth !== 39`, 'restore background');
+    } catch (e) {
+      throw new Error(`life_media@${step}: ${e.message} | ${await locate()}`);
+    } finally {
+      await closeDialogs();
     }
-    await click('#life-close'); await click('#orange-speaker');
-    await waitFor(`document.querySelector('#life-panel .life-face')?.naturalWidth === 39`, 'return portrait');
-    await click('#life-portrait'); await click('#life-reset');
-    await waitFor(`document.querySelector('#orange-portrait').naturalWidth !== 39`, 'restore portrait');
-    await click('#life-close');
-    await replace('#stage-change-bg','#orange-bg');
-    await click('#stage-change-bg'); await click('#life-reset');
-    await waitFor(`document.querySelector('#orange-bg').naturalWidth !== 39`, 'restore background');
   },
   async subjects() {
     await api('POST','/api/rp/turn',{offline:true,action:'观察'});
@@ -1314,6 +1350,10 @@ const VIEWS = {
         if((await api('GET','/api/rp/state')).state.turn!==aTurn+4)throw Error('reloaded twice');
       } finally {await ev('if(window.realFetch)window.fetch=window.realFetch;void 0');}
     } finally {await ev('window.peer?.close()');}
+  },
+  async invitations(){
+    const {verifyInvitations}=await import('./invitations_journey.mjs');
+    await verifyInvitations({api,ev,send,click,waitFor,base,openView,dismissSplash});
   },
   async initiative(){
     const {verifyInitiative}=await import('./initiative_journey.mjs');

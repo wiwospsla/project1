@@ -107,7 +107,7 @@ export function lifeSnapshot(s, rp, sim) {
       training:trainingStatus(s,a,scene,scope), request:requestView(a.life?.request,scene,s.scenes),
       localScene:scope.open.includes(scene?.id)?scene.id:null, localSteps:a.life?.localSteps || 0,
       localReason:waitingFor(s) ? scope.reasons[scene?.id] || (scene?'可单独推进':'尚未入场') : '',
-      notice:a.life?.notice || null,
+      notice:a.life?.notice || null, invitation:a.life?.invitation || null,
       duty:patrolSource(a,{cards,rp,sim}), dutyPlan:a.life?.dutyPlan || null, dutyResult:a.life?.dutyResult || null,
       memories: n ? companionView({...rp, companion:n.name}).history
         .filter(h => h.witness === n.id && h.role === 'narrator' && !h.obsolete)
@@ -170,13 +170,29 @@ export function lifeAction(state, body, context={}) {
       const next = { ...a, life: { ...a.life, plan:action, reason:action === 'auto' ? '自己安排' : `下一拍：${jobs[action][0]}` } };
       return { ok:true,state:{...state,actors:{...state.actors,[a.id]:next}} };
     }
-    if (op !== 'interact' || !Object.hasOwn(SOLO_INTERACTION_CATALOG,interactionId)) return {ok:false,code:'INVALID_LIFE_ACTION'};
     const scene = Object.values(state.scenes).find(s => s.occupants.includes(a.id));
-    const note = String(body.note || '').trim().slice(0,160);
-    const result = interactWithActor(a,interactionId,{scene,note});
-    const label = SOLO_INTERACTION_CATALOG[interactionId].label;
-    const practice = (a.life?.practice || 0) + (interactionId === 'train_skill' ? 2 : 0);
-    const next = mark(result.actor,state.tick,`${label}${note ? ` · ${note}` : ''}`,{activity:label,practice,reason:'与你一起'});
+    const inv=a.life?.invitation;
+    const answering=op==='answerInvite';
+    if(answering){
+      if(inv?.status!=='open'||inv.id!==body.inviteId||typeof body.accept!=='boolean')return {ok:false,code:'STALE_INVITATION'};
+      if(!body.accept){
+        const next=mark(a,state.tick,`你婉拒了${inv.label}的邀请`,{invitation:{...inv,status:'declined',answered:state.tick}});
+        return {ok:true,state:{...state,actors:{...state.actors,[a.id]:next}}};
+      }
+      if(!scene || scene.id!==inv.sceneId || waitingFor(state) || lifePriority(a,scene).tired)return {ok:false,code:'INVITE_UNAVAILABLE'};
+    }
+    const activityId=answering?inv.interactionId:interactionId;
+    if((!answering && op!=='interact')||!Object.hasOwn(SOLO_INTERACTION_CATALOG,activityId))return {ok:false,code:'INVALID_LIFE_ACTION'};
+    const note = answering?'':String(body.note || '').trim().slice(0,160);
+    const result = interactWithActor(a,activityId,{scene,note});
+    const label = SOLO_INTERACTION_CATALOG[activityId].label;
+    const practice = (a.life?.practice || 0) + (activityId === 'train_skill' ? 2 : 0);
+    const patch={activity:label,practice,reason:'与你一起'};
+    if(answering)patch.invitation={...inv,status:'accepted',answered:state.tick};
+    else if(scene && inv?.status!=='open' && ['tend_quiet','train_skill'].includes(activityId)){
+      patch.sharedActivity={sceneId:scene.id,interactionId:activityId,label,tick:state.tick};
+    }
+    const next = mark(result.actor,state.tick,`${answering?'接受邀请 · ':''}${label}${note ? ` · ${note}` : ''}`,patch);
     return {ok:true,state:{...state,actors:{...state.actors,[a.id]:next},
       scenes:result.scene ? {...state.scenes,[scene.id]:result.scene} : state.scenes}};
   }
@@ -227,6 +243,14 @@ export function lifeAction(state, body, context={}) {
         entry = `委托回报 · ${request.report}`;
       }
       const dutyPatch={};
+      const shared=card.life?.sharedActivity;
+      if(shared && shared.sceneId===sc.id && !local && !tired && !alert && !revisit && !pending && plan==='auto' &&
+          request?.status!=='pending' && card.life?.invitation?.status!=='open'){
+        const inviteId=JSON.stringify([id,sc.id,shared.tick,shared.interactionId,tick]);
+        dutyPatch.invitation={...shared,id:inviteId,status:'open',offered:tick};
+        dutyPatch.sharedActivity=null;
+        entry+=` · 邀请你一起${shared.label}`;
+      }
       if(revisit)dutyPatch.notice={...prior,responded:true,checkedAt:lifeTick};
       if(messages.length){
         const {source,from,received,id:signalId}=messages.at(-1);

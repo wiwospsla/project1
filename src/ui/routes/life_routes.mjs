@@ -33,6 +33,10 @@ export function createLifeController(ctx, testInterval) {
   function perform(body) {
     const current = raw();
     const player = rp();
+    if(body.op==='answerInvite' && (body.expectedRev!==(current.studioRev||0) || !body.projectId || !body.preset ||
+      body.epoch!==(getKv('rp_run_epoch')||'initial'))){
+      return {ok:false,code:'STALE_INVITATION'};
+    }
     if(body.op==='localStep' && (body.expectedRev!==(current.studioRev || 0) || !body.projectId || !body.preset)){
       return {ok:false,code:'STALE_LOCAL_STEP'};
     }
@@ -83,6 +87,7 @@ export function createLifeController(ctx, testInterval) {
     async handle(method,request,response) {
       const reply=()=>{
         response.setHeader('X-P1-Life-Revision',String(raw().studioRev || 0));
+        response.setHeader('X-P1-Life-Epoch',getKv('rp_run_epoch')||'initial');
         return sendJson(response,200,view());
       };
       if (method === 'GET') return reply();
