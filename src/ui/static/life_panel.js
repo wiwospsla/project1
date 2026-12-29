@@ -54,8 +54,12 @@ function startLifePanel() {
   const note = node('textarea');
   note.rows = 2;
   note.maxLength = 240;
-  note.placeholder = '想对这个人说的话（选填）';
+  note.addEventListener('input',()=>{publish.checked=false;});
   note.setAttribute('aria-label', '互动备注');
+  const publish=node('input');publish.type='checkbox';publish.id='life-publish-note';
+  const visibility=node('label','life-row');
+  visibility.append(publish,node('span','','本次共同活动将备注留在现场，其他人物可能看到'));
+  note.placeholder='共同活动备注默认只记入手记，也可在这里输入近况问题';
   const plans = node('div', 'life-row');
   const interactions = node('div', 'life-row');
   const planNames = { rest: '休息', train: '训练', work: '工作', observe: '观察', auto: '自主安排' };
@@ -66,7 +70,11 @@ function startLifePanel() {
     plans.append(b);
   }
   for (const [interactionId, name] of Object.entries({ tend_quiet: '安静陪坐', share_gift: '赠送礼物', spar_test: '切磋试探', train_skill: '专项训练' })) {
-    const b = button(name, () => request({ op: 'interact', actorId: actor.id, interactionId, note: note.value.trim() }));
+    const b = button(name, () => {
+      const publishNote=publish.checked;
+      publish.checked=false;
+      return request({op:'interact',actorId:actor.id,interactionId,note:note.value.trim(),publishNote});
+    });
     b.dataset.lifeInteract = interactionId;
     interactions.append(b);
   }
@@ -75,7 +83,7 @@ function startLifePanel() {
   const ask = button('打听当地动静', () => request({op:'request', actorId:actor.id}), 'life-request');
   const cancel = button('取消委托', () => request({op:'cancel',actorId:actor.id}), 'life-cancel');
   personal.append(talk, ask, cancel);
-  actions.append(node('h3', '', '生活安排'), plans, node('h3', '', '一起做点什么'), note, personal, interactions);
+  actions.append(node('h3', '', '生活安排'), plans, node('h3', '', '一起做点什么'), note, personal, visibility, interactions);
   columns.append(actions, journal);
   const status = node('div', 'life-status');
   status.setAttribute('role', 'status');
@@ -234,7 +242,10 @@ function startLifePanel() {
     const sameActor = next && next.id === actor?.id;
     const expanded = sameActor && journal.querySelector('details')?.open;
     const previousTop = sameActor ? journal.scrollTop : 0;
-    if (!sameActor) note.value = notes.get(noteKey(next?.id)) || '';
+    if (!sameActor) {
+      publish.checked=false;
+      note.value = notes.get(noteKey(next?.id)) || '';
+    }
     actor = next;
     if (actor) target = { id: actor.id };
     picker.replaceChildren(...people.map(a => new Option(text(a.name), a.id)));
@@ -382,7 +393,10 @@ function startLifePanel() {
       status.textContent = saving ? '正在保存…' : '正在读取…';
     }
     try {
-      if (payload) Object.assign(payload,{projectId:state.projectId,preset:state.preset});
+      if (payload) {
+        publish.checked=false;
+        Object.assign(payload,{projectId:state.projectId,preset:state.preset});
+      }
       const response = await fetch('/api/life', payload ? {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
       } : { cache: 'no-store' });

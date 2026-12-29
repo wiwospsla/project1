@@ -211,7 +211,8 @@ export function lifeAction(state, body, context={}) {
     const activityId=answering?inv.interactionId:interactionId;
     if((!answering && op!=='interact')||!Object.hasOwn(SOLO_INTERACTION_CATALOG,activityId))return {ok:false,code:'INVALID_LIFE_ACTION'};
     const note = answering?'':String(body.note || '').trim().slice(0,160);
-    const result = interactWithActor(a,activityId,{scene,note});
+    const publish=body.publishNote===true && Boolean(scene && note);
+    const result = interactWithActor(a,activityId,{scene,note:publish?note:''});
     const label = SOLO_INTERACTION_CATALOG[activityId].label;
     const practice = (a.life?.practice || 0) + (activityId === 'train_skill' ? 2 : 0);
     const patch={activity:label,practice,reason:'与你一起'};
@@ -219,7 +220,8 @@ export function lifeAction(state, body, context={}) {
     else if(scene && !['open','booked'].includes(inv?.status) && ['tend_quiet','train_skill'].includes(activityId)){
       patch.sharedActivity={sceneId:scene.id,interactionId:activityId,label,tick:state.tick};
     }
-    const next = mark(result.actor,state.tick,`${answering?'接受邀请 · ':''}${label}${note ? ` · ${note}` : ''}`,patch);
+    const memo=note ? ` · ${publish?'现场可见':'仅记手记'} · ${note}` : '';
+    const next = mark(result.actor,state.tick,`${answering?'接受邀请 · ':''}${label}${memo}`,patch);
     return {ok:true,state:{...state,actors:{...state.actors,[a.id]:next},
       scenes:result.scene ? {...state.scenes,[scene.id]:result.scene} : state.scenes}};
   }

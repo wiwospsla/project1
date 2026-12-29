@@ -1355,6 +1355,10 @@ const VIEWS = {
     const {verifyAgreement}=await import('./agreement_journey.mjs');
     await verifyAgreement({api,ev,send,click,waitFor,base,openView,dismissSplash});
   },
+  async note_privacy(){
+    const {verifyNotePrivacy}=await import('./note_privacy_journey.mjs');
+    await verifyNotePrivacy({api,ev,send,click,waitFor,base,openView,dismissSplash});
+  },
   async shared_plan(){
     const {verifySharedPlan}=await import('./shared_plan_journey.mjs');
     await verifySharedPlan({api,ev,send,click,waitFor,base,openView,dismissSplash});
