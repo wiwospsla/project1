@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {lifeAction,lifeWorld} from '../src/core/life.mjs';
+import {createEmptyStudioState} from '../src/core/unified_studio_store.mjs';
+import {createRpWorldState} from '../src/core/rp_engine.mjs';
+import {dispatchSignal} from '../src/core/scene_signals.mjs';
+import {compileStudioSteeringForRp} from '../src/core/studio_rp_bridge.mjs';
+import {experienceView,experienceBeat} from '../src/core/experience_view.mjs';
+const rp=createRpWorldState();
+const base=lifeWorld(createEmptyStudioState(),rp);
+const step=s=>lifeAction(s,{op:'step'}).state;
+const queued=dispatchSignal(base,{from:'floral_whisper',to:'windblume_plaza',id:'event',delay:2}).state;
+const received=step(step(queued));
+test('same actor, different experiences change dialogue constraints and offer a grounded follow-up',()=>{
+  const control=step(step(base));
+  const steer=s=>compileStudioSteeringForRp(s,{rpState:rp});
+  assert.deepEqual(experienceView(step(queued),rp),[]);
+  assert.doesNotMatch(steer(control),/花语花店/);assert.match(steer(received),/花语花店/);
+  const records=experienceView(received,rp);
+  const first=experienceBeat(records,'最近怎么样？',{});
+  assert.match(experienceBeat(records,first.choices[0].action,{}).line,/花语花店/);
+  assert.equal(experienceBeat([],first.choices[0].action,{}),null);
+  assert.equal(experienceBeat(records,'最近怎么样？',{hidden:true}),null);
+});
+test('a different viewer, scope, unbound or ambiguous identity cannot inherit a receipt',()=>{
+  assert.deepEqual(experienceView(received,{...rp,companion:'琴'}),[]);
+  assert.deepEqual(experienceView(received,{...rp,preset:'other'}),[]);
+  const s=structuredClone(received);
+  s.actors.other={...s.actors.venti,id:'other',linkedOcId:'venti'};
+  assert.deepEqual(experienceView(s,rp),[]);
+  delete s.actors.other;s.actors.venti.linkedOcId=null;
+  assert.deepEqual(experienceView(s,rp),[]);
+});

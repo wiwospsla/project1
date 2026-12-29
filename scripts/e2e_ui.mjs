@@ -1424,6 +1424,9 @@ const VIEWS = {
       }
     }
     if((await api('GET','/api/subjects')).signalHistory.length!==1)throw Error('duplicate warning');
+    await click('#life-close');
+    const {verifyExperience}=await import('./experience_journey.mjs');
+    await verifyExperience({api,ev,click,send,waitFor,base});
   },
 };
 

@@ -1,0 +1,52 @@
+export async function verifyExperience({api,ev,click,send,waitFor,base}){
+  await ev(`localStorage.setItem('p1_rp_offline_v1','1')`);
+  const read=()=>ev(`(()=>{
+    const subjectId=document.querySelector('#orange-speaker').innerText.trim();
+    const choice=document.querySelector('#orange-choices button span:last-child')?.innerText;
+    const text=document.querySelector('#orange-text').innerText;
+    const actual=text.match(/花语花店/)?.[0]||choice||text;
+    return {subjectId,actual,state:JSON.stringify([subjectId,choice,actual])};
+  })()`);
+  const perform=async action=>{
+    if(action==='询问近况'){
+      await ev(`document.querySelector('#orange-input').value='最近怎么样？'`);
+      await click('#btn-orange-send');
+      await waitFor(`document.querySelector('#orange-choices')?.innerText.includes('追问预警来源')`,action);
+    }else if(action==='追问来源'){
+      await click('#orange-choices button');
+      await waitFor(`document.querySelector('#orange-text')?.innerText.includes('花语花店')`,action);
+    }else throw Error(action);
+  };
+  if(process.env.P1_EXPERIENCE_JOURNEY){
+    const {runPlayerJourney}=await import(process.env.P1_EXPERIENCE_JOURNEY);
+    const proof=await runPlayerJourney({read,perform});if(!proof.ok)throw Error(JSON.stringify(proof));
+  }else{await perform('询问近况');await perform('追问来源');}
+  const history=(await api('GET','/api/rp/state')).state.history;
+  const line=history.at(-1);
+  if(line.witness!=='venti'||!line.content.includes('花语花店'))throw Error('wrong witness');
+  const original=await api('GET','/api/board');
+  const {projectId,preset}=await api('GET','/api/works?catalog=1');
+  const {makeBoard}=await import('../src/core/direction.mjs');
+  const text='准备接收对话\n保留原有结尾';
+  const board=structuredClone(makeBoard(text));
+  board.shots[1].locked=true;
+  const copy=await api('POST','/api/works',{op:'copy',projectId,preset,title:'经历改编',text,board});
+  if(!copy.workId)throw Error('cannot create isolated work '+copy.code);
+  await send('Page.navigate',{url:`${base}/director?workId=${encodeURIComponent(copy.workId)}`});
+  await waitFor(`document.querySelector('#status')?.textContent.includes('版本')`,'director',30000);
+  await waitFor(`document.querySelectorAll('#cards button').length>=2`,'two shots');
+  await click('#turn-lines summary');await click('#read-lines');
+  await waitFor(`document.querySelector('#line-options button')?.innerText.includes('花语花店')`,'line available');
+  await ev(`{const original=window.confirm;try{window.confirm=()=>true;document.querySelector('#line-options button').click()}
+    finally{window.confirm=original}}`);
+  if(await ev(`document.querySelector('#dialogue').value`)!==line.content)throw Error('line copy failed');
+  await ev(`{const d=document.querySelector('#dialogue');d.value='改编版';d.dispatchEvent(new Event('input',{bubbles:true}))}`);
+  await click('#save');
+  await waitFor(`document.querySelector('#status').textContent.includes('已保存')`,'saved adaptation');
+  const saved=await api('GET','/api/works?workId='+encodeURIComponent(copy.workId));
+  const [first,last]=saved.board.shots;
+  if(first.text!=='改编版'||first.speaker!==line.speaker)throw Error('adaptation missing');
+  if(!last.locked||last.text!==board.shots[1].text||last.id!==board.shots[1].id)throw Error('locked ending changed');
+  if(JSON.stringify(await api('GET','/api/board'))!==JSON.stringify(original))throw Error('changed original board');
+  if(JSON.stringify((await api('GET','/api/rp/state')).state.history)!==JSON.stringify(history))throw Error('changed original');
+}

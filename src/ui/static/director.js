@@ -148,6 +148,7 @@ function inspect() {
   $('fields').disabled = !s || !!s.locked;
   $('prev').disabled = selected <= 0 || !!board.shots[selected-1]?.locked;
   $('next').disabled = selected >= board.shots.length-1 || !!board.shots[selected+1]?.locked;
+  $('line-options').replaceChildren();
   $('dialogue').value = s?.text ?? '';
   $('speaker').value = s?.speaker ?? '';
   $('duration').value = s?.duration ?? '';
@@ -287,6 +288,30 @@ function change(op) {
   draw(board.shots.findIndex(s => s.id === id),op.type==='lock');
   dirty();
 }
+$('read-lines').onclick=async()=>{
+  const shot=current(), project=projectId, host=$('line-options');
+  if(!shot || shot.locked || !project)return;
+  const matches=()=>projectId===project && current()===shot && !shot.locked;
+  host.replaceChildren();
+  try{
+    const r=await request('/api/rp/state');
+    if(!matches())return;
+    if(r.projectId!==project || r.preset!==preset)throw Error('scope');
+    const lines=r.state.history.filter(h=>h.role==='narrator' && h.content && !h.obsolete).slice(-8).reverse();
+    if(!lines.length)host.textContent='此工程还没有舞台对话。';
+    for(const line of lines){
+      const b=document.createElement('button');b.type='button';
+      b.textContent=`第 ${line.turn} 回合 · ${line.speaker||'旁白'}：${line.content.slice(0,70)}`;
+      b.title=line.content;
+      b.onclick=()=>{
+        if(!matches())return;
+        if(shot.text && !confirm('将这段舞台记录复制到当前镜头，替换台词和说话人？'))return;
+        change({type:'patch',patch:{text:line.content,caption:line.content,speaker:line.speaker||''}});
+      };
+      host.append(b);
+    }
+  }catch{if(matches())notice('无法读取同一工程的记录，请刷新后重试。');}
+};
 $('fields').onfocusin = () => transport.pause();
 $('fields').oninput = ({target:t}) => {
   if (!['dialogue','speaker'].includes(t.id) || !current() || current().locked) return;
