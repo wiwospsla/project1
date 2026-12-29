@@ -1,4 +1,4 @@
-import { makeBoard, editBoard, sampleBoard } from '/core/direction.mjs';
+import { makeBoard, editBoard, sampleBoard, playbackManifest } from '/core/direction.mjs';
 
 const $ = id => document.getElementById(id);
 const cameras = new Map(Object.entries({portrait:'立绘',wide:'全景',medium:'中景',close:'近景',panel:'分格',detail:'特写'}));
@@ -697,27 +697,17 @@ $('share').onclick = async () => {
   transport.pause();
   $('share').disabled = true;
   try {
-    const urls = new Set();
-    let end = 0;
-    const shots = board.shots.map((s,id) => {
-      const refs = media(s).map((url,i) => {
-        if (!url && s[Object.keys(assets)[i]]) throw Error('missing');
-        if (!url) return -1;
-        urls.add(url);
-        return [...urls].indexOf(url);
-      });
-      end += s.duration;
-      return {id,end,refs,sound:refs[2],duration:s.duration,wait:!!s.wait,speaker:s.speaker,caption:s.caption ?? s.text,camera:s.camera};
-    });
-    const work = {shots,style:board.style,resumed:[]};
+    const {work,urls}=playbackManifest(board,media);
     const files = [];
     for (const url of urls) files.push(await embed(url));
     const css = Array.from(document.styleSheets[0].cssRules,r => r.cssText).join('\n');
-    const stage = $('stage').cloneNode(true);
-    stage.querySelectorAll('img').forEach(img => img.removeAttribute('src'));
-    for (const id of ['name','line','slate']) stage.querySelector('#'+id).textContent = '';
+    const screen=`<div id="stage"><img id="back" hidden alt=""><img id="person" hidden alt=""><span id="slate"></span>
+      <div id="subtitle"><b id="name"></b><div id="line"></div></div></div>
+      <div class="row controls"><button id="replay">回放</button><button id="play" class="primary">播放</button>
+      <button id="resume" hidden class="primary">继续</button><output id="clock"></output></div>
+      <input id="seek" aria-label="定位播放时间" type="range" min="0" step="any" value="0">`;
     const json = JSON.stringify({work,files}).replaceAll('<','\\u003c');
-    download('演出成品.html','text/html',`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>演出回放</title><style>${css}</style><body class="player">${stage.outerHTML}${document.querySelector('.controls').outerHTML}${$('seek').outerHTML}<script>
+    download('演出成品.html','text/html',`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>演出回放</title><style>${css}</style><body class="player">${screen}<script>
     let {work,files}=${json};
     (${player})(()=>work,${offlineSample},b=>work=b,s=>s.refs.map(i=>files[i]||''),()=>{},alert);
     </script></body></html>`);

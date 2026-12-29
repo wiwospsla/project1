@@ -44,6 +44,25 @@ const string = value => typeof value === 'string';
 const nonempty = value => string(value) && Boolean(value.trim());
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+// Build a fresh playback manifest, keeping editable fields and asset identifiers out of the film.
+export function playbackManifest(board,resolve){
+  const index=new Map();
+  let end=0;
+  const shots=board.shots.map((s,id)=>{
+    const media=resolve(s);
+    const refs=['sceneId','actorId','sound'].map((key,i)=>{
+      const url=media[i];
+      if(!url && s[key])throw Error('missing');
+      if(!url)return -1;
+      if(!index.has(url))index.set(url,index.size);
+      return index.get(url);
+    });
+    end+=s.duration;
+    return {id,end,refs,sound:refs[2],duration:s.duration,wait:!!s.wait,speaker:s.speaker,caption:s.caption??s.text,camera:s.camera};
+  });
+  return {work:{shots,style:board.style,resumed:[]},urls:[...index.keys()]};
+}
+
 export function makeBoard(text, { style, sceneId = '', actorId = '' } = {}) {
   style = styleName(style) ?? 'vn';
   const shots = [];

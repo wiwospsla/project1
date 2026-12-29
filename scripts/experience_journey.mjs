@@ -51,6 +51,11 @@ export async function verifyAdaptation({api,ev,click,send,waitFor,base},fragment
   const [first,last]=saved.board.shots;
   if(first.text!=='改编版'||first.speaker!==line.speaker)throw Error('adaptation missing');
   if(!last.locked||last.text!==board.shots[1].text||last.id!==board.shots[1].id)throw Error('locked ending changed');
+  if(witness==='amber'){
+    const {verifyPublicFilm}=await import('./public_film_journey.mjs');
+    await verifyPublicFilm({ev,send,waitFor},['编辑器私有标记','未采用舞台记录','准备接收对话',line.content,'河水正在上涨',copy.workId,
+      ...history.map(h=>h.statementId).filter(Boolean)]);
+  }
   if(JSON.stringify(await api('GET','/api/board'))!==JSON.stringify(original))throw Error('changed original board');
   if(JSON.stringify((await api('GET','/api/rp/state')).state.history)!==JSON.stringify(history))throw Error('changed original');
 }

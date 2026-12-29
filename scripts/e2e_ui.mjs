@@ -233,7 +233,9 @@ const VIEWS = {
     const original=await api('GET','/api/board');
     const turn=(await api('GET','/api/rp/state')).state.turn;
     await send('Page.navigate',{url:`${base}/director`});
-    await waitFor(`!location.search && document.querySelector('#works')?.hidden===false`, 'work catalog');
+    await waitFor(`!location.search && document.querySelector('#works')?.hidden===false &&
+      document.querySelector('main')?.inert===false && document.querySelector('#fields')?.disabled===false &&
+      document.querySelectorAll('#cards button').length>=2`, 'work editor ready');
     const type=value=>ev(`{const d=document.querySelector('#dialogue');d.value=${JSON.stringify(value)};
       d.dispatchEvent(new Event('input',{bubbles:true}))}`);
     await type('原稿未保存');
