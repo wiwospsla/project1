@@ -33,6 +33,9 @@ export function createLifeController(ctx, testInterval) {
   function perform(body) {
     const current = raw();
     const player = rp();
+    if(body.op==='localStep' && (body.expectedRev!==(current.studioRev || 0) || !body.projectId || !body.preset)){
+      return {ok:false,code:'STALE_LOCAL_STEP'};
+    }
     const result = simulateLife(ctx,current,player,body);
     if (!result.ok) return result;
     const applied = body.op === 'step' && result.state.cube?.influences?.length
@@ -78,7 +81,11 @@ export function createLifeController(ctx, testInterval) {
     stop() { stopped = true; clearTimeout(timer); },
     async duringTurn(fn) { busy++; try { return await fn(); } finally { busy--; } },
     async handle(method,request,response) {
-      if (method === 'GET') return sendJson(response,200,view());
+      const reply=()=>{
+        response.setHeader('X-P1-Life-Revision',String(raw().studioRev || 0));
+        return sendJson(response,200,view());
+      };
+      if (method === 'GET') return reply();
       if (method !== 'POST') return sendJson(response,405,{ok:false,code:'METHOD_NOT_ALLOWED'});
       const body = await readBody(request);
       if ((body.projectId !== undefined && body.projectId !== (getKv('rp_projects_index')?.activeId || 'default')) ||
@@ -98,7 +105,7 @@ export function createLifeController(ctx, testInterval) {
         const r = perform(body);
         if (!r.ok) return sendJson(response,409,r);
       }
-      return sendJson(response,200,view());
+      return reply();
     },
   };
 }

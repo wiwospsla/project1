@@ -42,7 +42,10 @@ function startLifePanel() {
   for (const s of [10, 30, 60]) interval.add(new Option(`每 ${s} 秒`, String(s * 1000)));
   const tick = node('span');
   const step = button('推进一步', () => request({ op: 'step' }), 'life-step');
-  clock.append(label, interval, tick, step);
+  const localStep=button('只推进此地',()=>request({op:'localStep',actorId:actor.id,sceneId:actor.localScene,
+    expectedRev:state.studioRev}),'life-local-step');
+  localStep.hidden=true;
+  clock.append(label, interval, tick, step,localStep);
   const profile = node('section', 'life-profile');
   const columns = node('div', 'life-columns');
   const actions = node('section');
@@ -239,12 +242,18 @@ function startLifePanel() {
     interval.value = String([10000, 30000, 60000].includes(state.intervalMs) ? state.intervalMs : 30000);
     tick.textContent = `第 ${text(state.tick) || '0'} 刻 · ${state.fault || state.waiting || (state.enabled ? '自动生活中' : '已暂停')}`;
     step.disabled = !!state.waiting;
+    localStep.hidden=!actor?.localScene;
+    if(actor?.localScene){
+      localStep.textContent=`只推进${actor.location}一步`;
+      localStep.title='此处所有在场人物继续生活，待决对局与世界时钟保持不动。';
+    }
     columns.hidden = !actor;
     if (!actor) {
       profile.replaceChildren(node('p', '', people.length ? '未找到该人物，请从上方选择。' : '暂无可查看的人物。'));
       return;
     }
     const a = actor;
+    if(a.localScene)tick.textContent+=` · 此人局部推进 ${a.localSteps} 步`;
     personal.hidden = !state.personal;
     ask.hidden = a.location === '尚未入场' || a.request?.status === 'pending';
     const intro = node('div');
@@ -255,7 +264,11 @@ function startLifePanel() {
     const meta = [a.id === state.companionId ? '同行' : '', text(a.role), text(a.location)].filter(Boolean);
     intro.append(node('small', '', meta.join('  ·  ')), node('h3', '', text(a.name)),
       node('strong', '', Object.hasOwn(planNames, a.activity) ? planNames[a.activity] : text(a.activity)));
-    if (a.training?.planned) intro.append(node('p', '', `训练${a.training.detail}`));
+    if (a.training?.planned) {
+      const description=node('p','',`训练${a.training.detail}`);
+      description.dataset.training='true';
+      intro.append(description);
+    }
     else if (text(a.reason)) intro.append(node('p', '', text(a.reason)));
     if (a.duty || a.dutyPlan || a.dutyResult) {
       const box=node('details','life-duty');
@@ -337,6 +350,11 @@ function startLifePanel() {
       const data = await response.json();
       if (seq !== version || !panel.open) return;
       const changed = state && (data.projectId !== state.projectId || data.preset !== state.preset);
+      if (['STALE_LOCAL_STEP','LOCAL_STEP_BLOCKED'].includes(data.code)) {
+        retry.hidden=false;
+        status.textContent='待决范围或地点已改变，本次没有推进。请重新读取。';
+        return;
+      }
       if (data.code === 'STALE_PROJECT' || (silent && response.ok && changed)) {
         retry.hidden = false;
         status.textContent = '工程已切换，当前输入已保留。切回原工程或重新读取。';
@@ -345,6 +363,7 @@ function startLifePanel() {
       if (!response.ok || !data.ok || !Array.isArray(data.actors)) throw new Error();
       if (changed) actor = null;
       state = data;
+      state.studioRev = Number(response.headers.get('X-P1-Life-Revision') ?? -1);
       if (['interact', 'talk'].includes(payload?.op)) {
         notes.delete(noteKey(payload.actorId));
         note.value = '';

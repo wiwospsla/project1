@@ -1311,6 +1311,42 @@ const VIEWS = {
       } finally {await ev('if(window.realFetch)window.fetch=window.realFetch;void 0');}
     } finally {await ev('window.peer?.close()');}
   },
+  async local_time(){
+    await api('POST','/api/projects/import',{id:'clock_test',name:'局部时间'});
+    await api('POST','/api/studio/action',{op:'launch_gamelet',type:'wits_duel',title:'待决协商'});
+    const before=await api('GET','/api/studio/state');
+    if(!before.activeGamelet)throw Error('missing pending game');
+    await send('Page.navigate',{url:`${base}/`});
+    await waitFor(`document.querySelector('#btn-enter-stage')`,'stage');
+    await dismissSplash();
+    await waitFor(`document.querySelector('.ss-tree-item')`, 'shell');
+    await openView('play');
+    await waitFor(`document.querySelector('#life-panel') && document.querySelector('#orange-speaker')?.offsetWidth`,'life ready');
+    await click('#orange-speaker');
+    await waitFor(`document.querySelector('#life-panel[open] #life-local-step')?.offsetWidth`, 'local step available');
+    const read=()=>ev(`(()=>{
+      const p=document.querySelector('#life-panel');
+      const subjectId=p.querySelector('select[aria-label="切换人物"]').value;
+      const actual=p.querySelector('.life-profile p[data-training]')?.innerText.split(' · ')[0] ||
+        p.querySelector('.life-profile strong').innerText.split(' · ')[0];
+      return {subjectId,state:p.querySelector('.life-profile').innerText,actual};
+    })()`);
+    const perform=async action=>{
+      const button=action==='安排异地训练'?'[data-life-plan="train"]':'#life-local-step';
+      await click(button);
+      await waitFor(`!document.querySelector('#life-local-step').disabled && document.querySelector('#life-step').disabled`,action);
+    };
+    if(process.env.P1_LOCAL_JOURNEY){
+      const {runPlayerJourney}=await import(process.env.P1_LOCAL_JOURNEY);
+      const proof=await runPlayerJourney({read,perform});
+      if(!proof.ok)throw Error(JSON.stringify(proof));
+    }else{
+      await perform('安排异地训练');await perform('推进其他地点');
+    }
+    const after=await api('GET','/api/studio/state');
+    if(after.tick!==before.tick||JSON.stringify(after.activeGamelet)!==JSON.stringify(before.activeGamelet))throw Error('game advanced');
+    if(!(await ev(`document.querySelector('.life-entry')?.innerText.includes('本地第 1 步')`)))throw Error('journal missing');
+  },
 };
 
 const tmp = mkdtempSync(join(tmpdir(), 'p1-e2e-ui-'));
