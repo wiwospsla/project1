@@ -1,11 +1,6 @@
-export async function verifySharedPlan({api,ev,send,click,waitFor,base,openView,dismissSplash}){
+export async function verifySharedPlan({api,ev,send,click,waitFor,base,openView,dismissSplash,openLifeStage}){
   await api('POST','/api/projects/import',{id:'choir_plan',name:'合唱队约练'});
-  await send('Page.navigate',{url:`${base}/`});
-  await waitFor(`document.querySelector('#btn-enter-stage')`,'stage',30000);
-  await dismissSplash();
-  await waitFor(`document.querySelector('.ss-tree-item')`,'studio');
-  await openView('play');
-  await waitFor(`document.querySelector('#life-panel') && document.querySelector('#orange-speaker')?.offsetWidth`,'life ready');
+  await openLifeStage();
   await click('#orange-speaker');
   const panel='#life-panel[open]';
   await waitFor(`document.querySelector('${panel} select[aria-label="切换人物"]')?.value==='venti'`,'companion');

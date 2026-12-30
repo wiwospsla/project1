@@ -1536,10 +1536,46 @@ function initStudioShell() {
 
     if (cat === 'gamelet') {
       head.append(el('strong', {}, '非二分博弈桌面'));
+      const gate = snap.capabilities?.find(c => c.capability === 'gamelet.moves');
+      const linked = gate ? gate.ok : snap.pluginRegistry?.plugins?.core_nonbinary_gamelets?.enabled !== false;
+      const subject = snap.activeGamelet?.actorId ?? (snap.activeGamelet ? null : snap.activeActorId);
+      const bound = subject && snap.actors?.find(a => a.id === subject);
+      const inspect = el('button', { type:'button', class:'ss-btn', id:'ss-capabilities' }, '查看当前主体的能力');
+      const detail = el('div', { class:'ss-note', id:'ss-cap-status', 'data-subject-id':subject || '', role:'status' });
+      const detach = el('button', { type:'button', class:'ss-btn', id:'ss-detach-preview' }, '预览断开联动');
+      const restore = el('button', { type:'button', class:'ss-btn', id:'ss-restore-preview' }, '恢复联动');
+      const controls = el('div', {class:'ss-row'});
+      controls.append(detach,restore);
+      controls.hidden = true;
+      const show = (preview, restored = false) => {
+        const allowed = linked && !preview;
+        const moves = (preview ? snap.detachedMoves : snap.gameletMoves) || [];
+        const who = bound?.name || (subject ? '原主体缺失' : '未绑定角色');
+        const label = preview ? '独立运行预览 · 不写入人物与场景' : restored ? '已联动' : '可用操作';
+        detail.textContent = `${who} · ${label} · ${linked ? moves.map(m => m.label).join('、') || '暂无行动' : '原局保留，插件不可用'}`;
+        if (preview) for (const move of moves) {
+          const clocks = move.preview?.clocks.map(c => `${c.label} ${c.from}→${c.to}`).join(' · ');
+          if (clocks) detail.append(el('div', {'data-detached-move':move.label}, `${move.label} · ${clocks}`));
+        }
+        for (const cost of panel.querySelectorAll('[data-clock-choice] small')) cost.hidden = preview;
+        controls.hidden = !linked;
+        detach.disabled = !allowed;
+        restore.disabled = !preview;
+        for (const b of panel.querySelectorAll('[data-gamelet-move],[data-resume-encounter],[data-gamelet-launch]')) {
+          b.disabled = !allowed;
+        }
+      };
+      inspect.addEventListener('click', () => show(restore.disabled === false && detach.disabled));
+      detach.addEventListener('click', () => show(true));
+      restore.addEventListener('click', () => show(false,true));
+      head.append(inspect,detail,controls);
+      if (!linked) detail.textContent = `博弈不可用 · ${gate?.code || '已关闭'} · 原局保留，请在插件中恢复`;
       const r = el('div', { class: 'ss-row' });
       FORM_OPTS.filter(([v]) => ['progress_clocks', 'wits_duel', 'beat_tension', 'tactical_duel'].includes(v)).forEach(([v, l]) => {
         const b = el('button', { type: 'button', class: `ss-btn${snap.activeGamelet?.type === v ? ' primary' : ''}` }, l);
-        b.addEventListener('click', () => runOp({ op: 'launch_gamelet', type: v }));
+        b.dataset.gameletLaunch = v;
+        b.disabled = !linked;
+        b.addEventListener('click', () => runOp({ op: 'launch_gamelet', type: v, expectedRev:snap.studioRev }));
         r.append(b);
       });
       head.append(r); panel.append(head);
@@ -1550,6 +1586,7 @@ function initStudioShell() {
         for (const item of snap.pendingGamelets) {
           const button = el('button', { type: 'button', class: 'ss-btn', 'data-resume-encounter': item.instanceId },
             `${item.title} · ${item.round ? `第${item.round}拍` : '进入'}`);
+          button.disabled = !linked;
           button.addEventListener('click', () => runOp({ op: 'resume_gamelet', instanceId: item.instanceId, expectedRev: snap.studioRev }));
           queue.append(button);
         }
@@ -2107,6 +2144,7 @@ function initStudioShell() {
     app.classList.toggle('play-mode-wide', st.activeCat === 'play');
     syncAudio(st.snap);
     const comp = ensureCompositor();
+    app.dataset.studioRev = String(st.snap.studioRev);
     comp.setStudio(st.snap);
     if (!comp.isPlaying()) comp.setPlayhead(st.playheadTick);
     renderTopbar(st);

@@ -1,12 +1,7 @@
 // 现实玩家路径：新工程里陪温迪安静坐一会儿，下一刻他主动邀请，玩家婉拒后各自继续生活。
-export async function verifyInvitations({api,ev,send,click,waitFor,base,openView,dismissSplash}){
+export async function verifyInvitations({api,ev,send,click,waitFor,base,openView,dismissSplash,openLifeStage}){
   await api('POST','/api/projects/import',{id:'invitations',name:'主动邀请'});
-  await send('Page.navigate',{url:`${base}/`});
-  await waitFor(`document.querySelector('#btn-enter-stage')`,'stage');
-  await dismissSplash();
-  await waitFor(`document.querySelector('.ss-tree-item')`,'shell');
-  await openView('play');
-  await waitFor(`document.querySelector('#life-panel') && document.querySelector('#orange-speaker')?.offsetWidth`,'life ready');
+  await openLifeStage();
   await click('#orange-speaker');
   await waitFor(`document.querySelector('#life-panel[open] .life-profile strong')`,'life panel');
   const chosen=await ev(`(()=>{

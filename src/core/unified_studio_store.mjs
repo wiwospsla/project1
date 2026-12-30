@@ -49,7 +49,7 @@ import {
 import { resolveStoryProcess } from './narrative_gear.mjs';
 import { runCubeRuntimeTick } from './cube_runtime.mjs';
 import {
-  ensurePluginRegistry,
+  ensurePluginRegistry, resolveCapability,
   registerCustomPlugin,
   togglePluginEnabled,
   setPluginParam,
@@ -170,7 +170,11 @@ export function buildStudioSnapshot(state) {
     activeGamelet: st.activeGamelet,
     pendingGamelets: (st.pendingGamelets || []).map(({ instanceId, title, type, round, actorId, sceneId }) =>
       ({ instanceId, title, type, round, actorId, sceneId })),
-    gameletMoves: availableGameletMoves(st.activeGamelet, st.actors[st.activeGamelet?.actorId]),
+    capabilities: ['gamelet.moves', 'simulation.tick', 'stage.compose'].map(key => resolveCapability(st, key)),
+    detachedMoves: st.activeGamelet && resolveCapability(st, 'gamelet.moves').ok
+      ? availableGameletMoves({ ...st.activeGamelet, actorId:null, sceneId:null }) : [],
+    gameletMoves: resolveCapability(st, 'gamelet.moves').ok
+      ? availableGameletMoves(st.activeGamelet, st.actors[st.activeGamelet?.actorId]) : [],
     lastResult: st.lastResult,
     vibeHistory: (st.vibeHistory || []).slice(-6).reverse(),
     auBranches: (st.auBranches || []).map((b) => ({
@@ -700,6 +704,10 @@ export function applyStudioAction(state, body = {}, ocGraph = null) {
       },
     };
   }
+  if (['launch_gamelet','resume_gamelet','step_gamelet'].includes(op)) {
+    const gate = resolveCapability(cur, 'gamelet.moves');
+    if (!gate.ok) return gate;
+  }
   if (op === 'launch_gamelet') {
     return { ok: true, state: { ...cur, ...scheduleGamelets(cur, [body], actorId, sceneId, true) } };
   }
@@ -746,6 +754,9 @@ export function applyStudioAction(state, body = {}, ocGraph = null) {
       actors: cur.actors, scenes: cur.scenes, switches: cur.switches, commands: cmds,
       commonEvents: cur.commonEvents || {}, tick: cur.tick || 0,
     });
+    const gate = resolveCapability(cur, 'gamelet.moves');
+    const launched = gate.ok ? res.launchedGamelets : [];
+    const skipped = !gate.ok && res.launchedGamelets.length ? { skippedGamelets: res.launchedGamelets.length, reason: gate.code } : {};
     return {
       ok: true,
       vmTrace: res.trace,
@@ -754,10 +765,10 @@ export function applyStudioAction(state, body = {}, ocGraph = null) {
         actors: res.actors,
         scenes: res.scenes,
         switches: res.switches,
-        ...scheduleGamelets(cur, res.launchedGamelets, actorId, sceneId),
+        ...(launched.length ? scheduleGamelets(cur, launched, actorId, sceneId) : {}),
         stageAudio: res.stageAudio || cur.stageAudio || null,
         lastVmTrace: res.trace.slice(-24),
-        lastResult: { kind: 'vm_run', steps: res.steps, launched: res.launchedGamelets },
+        lastResult: { kind: 'vm_run', steps: res.steps, launched, ...skipped },
       },
     };
   }

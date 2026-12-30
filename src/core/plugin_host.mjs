@@ -177,6 +177,26 @@ export function setPluginParam(registry, pluginId, paramKey, value) {
   };
 }
 
+// Project data configures providers. Only the host binds them to operations.
+const bindings = new Map([
+  ['gamelet.moves', 'core_nonbinary_gamelets'],
+  ['simulation.tick', 'core_iceberg_sim'],
+  ['stage.compose', 'core_compositor'],
+]);
+
+export function resolveCapability(state, capability, major = 1) {
+  const providerId = bindings.get(capability);
+  const ref = { capability, major, providerId };
+  if (!providerId) return { ...ref, ok:false, code:'UNKNOWN_CAPABILITY' };
+  const registry = state?.pluginRegistry;
+  if (registry && registry.schema !== 'p1.plugin_registry.v1') return { ...ref, ok:false, code:'UNKNOWN_REGISTRY' };
+  const plugin = ensurePluginRegistry(state).plugins[providerId];
+  if (plugin.custom || plugin.id !== providerId) return { ...ref, ok:false, code:'UNBOUND_PROVIDER' };
+  if (major !== 1 || !/^1\.\d+\.\d+$/.test(plugin.version)) return { ...ref, ok:false, code:'UNSUPPORTED_VERSION' };
+  if (plugin.enabled !== true) return { ...ref, ok:false, code:'PLUGIN_DISABLED' };
+  return { ...ref, ok:true, version:plugin.version };
+}
+
 export function isPluginEnabled(state, pluginId) {
   const reg = ensurePluginRegistry(state);
   return Boolean(reg.plugins?.[pluginId]?.enabled);

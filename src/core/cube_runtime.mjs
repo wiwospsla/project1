@@ -12,7 +12,7 @@ import { stepIcebergNodes, sinkIcebergToAftermath, createEmptyCube } from './cub
 import { injectPulse } from './timescale_engine.mjs';
 import { executeVmCommands, evalConditionNode } from './world_vm.mjs';
 import { scheduleGamelets } from './gamelet_engine.mjs';
-import { isPluginEnabled, getPluginParam } from './plugin_host.mjs';
+import { isPluginEnabled, getPluginParam, resolveCapability } from './plugin_host.mjs';
 
 const MAX_CHAIN_STEPS = 8;
 
@@ -126,11 +126,13 @@ export function executeBundleWithPorts(studioState, bundleId, { sinkLinkedIceber
     next.scenes = vmRes.scenes;
     next.switches = vmRes.switches;
     if (vmRes.stageAudio) next.stageAudio = vmRes.stageAudio;
-    launchedGamelets.push(...vmRes.launchedGamelets);
-    if (vmRes.launchedGamelets.length) {
+    const gate = vmRes.launchedGamelets.length ? resolveCapability(next, 'gamelet.moves') : null;
+    if (gate?.ok) {
+      launchedGamelets.push(...vmRes.launchedGamelets);
       Object.assign(next, scheduleGamelets(next, vmRes.launchedGamelets, next.actors[activeAcId]?.id, next.scenes[activeScId]?.id));
     }
     executed.push({
+      ...(gate && !gate.ok ? { skippedGamelets:vmRes.launchedGamelets.length, reason:gate.code } : {}),
       bundleId: curId,
       label: bundle.label,
       form: bundle.form,

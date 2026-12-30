@@ -81,6 +81,17 @@ async function dismissSplash() {
   while (Date.now() < end && await ev(vis)) { await click('#btn-enter-stage'); await sleep(300); }
 }
 
+async function openLifeStage() {
+  await ev('window.__leavingLifeProject=true');
+  await send('Page.navigate',{url:`${base}/`});
+  await waitFor(`!window.__leavingLifeProject && document.querySelector('#btn-enter-stage') &&
+    document.querySelector('#ss-app[data-studio-rev] .ss-tree-item')`, 'new studio document',30000);
+  await dismissSplash();
+  await openView('play');
+  await waitFor(`document.querySelector('#life-panel') && document.querySelector('#orange-speaker')?.offsetWidth`,
+    'interactive life entry',15000);
+}
+
 async function queueIntervention(text) {
   const ok = await ev(`(() => {
     const root = document.querySelector('#ss-card-host');
@@ -560,7 +571,10 @@ const VIEWS = {
       const doc = await send('DOM.getDocument');
       const input = await send('DOM.querySelector',{nodeId:doc.root.nodeId,selector:`#subject-${channel}-file`});
       await send('DOM.setFileInputFiles',{nodeId:input.nodeId,files:[file]});
-      await click('#subject-panel [data-action="save"]');
+      const save=`#subject-detail [data-channel="${channel}"] [data-action="save"]:enabled`;
+      const ready=`(()=>{const b=document.querySelector('${save}');return b?.offsetWidth && !b.closest('[inert]')})()`;
+      await waitFor(ready, `ready ${channel}`);
+      if(!await click(save))throw Error(`missing save ${channel}`);
       await waitFor(`document.querySelector('#subject-detail [data-channel="${channel}"] .sp-usages')`, `bound ${channel}`);
     }
     const after = (await api('GET','/api/rp/state')).state;
@@ -888,6 +902,9 @@ const VIEWS = {
     const fired = await action({ op: 'cube_step_iceberg' });
     if (!fired.switches.scene_heard || fired.cube.icebergNodes.ice_gate.waterLevel !== 'aftermath') throw new Error('missing effect');
     if (fired.cube.portSignals.some(s => s.to === 'gate_scene')) throw new Error('signal not consumed');
+    // The preceding calls wrote through the API, not the browser store. Do not start the next case with stale authority.
+    await ev(`window.dispatchEvent(new Event('p1:studio-changed'))`);
+    await waitFor(`document.querySelector('#ss-app')?.dataset.studioRev === '${fired.studioRev}'`, 'studio revision after event');
   },
   async gamelet() {
     await openView('gamelet');
@@ -1357,11 +1374,11 @@ const VIEWS = {
   },
   async note_privacy(){
     const {verifyNotePrivacy}=await import('./note_privacy_journey.mjs');
-    await verifyNotePrivacy({api,ev,send,click,waitFor,base,openView,dismissSplash});
+    await verifyNotePrivacy({api,ev,send,click,waitFor,base,openView,dismissSplash,openLifeStage});
   },
   async shared_plan(){
     const {verifySharedPlan}=await import('./shared_plan_journey.mjs');
-    await verifySharedPlan({api,ev,send,click,waitFor,base,openView,dismissSplash});
+    await verifySharedPlan({api,ev,send,click,waitFor,base,openView,dismissSplash,openLifeStage});
   },
   async action_reasons(){
     const {verifyActionReasons}=await import('./action_reasons_journey.mjs');
@@ -1369,7 +1386,7 @@ const VIEWS = {
   },
   async invitations(){
     const {verifyInvitations}=await import('./invitations_journey.mjs');
-    await verifyInvitations({api,ev,send,click,waitFor,base,openView,dismissSplash});
+    await verifyInvitations({api,ev,send,click,waitFor,base,openView,dismissSplash,openLifeStage});
   },
   async initiative(){
     const {verifyInitiative}=await import('./initiative_journey.mjs');
@@ -1586,6 +1603,10 @@ const VIEWS = {
     }else for(const a of ['选择第一项判断','询问依据','保留消息'])await perform(a);
     const {verifyAdaptation}=await import('./experience_journey.mjs');
     await verifyAdaptation({api,ev,click,send,waitFor,base},'就说到这里','温迪');
+  },
+  async framework_composition(){
+    const {verifyFrameworkComposition}=await import('./framework_composition_journey.mjs');
+    await verifyFrameworkComposition({api,ev,click,send,waitFor,base,openView});
   },
   async story_map(){
     const {verifyStoryMap}=await import('./story_map_journey.mjs');
