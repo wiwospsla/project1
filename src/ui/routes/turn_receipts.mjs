@@ -20,13 +20,13 @@ function digest(body) {
 }
 
 // Persist only the id, request fingerprint and committed turn. The stage reloads the current view on retry.
-export function checkTurn(ctx,projectId,body) {
+export function checkTurn(ctx,projectId,body,domain='turn-receipt-v1') {
   const commandId=body.commandId ?? body.requestId;
   if (commandId===undefined) return {};
   if (typeof commandId!=='string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(commandId)) return {error:'INVALID_COMMAND_ID'};
   const epoch=runEpoch(ctx);
   if (body.epoch!==undefined && body.epoch!==epoch) return {error:'STALE_RUN'};
-  const key=JSON.stringify(['turn-receipt-v1',projectId,commandId]);
+  const key=JSON.stringify([domain,projectId,commandId]);
   const prior=ctx.getKv(key);
   if (prior && prior.receipt.epoch!==epoch) return {error:'STALE_RUN'};
   const fingerprint=digest(body);

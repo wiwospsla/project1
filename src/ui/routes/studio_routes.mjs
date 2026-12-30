@@ -1,3 +1,4 @@
+import {checkTurn, persistReceipt, runEpoch} from './turn_receipts.mjs';
 import { callStructuredLlm } from '../../infrastructure/llm_gateway.mjs';
 import { redactSecrets } from '../../infrastructure/security_guards.mjs';
 import { buildDispatchDraft } from '../../core/material_dispatcher.mjs';
@@ -17,7 +18,8 @@ export async function handleStudioRoute({ method, pathname, request, response, c
   const { readBody, getKv, setKv, getOcGraph } = ctx;
   const activeProject=()=>getKv('rp_projects_index')?.activeId || 'default';
   const send = (res, status, payload) => {
-    ctx.sendJson(res, status, payload?.canonical ? { ...payload, projectId:activeProject(), ocRev: ocRevision(getOcGraph()) } : payload);
+    ctx.sendJson(res, status, payload?.canonical ? { ...payload, projectId:activeProject(), epoch:runEpoch(ctx),
+      ocRev: ocRevision(getOcGraph()) } : payload);
     return true;
   };
 
@@ -51,6 +53,33 @@ export async function handleStudioRoute({ method, pathname, request, response, c
     }
     // Optional optimistic lock: callers that omit expectedRev keep the old last-write-wins behavior.
     const curRev = Number(rawCur.studioRev || 0);
+    const gameOp = ['launch_gamelet','step_gamelet','resume_gamelet'].includes(opName);
+    const scoped = gameOp && body.commandId !== undefined;
+    let command, receipt;
+    if (gameOp && (scoped || body.projectId !== undefined) && body.projectId !== activeProject()) {
+      return send(response,409,{ok:false,code:'STALE_PROJECT'});
+    }
+    if (gameOp && (scoped || body.epoch !== undefined) && body.epoch !== runEpoch(ctx)) {
+      return send(response,409,{ok:false,code:'STALE_RUN'});
+    }
+    if (scoped) {
+      if (!Number.isSafeInteger(body.expectedRev) || typeof body.commandId !== 'string') {
+        return send(response,400,{ok:false,code:'INVALID_COMMAND'});
+      }
+      command=checkTurn(ctx,activeProject(),body,'studio-receipt-v1');
+      if (command.error) return send(response,409,{ok:false,code:command.error});
+      if (command.prior) {
+        const history=normalizeHistory(getKv('unified_studio_history',createHistory()));
+        return send(response,200,{
+          ...buildStudioSnapshot(cur),studioRev:curRev,replayed:true,receipt:command.prior,
+          canonical:buildCanonicalActorProjection({ocGraph:getOcGraph(),studioActors:cur.actors,storyProcess:spCur}),
+          undoCount:history.undo.length,redoCount:history.redo.length,actionResult:{changedSlices:[]},
+        });
+      }
+      if (opName==='step_gamelet' && body.instanceId!==(cur.activeGamelet?.instanceId??null)) {
+        return send(response,409,{ok:false,code:'STALE_GAMELET'});
+      }
+    }
     if (body?.expectedRev !== undefined && Number(body.expectedRev) !== curRev) {
       return send(response, 409, { ok: false, code: 'STALE_STUDIO_REV', currentRev: curRev });
     }
@@ -81,6 +110,7 @@ export async function handleStudioRoute({ method, pathname, request, response, c
         ctx.transaction(() => {
           setKv('unified_studio_state', withRev(studio, rev));
           if (history) setKv('unified_studio_history', history);
+          if (command) receipt = persistReceipt(ctx, command, rev);
         });
       }
       return null;
@@ -141,7 +171,7 @@ export async function handleStudioRoute({ method, pathname, request, response, c
     if (code) return send(response, 409, { ok: false, code });
     return send(response, 200, {
       ...buildStudioSnapshot(res.state), rpRestored: restore,
-      studioRev: nextRev,
+      studioRev: nextRev, ...(receipt && {receipt,replayed:false}),
       canonical: buildCanonicalActorProjection({ ocGraph: getOcGraph(), studioActors: res.state.actors,
         storyProcess: res.state.storyProcess || spCur }),
       undoCount: nextHist.undo.length,

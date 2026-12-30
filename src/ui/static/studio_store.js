@@ -56,12 +56,26 @@ export function createStudioStore() {
     const savePrev = snap && !skipUndo && !SKIP_UNDO_OPS.has(op);
     const prevSnap = savePrev ? JSON.parse(JSON.stringify(snap)) : null;
 
-    const r = await fetch('/api/studio/action', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+    const scoped = ['launch_gamelet','resume_gamelet','step_gamelet'].includes(op);
+    if (scoped) {
+      if (!snap?.projectId || !snap.epoch) throw new Error('请刷新工作台后再试');
+      body = { projectId:snap.projectId, epoch:snap.epoch, expectedRev:snap.studioRev,
+        ...(op === 'step_gamelet' && {instanceId:snap.activeGamelet?.instanceId ?? null}),
+        commandId:crypto.randomUUID(), ...body };
+    }
+    const payload = JSON.stringify(body);
+    const submit = () => fetch('/api/studio/action', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body:payload,
     });
+    let r;
+    try { r = await submit(); }
+    catch (e) {
+      if (!scoped || !(e instanceof TypeError)) throw e;
+      r = await submit(); // Resend the same command, never a new action.
+    }
     const d = await r.json();
+    if (scoped && snap && (snap.projectId !== body.projectId || snap.epoch !== body.epoch ||
+        (r.ok && snap.studioRev > d.studioRev))) return d;
     if (!r.ok) {
       const err = new Error(d.code || `HTTP_${r.status}`);
       err.payload = d;

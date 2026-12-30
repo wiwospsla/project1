@@ -1604,6 +1604,10 @@ const VIEWS = {
     const {verifyAdaptation}=await import('./experience_journey.mjs');
     await verifyAdaptation({api,ev,click,send,waitFor,base},'就说到这里','温迪');
   },
+  async framework_commands(){
+    const {verifyFrameworkCommands}=await import('./framework_commands_journey.mjs');
+    await verifyFrameworkCommands({api,ev,click,send,waitFor,base,openView,dismissSplash});
+  },
   async framework_composition(){
     const {verifyFrameworkComposition}=await import('./framework_composition_journey.mjs');
     await verifyFrameworkComposition({api,ev,click,send,waitFor,base,openView});
