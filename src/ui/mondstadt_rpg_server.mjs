@@ -60,7 +60,7 @@ import { createProductionController } from './routes/production_routes.mjs';
 import { handleBoard } from './routes/board_routes.mjs';
 import { createProjectRuntime } from '../infrastructure/project_runtime.mjs';
 import { activateRuntime } from './routes/project_activation.mjs';
-import { handleGallery } from './routes/gallery_routes.mjs';
+import { handleGallery, handleMemoryRecall } from './routes/gallery_routes.mjs';
 import { mediaAt, mediaKey } from '../core/subject_index.mjs';
 import { handleStyle, handlePreferences } from './routes/story_style.mjs';
 import { handleStyleRoute } from './routes/style_routes.mjs';
@@ -138,6 +138,7 @@ const assets = new Map([
   ['/life_panel.js', ['life_panel.js', 'application/javascript']],
   ['/life_panel.css', ['life_panel.css', 'text/css']],
   ['/studio_shell_panels.js', ['studio_shell_panels.js', 'application/javascript']],
+  ['/story_graph_vendor.js', ['story_graph_vendor.js', 'application/javascript']],
   ['/panel_registry.js', ['panel_registry.js', 'application/javascript']],
   ['/core/keyframe_engine.mjs', ['../../core/keyframe_engine.mjs', 'application/javascript']],
   ['/core/render_arbiter.mjs', ['../../core/render_arbiter.mjs', 'application/javascript']],
@@ -1012,6 +1013,7 @@ export function createMondstadtRpgServer({
         return await handleBoard({method,request,response,ctx:routeCtx,independent:pathname === '/api/works'});
       }
       if (pathname === '/api/gallery') return await handleGallery({method,request,response,ctx:routeCtx});
+      if (pathname === '/api/oc/memory-recall') return await handleMemoryRecall({method,request,response,ctx:routeCtx});
       if (pathname === '/api/story/style') return await handleStyle({method,request,response,ctx:routeCtx});
       const styleHandled = await handleStyleRoute({ method, pathname, request, response, ctx: routeCtx });
       if (styleHandled) return;

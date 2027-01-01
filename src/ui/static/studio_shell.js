@@ -14,6 +14,11 @@ import {
 } from './studio_shell_panels.js';
 import { LEGACY_DOM_PANELS, buildNavGroups, findLegacyPanelById, findPanel, matchesPanel } from './panel_registry.js';
 import {
+  computeDagreStoryLayout,
+  getStoryGraphVendors,
+  initStoryGraphCytoscape,
+} from './story_graph_vendor.js';
+import {
   createDefaultAtlasFilters,
   readAtlasFiltersFromUrl,
   loadAtlasFiltersFromSession,
@@ -1225,7 +1230,14 @@ function initStudioShell() {
     return node;
   }
 
-  function stComputeGraphLayout(facts = []) {
+  function stComputeGraphLayout(facts = [], links = []) {
+    const dagreLayout = computeDagreStoryLayout(facts, links, {
+      nodeWidth: ST_NODE_W,
+      nodeHeight: ST_NODE_H,
+      padX: ST_PAD_X,
+      padY: ST_PAD_Y,
+    });
+    if (dagreLayout) return dagreLayout;
     const sorted = [...facts].sort((a, b) => (a.tick ?? 0) - (b.tick ?? 0) || String(a.id).localeCompare(String(b.id)));
     const tickGroups = new Map();
     for (const f of sorted) {
@@ -1350,7 +1362,7 @@ function initStudioShell() {
     const invertedSet = new Set((res?.causalReport?.invertedReveals || []).map((x) => x.linkId));
     const temporalSet = new Set((res?.causalReport?.temporalAnomalies || []).map((x) => x.linkId));
     const cycleSet = new Set(res?.causalReport?.cycleNodes || []);
-    const layout = stComputeGraphLayout(facts);
+    const layout = stComputeGraphLayout(facts, links);
     const q = String(stState.graphSearch || '').trim().toLowerCase();
     const matchesFact = (f) => {
       if (!q) return true;
@@ -1393,6 +1405,102 @@ function initStudioShell() {
     }
 
     const svgWrap = el('div', { class: 'ss-st-svg-wrap', id: 'ss-st-svg-wrap' });
+    const vendors = getStoryGraphVendors();
+    if (vendors && layout?.engine === 'dagre') {
+      const cyHost = el('div', {
+        id: 'ss-st-cy',
+        class: 'ss-st-cy',
+        style: 'width:100%;height:320px;',
+        role: 'img',
+        'aria-label': '故事因果星图（Cytoscape + Dagre）',
+      });
+      const cyHandle = initStoryGraphCytoscape(cyHost, {
+        vendors,
+        facts,
+        links,
+        layout,
+        nodeWidth: ST_NODE_W,
+        nodeHeight: ST_NODE_H,
+        linkColors: ST_LINK_COLORS,
+        cycleSet,
+        invertedSet,
+        temporalSet,
+        matchIds,
+        query: q,
+        selectedFactId: stState.selectedFactId,
+        selectedLinkId: stState.selectedLinkId,
+        isAuthor,
+        zoom: stState.graphZoom,
+        panX: stState.graphPanX,
+        panY: stState.graphPanY,
+        fitOnInit: !stState.graphPanX && !stState.graphPanY && (stState.graphZoom || 1) === 1,
+        formatNodeLabel: (f) => {
+          const vis = f.visibility === 'public' ? '公开' : (f.visibility === 'restricted' ? '受限' : '私密');
+          const ord = orderMap.get(f.id);
+          const head = stFactTitle(f, 8.2);
+          return `${head}\n拍${f.tick ?? 0} · ${vis}${ord ? ` · #${ord}` : ''}`;
+        },
+        formatEdgeLabel: (l) => stLinkLabel(l.kind),
+        onSelectNode: (fid) => {
+          const fact = facts.find((x) => x.id === fid);
+          if (!fact) return;
+          stLoadFactIntoDraft(fact);
+          rerenderSt();
+        },
+        onSelectEdge: (lid) => {
+          const link = links.find((x) => x.id === lid);
+          if (!link) return;
+          stLoadLinkIntoDraft(link);
+          rerenderSt();
+        },
+        onViewportChange: ({ zoom, panX, panY }) => {
+          stState.graphZoom = Math.round(zoom * 100) / 100;
+          stState.graphPanX = panX;
+          stState.graphPanY = panY;
+          zoomReadout.textContent = `${Math.round(stState.graphZoom * 100)}%`;
+        },
+      });
+      if (cyHandle) {
+        cyHost.dataset.graphEngine = 'cytoscape+dagre';
+        searchIn.addEventListener('input', () => {
+          stState.graphSearch = searchIn.value;
+          const lq = stState.graphSearch.trim().toLowerCase();
+          const hits = new Set(facts.filter((f) => (
+            !lq
+            || String(f.id).toLowerCase().includes(lq)
+            || String(f.fact || '').toLowerCase().includes(lq)
+            || String(f.visibility || '').toLowerCase().includes(lq)
+          )).map((f) => f.id));
+          cyHandle.applySearch(lq, hits);
+          legend.textContent = `节点 ${facts.length} · 因果边 ${links.length}${lq ? ` · 匹配 ${hits.size}` : ''}`;
+        });
+        focusBtn.addEventListener('click', () => {
+          const lq = String(stState.graphSearch || '').trim().toLowerCase();
+          const target = lq
+            ? facts.find((f) => String(f.id).toLowerCase().includes(lq) || String(f.fact || '').toLowerCase().includes(lq))
+            : facts.find((f) => f.id === stState.selectedFactId) || facts[0];
+          if (target) {
+            stLoadFactIntoDraft(target);
+            cyHandle.focusNode(target.id, 1.15);
+          }
+        });
+        zoomOutBtn.addEventListener('click', () => {
+          const next = cyHandle.setZoom((stState.graphZoom || 1) - 0.2);
+          zoomReadout.textContent = `${Math.round(next * 100)}%`;
+        });
+        zoomInBtn.addEventListener('click', () => {
+          const next = cyHandle.setZoom((stState.graphZoom || 1) + 0.2);
+          zoomReadout.textContent = `${Math.round(next * 100)}%`;
+        });
+        fitBtn.addEventListener('click', () => {
+          const next = cyHandle.fit();
+          zoomReadout.textContent = `${Math.round(next * 100)}%`;
+        });
+        svgWrap.append(cyHost);
+        card.append(svgWrap);
+      }
+    }
+    if (!svgWrap.firstChild) {
     const svg = stSvgEl('svg', {
       id: 'ss-st-svg',
       class: 'ss-st-svg',
@@ -1747,6 +1855,7 @@ function initStudioShell() {
     svg.append(edgeLayer, nodeLayer, handleLayer);
     svgWrap.append(svg);
     card.append(svgWrap);
+    }
 
     if (stState.selectedLinkId) {
       const selLink = links.find((l) => l.id === stState.selectedLinkId);

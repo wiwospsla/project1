@@ -1,8 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { createActorCard } from '../../core/entity_cards.mjs';
 import { applyStudioAction, createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { createRpWorldState } from '../../core/rp_engine.mjs';
-import { lifeWorld, lifeSnapshot } from '../../core/life.mjs';
+import { canViewEntry, lifeWorld, lifeSnapshot, mergeTimelineEntries } from '../../core/life.mjs';
+import { createMemoryIndex, queryMemoryIndex } from '../../core/memory_index.mjs';
 import { mediaKey } from '../../core/subject_index.mjs';
 import { recordHistoryStep } from '../../core/sharded_history.mjs';
 import { uploadAsset } from './asset_routes.mjs';
@@ -27,6 +32,89 @@ const STORY_PLUGIN_ID = 'core_story_workbench';
 const text = (v,n=2000) => typeof v === 'string' ? v.trim().slice(0,n) : '';
 const clamp = (v,min,max,fallback) => Number.isFinite(v) ? Math.max(min,Math.min(max,v)) : fallback;
 const MAX_TIMELINE_LIMIT = 200;
+const MINISEARCH_VENDOR_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '../static/vendor/minisearch/minisearch.min.js');
+let cachedMiniSearchCtor = null;
+
+function loadMiniSearchCtor() {
+  if (cachedMiniSearchCtor) return cachedMiniSearchCtor;
+  try {
+    const code = readFileSync(MINISEARCH_VENDOR_PATH, 'utf8');
+    const sandbox = { module: { exports: {} }, exports: {} };
+    vm.runInNewContext(code, sandbox, { filename: 'minisearch.min.js', timeout: 2000 });
+    if (typeof sandbox.module.exports === 'function') {
+      cachedMiniSearchCtor = sandbox.module.exports;
+    } else if (typeof sandbox.MiniSearch === 'function') {
+      cachedMiniSearchCtor = sandbox.MiniSearch;
+    }
+  } catch {
+    cachedMiniSearchCtor = null;
+  }
+  return cachedMiniSearchCtor;
+}
+
+export async function handleMemoryRecall({ method, request, response, ctx }) {
+  const send = (status, data) => ctx.sendJson(response, status, data);
+  const fail = (code, message, status = 400) => send(status, { ok: false, code, message });
+  if (method !== 'GET') return fail('METHOD', '只支持 GET 查询', 405);
+  const url = new URL(String(request?.url || '/api/oc/memory-recall'), 'http://127.0.0.1');
+  const params = url.searchParams;
+  const actorId = text(params.get('actorId') || '', 128);
+  const q = text(params.get('q') || params.get('query') || '', 400);
+  const branch = text(params.get('branch') || '', 64);
+  const witness = text(params.get('witness') || '', 64);
+  const kind = text(params.get('kind') || '', 64);
+  const viewer = text(params.get('viewer') || 'self', 64) || 'self';
+  const order = params.get('order') === 'asc' ? 'asc' : 'desc';
+  const rawLimit = Number(params.get('limit'));
+  const limit = Number.isSafeInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, MAX_TIMELINE_LIMIT) : 50;
+  const rawOffset = Number(params.get('offset'));
+  const rawPage = Number(params.get('page'));
+  const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : undefined;
+  const page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+
+  const rp = ctx.getKv('rp_mainline_state') || createRpWorldState();
+  const preset = rp.preset || 'windblume';
+  const st = ctx.getKv('unified_studio_state') || createEmptyStudioState();
+  const world = lifeWorld(st, rp);
+  const actors = Object.values(world.actors || {}).filter((a) => a && a.id);
+
+  let entries = [];
+  if (actorId) {
+    const card = actors.find((a) => a.id === actorId || a.linkedOcId === actorId);
+    if (!card) return fail('ACTOR_NOT_FOUND', '找不到该角色', 404);
+    entries = mergeTimelineEntries(card, preset).map((e) => ({ ...e, actorId: card.id }));
+  } else {
+    for (const card of actors) {
+      const merged = mergeTimelineEntries(card, preset);
+      for (const e of merged) entries.push({ ...e, actorId: card.id });
+    }
+  }
+
+  const visibleEntries = entries.filter((e) => e && e.text && canViewEntry(e, viewer));
+  const index = createMemoryIndex(visibleEntries, {
+    MiniSearch: loadMiniSearchCtor(),
+    preset,
+  });
+  const result = queryMemoryIndex(index, {
+    query: q,
+    branch,
+    witness,
+    kind,
+    viewer,
+    order,
+    limit,
+    offset,
+    page,
+  });
+
+  return send(200, {
+    ok: true,
+    actorId: actorId || null,
+    viewer,
+    q,
+    ...result,
+  });
+}
 
 function parseTimelineLimit(request) {
   try {

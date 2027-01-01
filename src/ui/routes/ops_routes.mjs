@@ -1,8 +1,76 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { checkpointSqlite, backupSqlite, listSqliteBackups } from '../../infrastructure/sqlite_ops.mjs';
-import { FULL_BACKUP_LIMITS, PRIVACY_NOTICE } from '../../core/full_backup.mjs';
+import {
+  FULL_BACKUP_LIMITS,
+  FULL_BACKUP_PORTABLE_SCHEMA,
+  PRIVACY_NOTICE,
+  PUBLIC_EXPORT_SCHEMA,
+  findSecretKeysInObject,
+  validateManifestStructure,
+  validatePortableEnvelope,
+} from '../../core/full_backup.mjs';
+import {
+  PACK_EXT,
+  PACK_KIND_PRIVATE_FULL,
+  PACK_KIND_PUBLIC_WORK,
+  PACK_MIME,
+  packToZip,
+  unpackZip,
+} from '../../core/backup_pack.mjs';
 import { evaluateModuleGate } from '../../core/module_runtime.mjs';
 
 const MAX_PORTABLE_UPLOAD_BYTES = 34 * 1024 * 1024;
+const FFLATE_VENDOR_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '../static/vendor/fflate/fflate.min.js');
+let cachedFflate = null;
+
+function loadFflate() {
+  if (cachedFflate) return cachedFflate;
+  const code = readFileSync(FFLATE_VENDOR_PATH, 'utf8');
+  const mod = { exports: {} };
+  const sandbox = {
+    module: mod,
+    exports: mod.exports,
+    require: () => ({}),
+    TextEncoder,
+    TextDecoder,
+    Uint8Array,
+    Uint16Array,
+    Int32Array,
+    Date,
+    Math,
+    Array,
+    Object,
+    Error,
+    String,
+    Number,
+    ArrayBuffer,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(code, sandbox, { filename: 'fflate.min.js', timeout: 5000 });
+  if (mod.exports && typeof mod.exports.zipSync === 'function' && typeof mod.exports.unzipSync === 'function') {
+    cachedFflate = mod.exports;
+    return cachedFflate;
+  }
+  throw new Error('FFLATE_LOAD_FAILED');
+}
+
+async function readBinaryBody(request, maxBytes = FULL_BACKUP_LIMITS.maxPortableTotalBytes) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buf.length;
+    if (size > maxBytes) {
+      request.resume();
+      throw new RangeError('BODY_TOO_LARGE');
+    }
+    chunks.push(buf);
+  }
+  return new Uint8Array(Buffer.concat(chunks));
+}
 
 async function readLargeJson(request, maxBytes = MAX_PORTABLE_UPLOAD_BYTES) {
   let body = '';
@@ -214,6 +282,276 @@ export async function handleOpsRoute({ method, pathname, request, response, ctx 
       sendJson(response, result.ok ? 200 : statusForBackupError(result.code), result);
       return true;
     }
+
+    // R6 T3: Private full backup ZIP (.p1pack) export/import (leaves envelope endpoints untouched).
+    if (method === 'GET' && pathname === '/api/ops/full-backup/download-zip') {
+      const params = new URL(request.url, 'http://127.0.0.1').searchParams;
+      const backupId = String(params.get('backupId') || '');
+      const result = fullBackupStore.exportPortableBackup(backupId);
+      if (!result.ok) {
+        sendJson(response, statusForBackupError(result.code), result);
+        return true;
+      }
+      const env = result.envelope;
+      const m = env.manifest;
+      const entries = [
+        { path: m.sqlite.path, bytes: Buffer.from(env.sqliteBase64, 'base64') },
+        ...env.assetPayloads.map((a) => ({ path: a.path, bytes: Buffer.from(a.dataBase64, 'base64') })),
+        { path: 'backup_manifest.json', bytes: Buffer.from(JSON.stringify(m, null, 2), 'utf8') },
+      ];
+      const fflate = loadFflate();
+      const packed = packToZip(fflate, {
+        kind: PACK_KIND_PRIVATE_FULL,
+        createdAt: m.createdAtIso || new Date(Number(m.createdAt) || 0).toISOString(),
+        generator: `p1 ${String(m.appVersion || '1.0')}`,
+        sourceSchema: FULL_BACKUP_PORTABLE_SCHEMA,
+      }, entries, { expectedKind: PACK_KIND_PRIVATE_FULL });
+      if (!packed.ok) {
+        sendJson(response, statusForBackupError(packed.code), packed);
+        return true;
+      }
+      if (packed.manifest?.kind !== PACK_KIND_PRIVATE_FULL) {
+        sendJson(response, 500, {
+          ok: false,
+          code: 'PACK_KIND_MISMATCH',
+          error: '导出包 manifest.kind 与私有全量端点不一致。',
+        });
+        return true;
+      }
+      const filename = `${backupId}${PACK_EXT}`;
+      response.writeHead(200, {
+        'Content-Type': PACK_MIME,
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'X-P1-Pack-Kind': PACK_KIND_PRIVATE_FULL,
+        'X-P1-Source-Schema': FULL_BACKUP_PORTABLE_SCHEMA,
+        'X-Content-Type-Options': 'nosniff',
+      });
+      response.end(Buffer.from(packed.bytes));
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/api/ops/full-backup/import-zip') {
+      const gate = evaluateModuleGate(getKv, 'backup', ['full_backup_import_zip']);
+      if (!gate.ok) { sendJson(response, gate.status, gate); return true; }
+      let rawBytes;
+      try {
+        rawBytes = await readBinaryBody(request);
+      } catch (err) {
+        sendJson(response, err instanceof RangeError ? 413 : 400, {
+          ok: false,
+          code: err instanceof RangeError ? 'BODY_TOO_LARGE' : 'INVALID_ZIP',
+          error: err instanceof RangeError ? '导入 ZIP 包过大。' : '导入 ZIP 请求体无效。',
+        });
+        return true;
+      }
+      const fflate = loadFflate();
+      const unpacked = unpackZip(fflate, rawBytes, { expectedKind: PACK_KIND_PRIVATE_FULL });
+      if (!unpacked.ok) {
+        sendJson(response, statusForBackupError(unpacked.code), unpacked);
+        return true;
+      }
+      if (unpacked.manifest.kind !== PACK_KIND_PRIVATE_FULL) {
+        sendJson(response, 400, {
+          ok: false,
+          code: 'NOT_A_FULL_BACKUP',
+          error: '公开成品包不能作为私有全量备份导入。',
+        });
+        return true;
+      }
+      const byRel = new Map(unpacked.entries.map((e) => [e.relPath, e.bytes]));
+      const bmBytes = byRel.get('backup_manifest.json');
+      if (!bmBytes) {
+        sendJson(response, 400, { ok: false, code: 'MISSING_BACKUP_MANIFEST', error: 'ZIP 缺少 backup_manifest.json。' });
+        return true;
+      }
+      let backupManifest;
+      try {
+        backupManifest = JSON.parse(Buffer.from(bmBytes).toString('utf8'));
+      } catch {
+        sendJson(response, 400, { ok: false, code: 'INVALID_MANIFEST', error: 'backup_manifest.json 不是有效 JSON。' });
+        return true;
+      }
+      const mCheck = validateManifestStructure(backupManifest);
+      if (!mCheck.ok) {
+        sendJson(response, 400, { ok: false, code: mCheck.code, error: mCheck.errors[0] || '清单校验失败。', details: mCheck });
+        return true;
+      }
+      const sqBytes = byRel.get(backupManifest.sqlite.path);
+      if (!sqBytes) {
+        sendJson(response, 400, { ok: false, code: 'MISSING_SQLITE_PAYLOAD', error: 'ZIP 缺少 SQLite 快照条目。' });
+        return true;
+      }
+      const assetPayloads = [];
+      for (const a of backupManifest.assets) {
+        const ab = byRel.get(a.path);
+        if (!ab) {
+          sendJson(response, 400, { ok: false, code: 'MISSING_ASSET', error: `ZIP 缺少素材条目：${a.path}` });
+          return true;
+        }
+        assetPayloads.push({
+          assetId: a.assetId,
+          storedName: a.storedName,
+          path: a.path,
+          mime: a.mime,
+          sha256: a.sha256,
+          sizeBytes: ab.byteLength,
+          dataBase64: Buffer.from(ab).toString('base64'),
+        });
+      }
+      const envelope = {
+        schema: FULL_BACKUP_PORTABLE_SCHEMA,
+        schemaVersion: backupManifest.schemaVersion,
+        kind: 'private_full_portable',
+        visibility: 'private_local_only',
+        privacyNotice: PRIVACY_NOTICE,
+        manifest: backupManifest,
+        sqliteBase64: Buffer.from(sqBytes).toString('base64'),
+        assetPayloads,
+      };
+      const envCheck = validatePortableEnvelope(envelope);
+      if (!envCheck.ok) {
+        sendJson(response, 400, envCheck);
+        return true;
+      }
+      const params = new URL(request.url, 'http://127.0.0.1').searchParams;
+      const result = fullBackupStore.importPortableBackup(envelope, { label: String(params.get('label') || '') });
+      sendJson(response, result.ok ? 200 : statusForBackupError(result.code), result);
+      return true;
+    }
+  }
+
+  // R6 T3: Public work ZIP (.p1pack) export/import (strictly forbids db/ entries and secrets).
+  if (method === 'POST' && pathname === '/api/ops/public-pack/export-zip') {
+    const gate = evaluateModuleGate(getKv, 'backup', ['public_pack_export_zip']);
+    if (!gate.ok) { sendJson(response, gate.status, gate); return true; }
+    let body = {};
+    try {
+      body = readBody ? await readBody(request, true) : {};
+    } catch (err) {
+      sendJson(response, err instanceof RangeError ? 413 : 400, {
+        ok: false,
+        code: err instanceof RangeError ? 'BODY_TOO_LARGE' : 'INVALID_JSON',
+        error: '请求体无效。',
+      });
+      return true;
+    }
+    const badField = rejectClientPathFields(body);
+    if (badField) {
+      sendJson(response, 400, { ok: false, code: 'CLIENT_PATH_FORBIDDEN', error: `禁止传入路径字段：${badField}` });
+      return true;
+    }
+    const secretHits = findSecretKeysInObject(body, 'request');
+    if (secretHits.length > 0) {
+      sendJson(response, 400, {
+        ok: false,
+        code: 'SECRET_DETECTED',
+        error: `公开包导出检测到疑似凭证 (${secretHits.map((h) => h.path).slice(0, 3).join(', ')})，已拒绝导出。`,
+        secretHits,
+      });
+      return true;
+    }
+    const workObj = body?.work && typeof body.work === 'object' ? body.work : {};
+    const workSecretHits = findSecretKeysInObject(workObj, 'work');
+    if (workSecretHits.length > 0) {
+      sendJson(response, 400, {
+        ok: false,
+        code: 'SECRET_DETECTED',
+        error: `公开作品检测到疑似凭证 (${workSecretHits.map((h) => h.path).slice(0, 3).join(', ')})，已拒绝导出。`,
+        secretHits: workSecretHits,
+      });
+      return true;
+    }
+    const workPayload = {
+      schema: PUBLIC_EXPORT_SCHEMA,
+      kind: 'public_share',
+      title: String(workObj.title || body?.title || 'untitled'),
+      work: workObj,
+    };
+    const entries = [
+      { path: 'work.json', bytes: Buffer.from(JSON.stringify(workPayload, null, 2), 'utf8') },
+    ];
+    if (Array.isArray(body?.assets)) {
+      for (const a of body.assets) {
+        if (!a || typeof a !== 'object') continue;
+        const assetPath = String(a.path || '');
+        const rawBytes = typeof a.dataBase64 === 'string'
+          ? Buffer.from(a.dataBase64, 'base64')
+          : typeof a.content === 'string' ? Buffer.from(a.content, 'utf8') : null;
+        if (!rawBytes) continue;
+        entries.push({ path: assetPath, bytes: rawBytes });
+      }
+    }
+    const fflate = loadFflate();
+    const createdAt = typeof body?.createdAt === 'string' && body.createdAt.trim()
+      ? body.createdAt.trim()
+      : new Date().toISOString();
+    const packed = packToZip(fflate, {
+      kind: PACK_KIND_PUBLIC_WORK,
+      createdAt,
+      generator: `p1 ${String(healthReport?.()?.version || '1.0')}`,
+      sourceSchema: PUBLIC_EXPORT_SCHEMA,
+    }, entries, { expectedKind: PACK_KIND_PUBLIC_WORK });
+    if (!packed.ok) {
+      sendJson(response, statusForBackupError(packed.code), packed);
+      return true;
+    }
+    if (packed.manifest?.kind !== PACK_KIND_PUBLIC_WORK) {
+      sendJson(response, 500, {
+        ok: false,
+        code: 'PACK_KIND_MISMATCH',
+        error: '导出包 manifest.kind 与公开作品端点不一致。',
+      });
+      return true;
+    }
+    const safeName = String(body?.name || workObj.title || 'work')
+      .replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32) || 'work';
+    response.writeHead(200, {
+      'Content-Type': PACK_MIME,
+      'Content-Disposition': `attachment; filename="${safeName}${PACK_EXT}"`,
+      'X-P1-Pack-Kind': PACK_KIND_PUBLIC_WORK,
+      'X-P1-Source-Schema': PUBLIC_EXPORT_SCHEMA,
+      'X-Content-Type-Options': 'nosniff',
+    });
+    response.end(Buffer.from(packed.bytes));
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/ops/public-pack/import-zip') {
+    const gate = evaluateModuleGate(getKv, 'backup', ['public_pack_import_zip']);
+    if (!gate.ok) { sendJson(response, gate.status, gate); return true; }
+    let rawBytes;
+    try {
+      rawBytes = await readBinaryBody(request);
+    } catch (err) {
+      sendJson(response, err instanceof RangeError ? 413 : 400, {
+        ok: false,
+        code: err instanceof RangeError ? 'BODY_TOO_LARGE' : 'INVALID_ZIP',
+        error: err instanceof RangeError ? '导入 ZIP 包过大。' : '导入 ZIP 请求体无效。',
+      });
+      return true;
+    }
+    const fflate = loadFflate();
+    const unpacked = unpackZip(fflate, rawBytes, { expectedKind: PACK_KIND_PUBLIC_WORK });
+    if (!unpacked.ok) {
+      sendJson(response, statusForBackupError(unpacked.code), unpacked);
+      return true;
+    }
+    if (unpacked.manifest.kind !== PACK_KIND_PUBLIC_WORK) {
+      sendJson(response, 400, {
+        ok: false,
+        code: 'NOT_A_PUBLIC_PACK',
+        error: '私有全量备份不能作为公开作品包导入。',
+      });
+      return true;
+    }
+    sendJson(response, 200, {
+      ok: true,
+      kind: unpacked.manifest.kind,
+      sourceSchema: unpacked.manifest.sourceSchema,
+      manifest: unpacked.manifest,
+      entryPaths: unpacked.entries.map((e) => e.path),
+    });
+    return true;
   }
 
   if (method === 'GET' && pathname === '/api/ops/diagnostics') {

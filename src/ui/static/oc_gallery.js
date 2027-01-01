@@ -555,23 +555,11 @@ function mountGallery() {
         button('加载全部', 'tl-load-all', () => guard(() => request(null, false, { fullTimeline: true }))),
       );
     }
-    function paintEntries() {
-      const q = tlQuery.trim().toLowerCase();
-      const filtered = all.filter(e => {
-        if (!e || !e.text) return false;
-        if (tlBranch && (e.branch || a.branch || state.preset) !== tlBranch) return false;
-        if (tlWitness && (e.witness || 'self') !== tlWitness) return false;
-        if (!q) return true;
-        return `${e.text} ${e.kind || ''} ${e.sceneName || ''} ${e.branch || ''} ${e.witness || ''} ${(e.tags || []).join(' ')}`.toLowerCase().includes(q);
-      }).slice().reverse();
-      const totalPages = Math.max(1, Math.ceil(filtered.length / TL_PAGE_SIZE));
-      if (tlPage > totalPages) tlPage = totalPages;
-      if (tlPage < 1) tlPage = 1;
-      const start = (tlPage - 1) * TL_PAGE_SIZE;
-      const pageItems = filtered.slice(start, start + TL_PAGE_SIZE);
-      summary.textContent = filtered.length === all.length
+    let recallSeq = 0;
+    function renderTimelineResults(pageItems, totalFiltered, totalPages, isAll) {
+      summary.textContent = isAll
         ? `共 ${totalAll} 条持久化记录（第 ${tlPage}/${totalPages} 页，每页 ${TL_PAGE_SIZE} 条，不受 24 条短日志截断限制）`
-        : `筛选出 ${filtered.length} / ${totalAll} 条记录（第 ${tlPage}/${totalPages} 页）`;
+        : `筛选出 ${totalFiltered} / ${totalAll} 条记录（第 ${tlPage}/${totalPages} 页）`;
       resultsBox.replaceChildren();
       pager.replaceChildren();
       if (totalPages > 1) {
@@ -606,6 +594,47 @@ function mountGallery() {
         ]);
         if (tech) card.append(tech);
         resultsBox.append(card);
+      }
+    }
+    function paintLocalEntries() {
+      const q = tlQuery.trim().toLowerCase();
+      const filtered = all.filter(e => {
+        if (!e || !e.text) return false;
+        if (tlBranch && (e.branch || a.branch || state.preset) !== tlBranch) return false;
+        if (tlWitness && (e.witness || 'self') !== tlWitness) return false;
+        if (!q) return true;
+        return `${e.text} ${e.kind || ''} ${e.sceneName || ''} ${e.branch || ''} ${e.witness || ''} ${(e.tags || []).join(' ')}`.toLowerCase().includes(q);
+      }).slice().reverse();
+      const totalPages = Math.max(1, Math.ceil(filtered.length / TL_PAGE_SIZE));
+      if (tlPage > totalPages) tlPage = totalPages;
+      if (tlPage < 1) tlPage = 1;
+      const start = (tlPage - 1) * TL_PAGE_SIZE;
+      renderTimelineResults(filtered.slice(start, start + TL_PAGE_SIZE), filtered.length, totalPages, filtered.length === all.length);
+    }
+    async function paintEntries() {
+      const q = tlQuery.trim();
+      if (!q && !tlBranch && !tlWitness) return paintLocalEntries();
+      const seq = ++recallSeq;
+      const params = new URLSearchParams({
+        actorId: String(a.id || ''),
+        q,
+        page: String(tlPage),
+        limit: String(TL_PAGE_SIZE),
+      });
+      if (tlBranch) params.set('branch', tlBranch);
+      if (tlWitness) params.set('witness', tlWitness);
+      try {
+        const res = await fetch(`/api/oc/memory-recall?${params.toString()}`, { cache: 'no-store' });
+        if (seq !== recallSeq || !resultsBox.isConnected) return;
+        const data = await res.json();
+        if (!res.ok || !data.ok || !Array.isArray(data.items)) return paintLocalEntries();
+        const totalFiltered = Number.isFinite(data.total) ? data.total : data.items.length;
+        const totalPages = Math.max(1, Number.isFinite(data.totalPages) ? data.totalPages : Math.ceil(totalFiltered / TL_PAGE_SIZE));
+        if (tlPage > totalPages) tlPage = totalPages;
+        if (tlPage < 1) tlPage = 1;
+        renderTimelineResults(data.items, totalFiltered, totalPages, false);
+      } catch {
+        if (seq === recallSeq && resultsBox.isConnected) paintLocalEntries();
       }
     }
     search.oninput = () => { tlQuery = search.value; tlPage = 1; saveViewState(); paintEntries(); };

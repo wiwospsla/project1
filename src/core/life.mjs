@@ -63,7 +63,7 @@ const isEntryPublic = (e) => {
   if (!e || e.hidden || e.private || e.secret || e.isHidden || e.visible === false) return false;
   return !e.visibility || ['public', 'visible', 'known'].includes(e.visibility);
 };
-const canViewEntry = (e, viewer = 'self') => {
+export const canViewEntry = (e, viewer = 'self') => {
   if (!e) return false;
   if (viewer === 'author' || viewer === 'self') return true;
   if (e.witness === viewer) return true;
