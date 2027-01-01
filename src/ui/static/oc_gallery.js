@@ -59,7 +59,9 @@ function mountGallery() {
   document.body.append(root);
 
   let state, actor, pending, dirty = false, tab = 'today', target, generation = 0;
+  let timelineFullLoaded = false;
   let searchQuery = '', tlQuery = '', tlBranch = '', tlWitness = '', tlPage = 1;
+  const INITIAL_TIMELINE_LIMIT = 40;
   const TL_PAGE_SIZE = 50;
   let lastTriggerFocus = null, savedScroll = 0, noteDraftCache = '';
   const VIEW_KEY = 'p1.oc.gallery.view.v1';
@@ -166,8 +168,11 @@ function mountGallery() {
     }
     return data;
   }
-  async function request(payload, life = false) {
+  const galleryUrl = full => (full ? '/api/gallery' : `/api/gallery?timelineLimit=${INITIAL_TIMELINE_LIMIT}`);
+  async function request(payload, life = false, opts = {}) {
     if (pending) return;
+    const useFullTimeline = opts.fullTimeline !== undefined ? Boolean(opts.fullTimeline) : timelineFullLoaded;
+    const fetchUrl = galleryUrl(useFullTimeline);
     if (!payload && !life && editingTaskId) clearTaskEdit();
     const job = pending = { controller:new AbortController(), writing:!!payload };
     const signal = job.controller.signal;
@@ -193,10 +198,11 @@ function mountGallery() {
         payload.preset = state.preset;
         if (payload.op !== 'create') Object.assign(payload, { actorId:actor.id, expectedRev:actor.rev });
       }
-      const data = await api('/api/gallery', life ? null : payload, signal);
+      const data = await api(fetchUrl, life ? null : payload, signal);
       if (job !== pending) return;
       if (payload?.op === 'deleteTask' && same(payload.taskId, editingTaskId)) clearTaskEdit();
       if (payload?.op === 'profile') forgetProfile();
+      if (!payload || life) timelineFullLoaded = useFullTimeline;
       state = data;
       state.actors = list(data.actors);
       if (payload?.op === 'create') { target = data.createdId; tab = 'profile'; }
@@ -222,7 +228,7 @@ function mountGallery() {
       if (job === pending) {
         if (life && !committed && (e.code === 'STALE_OC_GRAPH' || e.status === 409)) {
           try {
-            const fresh = await api('/api/gallery', null, signal);
+            const fresh = await api(fetchUrl, null, signal);
             if (job === pending) {
               state = fresh;
               state.actors = list(fresh.actors);
@@ -539,6 +545,16 @@ function mountGallery() {
     summary.id = 'oc-tl-summary';
     const pager = el('div', 'oc-row');
     pager.id = 'oc-tl-pager';
+    const truncatedNotice = a.timelineTruncated ? el('div', 'oc-row oc-tl-truncated') : null;
+    if (truncatedNotice) {
+      truncatedNotice.id = 'oc-tl-truncated';
+      const shownCount = Number.isFinite(a.timeline?.length) ? a.timeline.length : INITIAL_TIMELINE_LIMIT;
+      const noticeText = `共 ${totalAll} 条，当前显示最近 ${shownCount} 条`;
+      truncatedNotice.append(
+        el('span', 'oc-hint', noticeText),
+        button('加载全部', 'tl-load-all', () => guard(() => request(null, false, { fullTimeline: true }))),
+      );
+    }
     function paintEntries() {
       const q = tlQuery.trim().toLowerCase();
       const filtered = all.filter(e => {
@@ -619,7 +635,9 @@ function mountGallery() {
     });
     const memRow = row(memInput, memPrivateLabel, memBtn);
     memInput.style.flex = '1';
-    wrap.append(tools, summary, memRow, pager, resultsBox);
+    wrap.append(tools, summary);
+    if (truncatedNotice) wrap.append(truncatedNotice);
+    wrap.append(memRow, pager, resultsBox);
     box.append(wrap);
   }
   function paintLive(live,a){
@@ -1004,7 +1022,7 @@ function mountGallery() {
     if(!live)return;
     polling=true;
     try{
-      const data=await api('/api/gallery',null,AbortSignal.timeout(5000));
+      const data = await api(galleryUrl(timelineFullLoaded), null, AbortSignal.timeout(5000));
       if(gen!==generation||pending||state!==previous||!live.isConnected||!root.open||!warning.hidden)return;
       if(data.projectId!==state.projectId||data.preset!==state.preset||data.epoch!==state.epoch){
         say('工程或存档已切换。输入仍在，请核对后刷新。',true);return;

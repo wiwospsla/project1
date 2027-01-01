@@ -26,10 +26,25 @@ const STORY_PLUGIN_ID = 'core_story_workbench';
 
 const text = (v,n=2000) => typeof v === 'string' ? v.trim().slice(0,n) : '';
 const clamp = (v,min,max,fallback) => Number.isFinite(v) ? Math.max(min,Math.min(max,v)) : fallback;
+const MAX_TIMELINE_LIMIT = 200;
+
+function parseTimelineLimit(request) {
+  try {
+    const raw = new URL(String(request?.url || '/'), 'http://127.0.0.1').searchParams.get('timelineLimit');
+    if (raw === null || !/^\d+$/.test(raw)) return null;
+    const parsed = Number(raw);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) return null;
+    return Math.min(parsed, MAX_TIMELINE_LIMIT);
+  } catch {
+    return null;
+  }
+}
+
 export async function handleGallery({method,request,response,ctx}) {
   const send = (status,data) => ctx.sendJson(response,status,data);
   const fail = (code,message,status=400) => send(status,{ok:false,code,message});
   if (!['GET','POST'].includes(method)) return fail('METHOD','只支持读取或保存',405);
+  const timelineLimit = parseTimelineLimit(request);
   const body = method === 'POST' ? await ctx.readBody(request) : null;
   const rp = ctx.getKv('rp_mainline_state') || createRpWorldState();
   const preset = rp.preset || 'windblume';
@@ -70,9 +85,25 @@ export async function handleGallery({method,request,response,ctx}) {
       const record = library[identity(a)] || {};
       const active = state.cube?.mediaBindings?.[binding(a)];
       const portrait = active?.url || ctx.getAssetSlots()[slotOf(a)]?.url || '';
-      return {...a,providers:{...mergedProviders},profile:record.profile || {},looks:record.looks || [],rev:record.rev || 0,
-        originalPortrait:active?.original?.url || (!active?.lookId && portrait) || ctx.getAssetSlots()[slotOf(a)]?.url || '',
-        portrait,activeLookId:active?.lookId || '',profileHistory:record.profileHistory || []};
+      const timelinePatch = timelineLimit !== null && Array.isArray(a.timeline)
+        ? {
+          timeline: a.timeline.slice(-timelineLimit),
+          timelineTotal: a.timelineTotal ?? a.timeline.length,
+          timelineTruncated: a.timeline.length > timelineLimit,
+        }
+        : {};
+      return {
+        ...a,
+        ...timelinePatch,
+        providers: { ...mergedProviders },
+        profile: record.profile || {},
+        looks: record.looks || [],
+        rev: record.rev || 0,
+        originalPortrait: active?.original?.url || (!active?.lookId && portrait) || ctx.getAssetSlots()[slotOf(a)]?.url || '',
+        portrait,
+        activeLookId: active?.lookId || '',
+        profileHistory: record.profileHistory || [],
+      };
     });
     const present = new Set(actors.map(a=>a.id));
     for (const entry of Object.values(library)) {

@@ -111,7 +111,9 @@
 <button id="generate" class="primary">生成镜头卡</button>
 <div class="row"><select id="template" aria-label="演出模板"><option value="slow">舒缓叙事 · 5 秒</option><option value="quick">快速切换 · 2 秒</option><option value="step">逐镜等待</option></select><button id="apply">套用模板</button></div>
 <small>风格会重排景别与时长，模板和风格都跳过锁定镜头。</small>
-<details id="style-pack-section"><summary>风格参数建议</summary><div id="style-pack-mount"></div></details></section>
+<button id="style-pack-open" type="button" class="spp-drawer-trigger"
+  aria-haspopup="dialog" aria-expanded="false">风格参数建议</button>
+</section>
 <section class="monitor"><div class="row"><h2>预览</h2><small>仅播放作品 · 不推进世界</small></div>
 <div id="stage"><img id="back" hidden alt=""><img id="person" hidden alt=""><span id="slate"></span><div id="subtitle"><b id="name"></b><div id="line">输入剧本，生成第一组镜头</div></div></div>
 <div class="row controls"><button id="replay">回放</button><button id="play" class="primary">播放</button><button id="resume" hidden class="primary">继续</button><output id="clock"></output></div>
@@ -190,5 +192,16 @@
   <p id="tl-status" role="status"></p>
 </div>
 </section>
+<div id="style-pack-backdrop" class="spp-drawer-backdrop" hidden>
+  <div id="style-pack-drawer" class="spp-drawer" role="dialog" aria-modal="true"
+    aria-labelledby="style-pack-drawer-title" tabindex="-1">
+    <div class="spp-drawer-head">
+      <h2 id="style-pack-drawer-title">风格参数建议</h2>
+      <button id="style-pack-close" type="button" class="spp-drawer-close"
+        aria-label="关闭风格参数建议">关闭</button>
+    </div>
+    <div id="style-pack-mount" class="spp-drawer-body"></div>
+  </div>
+</div>
 </main>
 </body></html>

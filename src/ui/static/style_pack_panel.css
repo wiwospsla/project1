@@ -215,6 +215,13 @@
   font-size: 13px;
   color: var(--p1-ink);
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-width: max-content;
+}
+
+.spp-pack-enable > span {
+  white-space: nowrap;
 }
 
 .spp-badge-warn {
@@ -524,6 +531,11 @@
   .spp-tech-row {
     grid-template-columns: 96px minmax(0, 1fr);
   }
+
+  /* Avoid duplicating the row label next to boolean checkbox on desktop */
+  .spp-param-row[data-param-type='boolean'] .spp-bool-label {
+    display: none;
+  }
 }
 
 @container spp-root (max-width: 640px) {
@@ -601,5 +613,91 @@
 
   .spp-tech-row {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Modal drawer overlay for narrow-column hosts such as director.html */
+.spp-drawer-trigger {
+  width: 100%;
+  text-align: center;
+}
+
+.spp-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(11, 33, 31, 0.56);
+}
+
+.spp-drawer-backdrop[hidden] {
+  display: none;
+}
+
+.spp-drawer {
+  display: flex;
+  flex-direction: column;
+  width: min(960px, 92vw);
+  max-height: 85dvh;
+  overflow: hidden;
+  border: 1px solid var(--p1-gold-border);
+  border-radius: 14px;
+  background: var(--p1-paper);
+  color: var(--p1-ink);
+  box-shadow: 0 24px 72px rgba(6, 18, 15, 0.42);
+}
+
+.spp-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--p1-rule);
+  background: var(--p1-surface);
+  flex: none;
+}
+
+.spp-drawer-head h2 {
+  margin: 0;
+  font-family: var(--p1-serif);
+  font-size: 16px;
+  color: var(--p1-pine);
+}
+
+.spp-drawer-close {
+  flex: none;
+  padding: 5px 12px;
+  white-space: nowrap;
+}
+
+.spp-drawer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px 16px;
+}
+
+.spp-drawer-body > .spp-root {
+  border: none;
+  padding: 0;
+  background: transparent;
+}
+
+@media (max-width: 640px) {
+  .spp-drawer-backdrop {
+    padding: 10px;
+  }
+
+  .spp-drawer {
+    width: min(960px, 92vw);
+    max-height: 85dvh;
+  }
+
+  .spp-drawer-body {
+    padding: 10px 12px 14px;
   }
 }

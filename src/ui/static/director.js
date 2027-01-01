@@ -2092,7 +2092,7 @@ $('publish-dialog')?.addEventListener('close', () => {
 });
 load();
 
-// G4: Append-only lazy mount for style pack panel inside #style-pack-section.
+// G4: Lazy drawer overlay mount for style pack panel (#style-pack-drawer).
 // Visual domain produces suggestions only; applying reuses existing change()
 // paths so existing lock enforcement always rejects locked shots.
 function mapVisualSuggestions(draft, catalog) {
@@ -2120,17 +2120,19 @@ function mapVisualSuggestions(draft, catalog) {
 }
 
 function mountDirectorStylePackPanel() {
-  const section = $('style-pack-section');
+  const trigger = $('style-pack-open');
+  const backdrop = $('style-pack-backdrop');
+  const drawer = $('style-pack-drawer');
+  const closeBtn = $('style-pack-close');
   const mount = $('style-pack-mount');
-  if (!section || !mount) return;
-  section.style.width = '100%';
-  section.style.minWidth = '0';
-  section.style.maxWidth = '100%';
+  if (!trigger || !backdrop || !drawer || !mount) return;
   mount.style.width = '100%';
   mount.style.minWidth = '0';
   mount.style.maxWidth = '100%';
   let loaded = false;
   let loading = false;
+  let isOpen = false;
+  let lastActive = null;
 
   const ensurePanelCss = () => {
     if (document.querySelector('link[href="/style_pack_panel.css"]')) return;
@@ -2231,10 +2233,44 @@ function mountDirectorStylePackPanel() {
     }
   };
 
-  section.addEventListener('toggle', () => {
-    if (section.open) loadAndRender();
+  const openDrawer = () => {
+    if (isOpen) return;
+    isOpen = true;
+    lastActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    backdrop.hidden = false;
+    trigger.setAttribute('aria-expanded', 'true');
+    document.addEventListener('keydown', onKeyDown);
+    if (closeBtn) closeBtn.focus();
+    else drawer.focus();
+    loadAndRender();
+  };
+
+  const closeDrawer = () => {
+    if (!isOpen) return;
+    isOpen = false;
+    backdrop.hidden = true;
+    trigger.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('keydown', onKeyDown);
+    if (lastActive && typeof lastActive.focus === 'function') {
+      lastActive.focus();
+    } else {
+      trigger.focus();
+    }
+    lastActive = null;
+  };
+
+  const onKeyDown = (event) => {
+    if (event.key === 'Escape' && isOpen) {
+      event.preventDefault();
+      closeDrawer();
+    }
+  };
+
+  trigger.addEventListener('click', openDrawer);
+  closeBtn?.addEventListener('click', closeDrawer);
+  backdrop.addEventListener('click', (event) => {
+    if (event.target === backdrop) closeDrawer();
   });
-  if (section.open) loadAndRender();
 }
 
 mountDirectorStylePackPanel();
