@@ -17,6 +17,13 @@ export const PROVIDER_KEYS = Object.freeze({
   terra_atlas: 'terra_atlas_module_provider_state',
 });
 
+// reads/writes classify real storage boundaries with explicit prefixes:
+//   bare name  = real rp_kv key (e.g. world_sim_plus_state, asset_slots)
+//   field:     = property inside a KV document (e.g. field:unified_studio_state.actors)
+//   module:    = pure core module, not persisted KV (e.g. module:actor_identity)
+//   table:     = SQLite table outside rp_kv (e.g. table:uploaded_assets)
+//   path:      = filesystem path/directory (e.g. path:db.sqlite, path:backups)
+// Original key names are preserved after prefixes so readers and UI remain accurate.
 export const BACKBONE_MODULE_SPECS = Object.freeze([
   Object.freeze({
     id: 'world',
@@ -27,7 +34,11 @@ export const BACKBONE_MODULE_SPECS = Object.freeze([
     label: '内置世界规则引擎',
     contractLevel: 'domain_plan',
     readOnly: false,
-    reads: Object.freeze(['world_sim_plus_state', 'actors', 'scenes']),
+    reads: Object.freeze([
+      'world_sim_plus_state',
+      'field:unified_studio_state.actors',
+      'field:unified_studio_state.scenes',
+    ]),
     writes: Object.freeze(['world_sim_plus_state']),
     operations: Object.freeze(['resolve', 'plan', 'apply']),
     observers: Object.freeze(['author', 'ally', 'rival']),
@@ -46,7 +57,7 @@ export const BACKBONE_MODULE_SPECS = Object.freeze([
     label: '内置主体人格引擎',
     contractLevel: 'domain_plan',
     readOnly: false,
-    reads: Object.freeze(['oc_mind_graph_state', 'actor_identity']),
+    reads: Object.freeze(['oc_mind_graph_state', 'module:actor_identity']),
     writes: Object.freeze(['oc_mind_graph_state']),
     operations: Object.freeze(['resolve', 'plan', 'apply']),
     observers: Object.freeze(['author', 'ally', 'rival']),
@@ -66,7 +77,23 @@ export const BACKBONE_MODULE_SPECS = Object.freeze([
     contractLevel: 'partial',
     readOnly: false,
     reads: Object.freeze(['rp_mainline_state', 'story_process_state', 'oc_mind_graph_state']),
-    writes: Object.freeze(['rp_mainline_state']),
+    // rp_routes.mjs commitWorld writes rp_mainline_state, world_sim_plus_state,
+    // and all 11 runtimeKeys entries (unified_studio_state .. daily_rhythm_state).
+    writes: Object.freeze([
+      'rp_mainline_state',
+      'world_sim_plus_state',
+      'unified_studio_state',
+      'story_process_state',
+      'oc_mind_graph_state',
+      'emergence_state',
+      'director_state',
+      'director_trust',
+      'gear_bus_state',
+      'festival_state',
+      'duel_state',
+      'last_settlement',
+      'daily_rhythm_state',
+    ]),
     operations: Object.freeze(['resolve', 'apply']),
     observers: Object.freeze(['player', 'author']),
     optionalDeps: Object.freeze(['world', 'oc', 'story', 'preference']),
@@ -85,7 +112,8 @@ export const BACKBONE_MODULE_SPECS = Object.freeze([
     contractLevel: 'full',
     readOnly: false,
     reads: Object.freeze(['story_process_state', 'world_sim_plus_state', 'oc_mind_graph_state']),
-    writes: Object.freeze(['story_process_state']),
+    // oc_story_routes.mjs also writes world_sim_plus_state and unified_studio_state.pluginRegistry.
+    writes: Object.freeze(['story_process_state', 'world_sim_plus_state', 'unified_studio_state']),
     operations: Object.freeze(['resolve', 'plan', 'apply']),
     observers: Object.freeze(['author', 'player']),
     optionalDeps: Object.freeze(['world', 'oc', 'activity']),
@@ -103,7 +131,11 @@ export const BACKBONE_MODULE_SPECS = Object.freeze([
     label: '内置博弈引擎',
     contractLevel: 'full',
     readOnly: false,
-    reads: Object.freeze(['activeGamelet', 'actors', 'unified_studio_state']),
+    reads: Object.freeze([
+      'field:unified_studio_state.activeGamelet',
+      'field:unified_studio_state.actors',
+      'unified_studio_state',
+    ]),
     writes: Object.freeze(['unified_studio_state']),
     operations: Object.freeze(['resolve', 'plan', 'apply']),
     observers: Object.freeze(['player', 'author']),
@@ -122,7 +154,11 @@ export const BACKBONE_MODULE_SPECS = Object.freeze([
     label: '内置日常活动引擎',
     contractLevel: 'domain_plan',
     readOnly: false,
-    reads: Object.freeze(['unified_studio_state', 'world_sim_plus_state', 'actors']),
+    reads: Object.freeze([
+      'unified_studio_state',
+      'world_sim_plus_state',
+      'field:unified_studio_state.actors',
+    ]),
     writes: Object.freeze(['unified_studio_state']),
     operations: Object.freeze(['resolve', 'plan', 'apply']),
     observers: Object.freeze(['player', 'author']),
@@ -148,7 +184,8 @@ export const BACKBONE_MODULE_SPECS = Object.freeze([
     label: '内置导演台引擎',
     contractLevel: 'partial',
     readOnly: false,
-    reads: Object.freeze(['director_boards', 'director_work_index', 'assets']),
+    // assets refers to SQLite table uploaded_assets (mondstadt_rpg_server.mjs).
+    reads: Object.freeze(['director_boards', 'director_work_index', 'table:uploaded_assets']),
     writes: Object.freeze(['director_boards', 'director_work_index']),
     operations: Object.freeze(['resolve', 'apply']),
     observers: Object.freeze(['author', 'player']),
@@ -167,8 +204,9 @@ export const BACKBONE_MODULE_SPECS = Object.freeze([
     label: '内置素材管线',
     contractLevel: 'partial',
     readOnly: false,
-    reads: Object.freeze(['assets', 'asset_meta_map', 'director_work_index']),
-    writes: Object.freeze(['assets', 'asset_meta_map']),
+    // uploaded_assets is a SQLite table; asset_slots & unified_studio_state are real rp_kv writes.
+    reads: Object.freeze(['table:uploaded_assets', 'asset_slots', 'asset_meta_map', 'director_work_index']),
+    writes: Object.freeze(['table:uploaded_assets', 'asset_slots', 'asset_meta_map', 'unified_studio_state']),
     operations: Object.freeze(['resolve', 'apply']),
     observers: Object.freeze(['author']),
     optionalDeps: Object.freeze(['production', 'director']),
@@ -240,8 +278,9 @@ export const BACKBONE_MODULE_SPECS = Object.freeze([
     label: '内置全量备份引擎',
     contractLevel: 'partial',
     readOnly: false,
-    reads: Object.freeze(['db.sqlite', 'assets']),
-    writes: Object.freeze(['backups']),
+    // Filesystem paths/directories managed by full_backup_store.mjs, not rp_kv keys.
+    reads: Object.freeze(['path:db.sqlite', 'path:assets']),
+    writes: Object.freeze(['path:backups']),
     operations: Object.freeze(['resolve', 'apply']),
     observers: Object.freeze(['author']),
     optionalDeps: Object.freeze([]),
@@ -259,7 +298,8 @@ export const BACKBONE_MODULE_SPECS = Object.freeze([
     label: '内置只读关系沙盘',
     contractLevel: 'readonly',
     readOnly: true,
-    reads: Object.freeze(['subject_index', 'story_process_state', 'world_sim_plus_state', 'director_work_index']),
+    // subject_index is a pure computed index module (src/core/subject_index.mjs).
+    reads: Object.freeze(['module:subject_index', 'story_process_state', 'world_sim_plus_state', 'director_work_index']),
     writes: Object.freeze([]),
     operations: Object.freeze(['resolve']),
     observers: Object.freeze(['author', 'player']),
@@ -304,8 +344,11 @@ export function resolveModuleProviderState(getKv, moduleId) {
     : undefined;
   let pluginEnabled;
   if (spec.id === 'story' && typeof getKv === 'function') {
-    const reg = getKv('plugin_registry', null);
-    if (typeof reg?.story_process?.enabled === 'boolean') pluginEnabled = reg.story_process.enabled;
+    // Real plugin registry lives at unified_studio_state.pluginRegistry.plugins.core_story_workbench
+    // (same source as oc_story_routes.mjs, life_routes.mjs, and gallery_routes.mjs).
+    const studio = getKv('unified_studio_state', null);
+    const storyPlugin = studio?.pluginRegistry?.plugins?.core_story_workbench;
+    if (storyPlugin && typeof storyPlugin.enabled === 'boolean') pluginEnabled = storyPlugin.enabled;
   }
   return resolveCanonicalProviderState({
     canonical,

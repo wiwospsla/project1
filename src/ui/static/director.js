@@ -2058,6 +2058,12 @@ function mountDirectorStylePackPanel() {
   const section = $('style-pack-section');
   const mount = $('style-pack-mount');
   if (!section || !mount) return;
+  section.style.width = '100%';
+  section.style.minWidth = '0';
+  section.style.maxWidth = '100%';
+  mount.style.width = '100%';
+  mount.style.minWidth = '0';
+  mount.style.maxWidth = '100%';
   let loaded = false;
   let loading = false;
 

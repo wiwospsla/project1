@@ -6,6 +6,50 @@ const STYLE_PARAM_TYPES = Object.freeze(['number', 'select', 'boolean', 'enum'])
 const VALID_PARAM_TYPES = new Set(STYLE_PARAM_TYPES);
 const ALLOWED_PARAM_TYPE_SET = VALID_PARAM_TYPES;
 
+const STYLE_PARAM_LABELS = Object.freeze({
+  restraint: '克制',
+  action_ratio: '动作占比',
+  keep_silence: '保留留白',
+  detail_focus: '细节侧重',
+  clarity: '直白度',
+  dialogue_density: '对白密度',
+  explicit_intent: '显式意图',
+  pacing: '节奏',
+  echo_strength: '回响强度',
+  callback_window: '回响窗口',
+  motif_strict: '母题严格度',
+  style: '风格',
+  formality: '正式度',
+  defense_mode: '防御方式',
+  keep_honorifics: '保留敬称',
+  reply_length: '回复长度',
+  shot_tempo: '镜头节奏',
+  motion_level: '动态强度',
+  subtitle_mode: '字幕模式',
+  soft_transition: '柔和转场',
+  layout_preset: '版式预设',
+  font_scale: '字号缩放',
+  show_annotations: '显示批注',
+  density_mode: '密度模式',
+});
+
+const STYLE_DOMAIN_LABELS = Object.freeze({
+  narrative: '故事',
+  persona: '人物',
+  visual: '演出',
+  editorial: '版式',
+});
+
+function formatParamLabel(paramId) {
+  if (typeof paramId !== 'string') return String(paramId ?? '');
+  return Object.hasOwn(STYLE_PARAM_LABELS, paramId) ? STYLE_PARAM_LABELS[paramId] : paramId;
+}
+
+function formatDomainLabel(domain) {
+  const key = domain || 'general';
+  return Object.hasOwn(STYLE_DOMAIN_LABELS, key) ? STYLE_DOMAIN_LABELS[key] : String(key);
+}
+
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isFiniteNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
@@ -380,7 +424,7 @@ export function renderStylePackPanel(host, options = {}) {
           const item = createEl(doc, 'li', 'spp-diff-item');
           const beforeVal = savedParams[key] === undefined ? '未设置' : String(savedParams[key]);
           const afterVal = draftParams[key] === undefined ? '未设置' : String(draftParams[key]);
-          item.textContent = `${key}: ${beforeVal} → ${afterVal}`;
+          item.textContent = `${formatParamLabel(key)}: ${beforeVal} → ${afterVal}`;
           list.append(item);
         }
         previewBody.append(list);
@@ -403,7 +447,7 @@ export function renderStylePackPanel(host, options = {}) {
     const nameWrap = createEl(doc, 'div', 'spp-pack-name-wrap');
     nameWrap.append(
       createEl(doc, 'h4', 'spp-pack-title', pack.label || pack.id),
-      createEl(doc, 'span', 'spp-pack-meta', `${pack.domain || 'general'} · v${pack.packVersion || '1.0.0'}`),
+      createEl(doc, 'span', 'spp-pack-meta', `${formatDomainLabel(pack.domain)} · v${pack.packVersion || '1.0.0'}`),
     );
     cardHead.append(nameWrap);
 
@@ -549,7 +593,7 @@ export function renderStylePackPanel(host, options = {}) {
         doc,
         'span',
         'spp-chip-sub',
-        meta.renderable ? (meta.pack.domain || 'general') : '不可调',
+        meta.renderable ? formatDomainLabel(meta.pack.domain) : '不可调',
       );
       btn.append(labelEl, subEl);
       btn.addEventListener('click', () => {

@@ -1319,7 +1319,15 @@ function mountGallery() {
     ]);
     if (diag) container.append(diag);
   }
+  function ensureStylePackCss() {
+    if (document.querySelector('link[href="/style_pack_panel.css"], link[href="./style_pack_panel.css"]')) return;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '/style_pack_panel.css';
+    document.head.append(link);
+  }
   async function mountStyleTab(content) {
+    ensureStylePackCss();
     const ticket = generation;
     const host = el('div', 'oc-style-host');
     content.append(host);

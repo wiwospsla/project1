@@ -10,10 +10,12 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  width: 100%;
   max-width: 100%;
-  max-height: calc(100dvh - 180px);
-  overflow-y: auto;
-  overflow-x: hidden;
+  max-height: none;
+  overflow: visible;
+  container-type: inline-size;
+  container-name: spp-root;
   padding: 14px;
   border: 1px solid var(--p1-rule);
   border-radius: var(--p1-radius);
@@ -97,11 +99,11 @@
 
 .spp-layout {
   display: grid;
-  grid-template-columns: 280px minmax(0, 1fr);
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
   align-items: start;
+  width: 100%;
   max-width: 100%;
-  overflow-x: hidden;
 }
 
 .spp-pack-list {
@@ -163,11 +165,12 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  width: 100%;
+  max-width: 100%;
   padding: 12px;
   border: 1px solid var(--p1-rule);
   border-radius: var(--p1-radius-sm);
   background: var(--p1-surface);
-  overflow-x: hidden;
 }
 
 .spp-pack-head {
@@ -242,7 +245,7 @@
 
 .spp-param-row {
   display: grid;
-  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: 8px 12px;
   padding: 8px 10px;
@@ -439,7 +442,6 @@
   font-size: 12px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  overflow-x: hidden;
 }
 
 .spp-diff-list {
@@ -489,8 +491,8 @@
 
 .spp-tech-row {
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px 6px;
 }
 
 .spp-tech-row dt {
@@ -509,11 +511,24 @@
   outline-offset: 2px;
 }
 
-@media (max-width: 620px) {
+@container spp-root (min-width: 641px) {
+  .spp-layout {
+    grid-template-columns: 280px minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .spp-param-row {
+    grid-template-columns: minmax(120px, 180px) minmax(0, 1fr);
+  }
+
+  .spp-tech-row {
+    grid-template-columns: 96px minmax(0, 1fr);
+  }
+}
+
+@container spp-root (max-width: 640px) {
   .spp-root {
     padding: 10px;
-    max-height: calc(100dvh - 180px);
-    overflow-x: hidden;
   }
 
   .spp-layout {
@@ -524,7 +539,46 @@
   .spp-pack-list {
     flex-direction: row;
     flex-wrap: wrap;
-    overflow-x: hidden;
+    gap: 6px;
+  }
+
+  .spp-pack-chip {
+    width: auto;
+    flex: 1 1 100%;
+  }
+
+  .spp-param-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .spp-preview-body {
+    flex-direction: column;
+  }
+
+  .spp-preview-box {
+    max-width: 100%;
+  }
+
+  .spp-tech-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .spp-root {
+    padding: 10px;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .spp-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .spp-pack-list {
+    flex-direction: row;
+    flex-wrap: wrap;
     gap: 6px;
   }
 

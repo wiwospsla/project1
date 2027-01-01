@@ -40,12 +40,12 @@ const BASELINE_19_CONTRACTS = Object.freeze([
   ['p1.beat_contract.v1', 1, 'src/core/narrative_gear.mjs', 'kv:beat_contracts', 'none'],
   ['p1.plugin_registry.v1', 1, 'src/core/plugin_host.mjs', 'kv:plugin_registry', 'none'],
   ['p1.portable_project.v1', 1, 'src/core/plugin_slots.mjs', 'kv:portable_project', 'none'],
-  ['p1.studio_state.v1', 1, 'src/core/unified_studio_store.mjs', 'kv:studio_state', 'none'],
+  ['p1.studio_state.v1', 1, 'src/core/unified_studio_store.mjs', 'kv:unified_studio_state', 'none'],
   ['p1.rm_database.v1', 1, 'src/core/rm_database.mjs', 'kv:rm_database', 'none'],
   ['p1.sharded_history.v1', 1, 'src/core/sharded_history.mjs', 'kv:history', 'none'],
   ['p1.txt_draft.v1', 1, 'src/core/slice_of_life.mjs', 'kv:txt_drafts', 'none'],
-  ['p1.scene_mechanics.v1', 1, 'src/core/story_process.mjs', 'kv:scene_mechanics', 'none'],
-  ['p1.story_grid_scene.v1', 1, 'src/core/story_process.mjs', 'kv:story_grid', 'none'],
+  ['p1.scene_mechanics.v1', 1, 'src/core/story_process.mjs', 'derived:scene_mechanics', 'none'],
+  ['p1.story_grid_scene.v1', 1, 'src/core/story_process.mjs', 'derived:story_grid', 'none'],
   ['p1.vibe_patch.v1', 1, 'src/core/vibe_compiler.mjs', 'kv:vibe_patches', 'none'],
 ]);
 

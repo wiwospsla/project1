@@ -4,6 +4,7 @@ import {
   PROVIDER_KEYS,
   BACKBONE_MODULE_SPECS,
   getBackboneModuleSpec,
+  resolveModuleProviderState,
   evaluateModuleGate,
   buildBackboneRuntimeStatus,
 } from '../src/core/module_runtime.mjs';
@@ -92,4 +93,93 @@ test('W2: preference writes are locked to today baseline with no unexpected addi
   assert.equal(pref.writes.includes('unified_studio_state'), false);
   assert.equal(pref.writes.includes('story_process_state'), false);
   assert.equal(pref.writes.includes('rp_projects_index'), false);
+});
+
+test('R2R3 K4-K11: module specs classify fields, modules, tables, paths, and complete write sets', () => {
+  assert.deepEqual([...getBackboneModuleSpec('world').reads], [
+    'world_sim_plus_state',
+    'field:unified_studio_state.actors',
+    'field:unified_studio_state.scenes',
+  ]);
+  assert.deepEqual([...getBackboneModuleSpec('oc').reads], [
+    'oc_mind_graph_state',
+    'module:actor_identity',
+  ]);
+  assert.deepEqual([...getBackboneModuleSpec('rp').writes], [
+    'rp_mainline_state',
+    'world_sim_plus_state',
+    'unified_studio_state',
+    'story_process_state',
+    'oc_mind_graph_state',
+    'emergence_state',
+    'director_state',
+    'director_trust',
+    'gear_bus_state',
+    'festival_state',
+    'duel_state',
+    'last_settlement',
+    'daily_rhythm_state',
+  ]);
+  assert.deepEqual([...getBackboneModuleSpec('story').writes], [
+    'story_process_state',
+    'world_sim_plus_state',
+    'unified_studio_state',
+  ]);
+  assert.deepEqual([...getBackboneModuleSpec('gamelet').reads], [
+    'field:unified_studio_state.activeGamelet',
+    'field:unified_studio_state.actors',
+    'unified_studio_state',
+  ]);
+  assert.deepEqual([...getBackboneModuleSpec('activity').reads], [
+    'unified_studio_state',
+    'world_sim_plus_state',
+    'field:unified_studio_state.actors',
+  ]);
+  assert.deepEqual([...getBackboneModuleSpec('director').reads], [
+    'director_boards',
+    'director_work_index',
+    'table:uploaded_assets',
+  ]);
+  assert.deepEqual([...getBackboneModuleSpec('asset').reads], [
+    'table:uploaded_assets',
+    'asset_slots',
+    'asset_meta_map',
+    'director_work_index',
+  ]);
+  assert.deepEqual([...getBackboneModuleSpec('asset').writes], [
+    'table:uploaded_assets',
+    'asset_slots',
+    'asset_meta_map',
+    'unified_studio_state',
+  ]);
+  assert.deepEqual([...getBackboneModuleSpec('backup').reads], [
+    'path:db.sqlite',
+    'path:assets',
+  ]);
+  assert.deepEqual([...getBackboneModuleSpec('backup').writes], ['path:backups']);
+  assert.deepEqual([...getBackboneModuleSpec('terra_atlas').reads], [
+    'module:subject_index',
+    'story_process_state',
+    'world_sim_plus_state',
+    'director_work_index',
+  ]);
+});
+
+test('R2R3 K12: story plugin registry fallback reads unified_studio_state.pluginRegistry', () => {
+  const fromStudio = resolveModuleProviderState(
+    (k, fb) => (k === 'unified_studio_state'
+      ? { pluginRegistry: { plugins: { core_story_workbench: { enabled: false } } } }
+      : fb),
+    'story',
+  );
+  assert.equal(fromStudio.enabled, false);
+  assert.equal(fromStudio.source, 'plugin_registry');
+
+  // Dead legacy top-level plugin_registry KV key must no longer be consulted.
+  const deadKv = resolveModuleProviderState(
+    (k, fb) => (k === 'plugin_registry' ? { story_process: { enabled: false } } : fb),
+    'story',
+  );
+  assert.equal(deadKv.enabled, true);
+  assert.equal(deadKv.source, 'default');
 });

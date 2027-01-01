@@ -669,7 +669,8 @@ export function createMondstadtRpgServer({
             '<link rel="stylesheet" href="./story_compass.css"><script type="module" src="./story_compass.js"></script>' +
             '<link rel="stylesheet" href="./art_assist.css"><script type="module" src="./art_assist.js"></script>' +
             '<link rel="stylesheet" href="./production_assistant.css"><script type="module" src="./production_assistant.js"></script>' +
-            '<link rel="stylesheet" href="./oc_gallery.css"><script type="module" src="./oc_gallery.js"></script>')
+            '<link rel="stylesheet" href="./oc_gallery.css"><link rel="stylesheet" href="./style_pack_panel.css">' +
+            '<script type="module" src="./oc_gallery.js"></script>')
           : readFileSync(filePath);
         const ctype = mime.startsWith('image/') ? mime : `${mime}; charset=utf-8`;
         response.writeHead(200, { 'Content-Type': ctype });

@@ -16,12 +16,15 @@ export const SCHEMA_CONTRACTS = Object.freeze([
   C('p1.beat_contract.v1', 'src/core/narrative_gear.mjs', 'kv:beat_contracts'),
   C('p1.plugin_registry.v1', 'src/core/plugin_host.mjs', 'kv:plugin_registry'),
   C('p1.portable_project.v1', 'src/core/plugin_slots.mjs', 'kv:portable_project'),
-  C('p1.studio_state.v1', 'src/core/unified_studio_store.mjs', 'kv:studio_state'),
+  // Real persisted studio KV key is unified_studio_state (not studio_state).
+  C('p1.studio_state.v1', 'src/core/unified_studio_store.mjs', 'kv:unified_studio_state'),
   C('p1.rm_database.v1', 'src/core/rm_database.mjs', 'kv:rm_database'),
   C('p1.sharded_history.v1', 'src/core/sharded_history.mjs', 'kv:history'),
   C('p1.txt_draft.v1', 'src/core/slice_of_life.mjs', 'kv:txt_drafts'),
-  C('p1.scene_mechanics.v1', 'src/core/story_process.mjs', 'kv:scene_mechanics'),
-  C('p1.story_grid_scene.v1', 'src/core/story_process.mjs', 'kv:story_grid'),
+  // Purely computed in story_process.mjs (evaluateSceneMechanics / evaluateStoryGridScene);
+  // never persisted as standalone rp_kv keys.
+  C('p1.scene_mechanics.v1', 'src/core/story_process.mjs', 'derived:scene_mechanics'),
+  C('p1.story_grid_scene.v1', 'src/core/story_process.mjs', 'derived:story_grid'),
   C('p1.style_effect.v1', 'src/core/style_compiler.mjs', 'derived:style_effect', 'style_upcaster_v1'),
   C('p1.style_pack.v1', 'src/core/style_pack_schema.mjs', 'kv:style_packs', 'style_upcaster_v1'),
   C('p1.style_selection.v1', 'src/core/style_pack_schema.mjs', 'kv:style_selection_v1', 'style_upcaster_v1'),

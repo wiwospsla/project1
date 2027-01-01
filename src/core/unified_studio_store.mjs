@@ -85,6 +85,158 @@ import {
 
 const DEFAULT_SLOT_HUB = createDefaultSlotHub();
 
+export const STUDIO_STATE_SCHEMA = 'p1.studio_state.v1';
+export const STUDIO_STATE_VERSION = 1;
+const STUDIO_SCHEMA_FAMILY_RE = /^p1\.studio_state\.v(\d+)$/;
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+const STUDIO_STATE_UPCASTERS = [
+  {
+    from: 0,
+    to: 1,
+    up: (doc) => ({
+      ...doc,
+      schema: STUDIO_STATE_SCHEMA,
+      version: 1,
+    }),
+  },
+];
+
+function schemaUnsupportedResult(state, reason, extra = {}) {
+  const schema = isPlainObject(state) && typeof state.schema === 'string' ? state.schema : null;
+  const fromVersion = isPlainObject(state) ? (state.version ?? null) : null;
+  return {
+    ok: false,
+    code: extra.code || 'STUDIO_SCHEMA_UNSUPPORTED',
+    readOnly: true,
+    schema,
+    fromSchema: schema,
+    fromVersion,
+    toVersion: extra.toVersion ?? STUDIO_STATE_VERSION,
+    reason,
+    state,
+    rawState: state,
+    ...(extra.details ? { details: extra.details } : {}),
+  };
+}
+
+export function normalizeStudioState(state, opts = {}) {
+  if (state === null || state === undefined) {
+    return {
+      ok: true,
+      code: 'OK',
+      state: createEmptyStudioState(),
+      schema: STUDIO_STATE_SCHEMA,
+      version: STUDIO_STATE_VERSION,
+      fromSchema: null,
+      fromVersion: null,
+      toVersion: STUDIO_STATE_VERSION,
+      migrated: false,
+      createdEmpty: true,
+    };
+  }
+  if (!isPlainObject(state)) {
+    return schemaUnsupportedResult(state, 'state_not_object');
+  }
+  const rawSchema = typeof state.schema === 'string' ? state.schema.trim() : '';
+  const match = rawSchema ? STUDIO_SCHEMA_FAMILY_RE.exec(rawSchema) : null;
+  if (!match) {
+    return schemaUnsupportedResult(state, 'unrecognized_schema');
+  }
+  const schemaVer = Number(match[1]);
+  const targetVersion = Number.isInteger(opts.targetVersion) && opts.targetVersion >= 0
+    ? opts.targetVersion
+    : STUDIO_STATE_VERSION;
+  if (!Number.isSafeInteger(schemaVer) || schemaVer > targetVersion) {
+    return schemaUnsupportedResult(state, 'schema_version_newer_than_supported', {
+      code: 'STUDIO_SCHEMA_UNSUPPORTED',
+      toVersion: targetVersion,
+      details: { schemaVersion: schemaVer, targetVersion },
+    });
+  }
+  const hasExplicitVersion = state.version !== undefined && state.version !== null;
+  if (hasExplicitVersion && (!Number.isInteger(state.version) || state.version < 0)) {
+    return schemaUnsupportedResult(state, 'invalid_version_field', {
+      code: 'STUDIO_SCHEMA_VERSION_UNSUPPORTED',
+      toVersion: targetVersion,
+      details: { version: state.version },
+    });
+  }
+  if (hasExplicitVersion && state.version > targetVersion) {
+    return schemaUnsupportedResult(state, 'version_newer_than_supported', {
+      code: 'STUDIO_SCHEMA_VERSION_UNSUPPORTED',
+      toVersion: targetVersion,
+      details: { version: state.version, targetVersion },
+    });
+  }
+  const fromVersion = hasExplicitVersion ? state.version : (schemaVer === 1 ? 0 : schemaVer);
+  if (schemaVer === targetVersion && fromVersion === targetVersion && rawSchema === state.schema) {
+    return {
+      ok: true,
+      code: 'OK',
+      state,
+      schema: state.schema,
+      version: targetVersion,
+      fromSchema: state.schema,
+      fromVersion,
+      toVersion: targetVersion,
+      migrated: false,
+    };
+  }
+  const chain = Array.isArray(opts.upcasters) ? opts.upcasters : STUDIO_STATE_UPCASTERS;
+  let current = { ...state };
+  let ver = fromVersion;
+  while (ver < targetVersion) {
+    const step = chain.find((m) => m && m.from === ver && typeof m.up === 'function');
+    if (!step) {
+      return schemaUnsupportedResult(state, 'upcast_step_missing', {
+        code: 'STUDIO_SCHEMA_UNSUPPORTED',
+        toVersion: targetVersion,
+        details: { missingFrom: ver, targetVersion },
+      });
+    }
+    let next;
+    try {
+      next = step.up({ ...current });
+    } catch (err) {
+      return schemaUnsupportedResult(state, 'upcast_step_failed', {
+        code: 'STUDIO_SCHEMA_UNSUPPORTED',
+        toVersion: targetVersion,
+        details: { stepFrom: ver, error: err instanceof Error ? err.message : String(err) },
+      });
+    }
+    if (!isPlainObject(next)) {
+      return schemaUnsupportedResult(state, 'upcast_step_failed', {
+        code: 'STUDIO_SCHEMA_UNSUPPORTED',
+        toVersion: targetVersion,
+        details: { stepFrom: ver, error: 'upcaster_must_return_object' },
+      });
+    }
+    const nextVer = Number.isInteger(step.to) && step.to > ver ? step.to : ver + 1;
+    const nextSchema = nextVer === STUDIO_STATE_VERSION ? STUDIO_STATE_SCHEMA : `p1.studio_state.v${nextVer}`;
+    current = { ...next, schema: nextSchema, version: nextVer };
+    ver = nextVer;
+  }
+  const finalSchema = ver === STUDIO_STATE_VERSION ? STUDIO_STATE_SCHEMA : `p1.studio_state.v${ver}`;
+  if (current.schema !== finalSchema || current.version !== ver) {
+    current = { ...current, schema: finalSchema, version: ver };
+  }
+  return {
+    ok: true,
+    code: 'OK',
+    state: current,
+    schema: current.schema,
+    version: current.version,
+    fromSchema: state.schema,
+    fromVersion,
+    toVersion: ver,
+    migrated: true,
+  };
+}
+
 export function createEmptyStudioState() {
   const actor = createActorCard({
     id: 'oc_1',
@@ -99,7 +251,8 @@ export function createEmptyStudioState() {
     occupants: ['oc_1'],
   });
   return {
-    schema: 'p1.studio_state.v1',
+    schema: STUDIO_STATE_SCHEMA,
+    version: STUDIO_STATE_VERSION,
     tick: 0, lifeTick: 0,
     actors: { oc_1: actor },
     scenes: { sc_1: scene },
@@ -136,7 +289,23 @@ export function createEmptyStudioState() {
 }
 
 export function buildStudioSnapshot(state) {
-  const st = state && state.schema === 'p1.studio_state.v1' ? state : createEmptyStudioState();
+  const norm = normalizeStudioState(state);
+  if (!norm.ok) {
+    return {
+      ok: false,
+      code: norm.code,
+      readOnly: true,
+      schema: norm.schema,
+      fromSchema: norm.fromSchema,
+      fromVersion: norm.fromVersion,
+      toVersion: norm.toVersion,
+      reason: norm.reason,
+      ...(norm.details ? { details: norm.details } : {}),
+      rawState: norm.rawState,
+      state: norm.state,
+    };
+  }
+  const st = norm.state;
   const actorsArr = Object.values(st.actors || {});
   const scenesArr = Object.values(st.scenes || {});
   const activeActor = st.actors?.[st.activeActorId] || actorsArr[0] || null;
@@ -154,6 +323,7 @@ export function buildStudioSnapshot(state) {
   return {
     ok: true,
     schema: st.schema,
+    version: st.version,
     preset: st.preset || 'windblume',
     backbone: projectStudioBackbone(st, { actorId:st.activeGamelet ? st.activeGamelet.actorId : st.activeActorId }),
     tick: st.tick || 0,
@@ -523,7 +693,23 @@ function applyRecipeTemplate(cur, recipeId, aid) {
 import { actorBinding, bindingTaken } from './actor_identity.mjs';
 
 export function applyStudioAction(state, body = {}, ocGraph = null) {
-  const cur = state && state.schema === 'p1.studio_state.v1' ? state : createEmptyStudioState();
+  const norm = normalizeStudioState(state);
+  if (!norm.ok) {
+    return {
+      ok: false,
+      code: norm.code,
+      readOnly: true,
+      schema: norm.schema,
+      fromSchema: norm.fromSchema,
+      fromVersion: norm.fromVersion,
+      toVersion: norm.toVersion,
+      reason: norm.reason,
+      ...(norm.details ? { details: norm.details } : {}),
+      rawState: norm.rawState,
+      state: norm.state,
+    };
+  }
+  const cur = norm.state;
   const op = String(body.op || '').trim();
   const actorId = String(body.actorId || cur.activeActorId || Object.keys(cur.actors)[0] || 'oc_1');
   const sceneId = String(body.sceneId || cur.activeSceneId || Object.keys(cur.scenes)[0] || 'sc_1');

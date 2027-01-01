@@ -2195,10 +2195,20 @@ async function styleFetchJson(method, url, body) {
 
 function renderStylePanel(panel, head, ctx) {
   ensureStylePackCss();
+  panel.style.width = '100%';
+  panel.style.minWidth = '0';
+  panel.style.maxWidth = '100%';
+  panel.style.boxSizing = 'border-box';
+  head.style.minWidth = '0';
+  head.style.maxWidth = '100%';
   head.append(el('strong', {}, '风格参数（Schema 驱动 · 预览不写回）'));
   const statusEl = el('div', { class: 'ss-note', role: 'status' });
   const previewEl = el('div', { class: 'ss-note' });
-  const host = el('div', { class: 'ss-style-pack-host', id: 'ss-style-pack-host' });
+  const host = el('div', { class: 'ss-style-pack-host spp-host', id: 'ss-style-pack-host' });
+  host.style.width = '100%';
+  host.style.minWidth = '0';
+  host.style.maxWidth = '100%';
+  host.style.boxSizing = 'border-box';
 
   const setBanner = (msg, isErr = false) => {
     stylePanelState.statusText = msg || '';
