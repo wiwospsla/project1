@@ -438,6 +438,13 @@ export function applyIntentRun(state, planEnvelope, opts = {}) {
   const coordsDelta = captureSliceDelta(state?.assetCoordinates, appliedState?.assetCoordinates);
   const modesDelta = captureSliceDelta(state?.modes, appliedState?.modes);
   const puppetsDelta = captureSliceDelta(state?.puppets, appliedState?.puppets);
+  const coordReceiptsDelta = captureSliceDelta(
+    state?.assetCoordinateReceipts,
+    appliedState?.assetCoordinateReceipts,
+  );
+  const modeReceiptsDelta = captureSliceDelta(state?.modeReceipts, appliedState?.modeReceipts);
+  const puppetReceiptsDelta = captureSliceDelta(state?.puppetReceipts, appliedState?.puppetReceipts);
+  const pipelineReceiptsDelta = captureSliceDelta(state?.pipelineReceipts, appliedState?.pipelineReceipts);
 
   const baseRev = Number.isInteger(state?.studioRev) ? state.studioRev : 0;
   const receipt = {
@@ -470,11 +477,19 @@ export function applyIntentRun(state, planEnvelope, opts = {}) {
       assetCoordinates: coordsDelta.before,
       modes: modesDelta.before,
       puppets: puppetsDelta.before,
+      assetCoordinateReceipts: coordReceiptsDelta.before,
+      modeReceipts: modeReceiptsDelta.before,
+      puppetReceipts: puppetReceiptsDelta.before,
+      pipelineReceipts: pipelineReceiptsDelta.before,
     },
     after: {
       assetCoordinates: coordsDelta.after,
       modes: modesDelta.after,
       puppets: puppetsDelta.after,
+      assetCoordinateReceipts: coordReceiptsDelta.after,
+      modeReceipts: modeReceiptsDelta.after,
+      puppetReceipts: puppetReceiptsDelta.after,
+      pipelineReceipts: pipelineReceiptsDelta.after,
     },
     receipt,
   };
@@ -501,6 +516,13 @@ export function undoIntentRun(state, opts = {}) {
   const nextCoords = restoreSliceDelta(state?.assetCoordinates, record.before.assetCoordinates);
   const nextModes = restoreSliceDelta(state?.modes, record.before.modes);
   const nextPuppets = restoreSliceDelta(state?.puppets, record.before.puppets);
+  const nextCoordReceipts = restoreSliceDelta(
+    state?.assetCoordinateReceipts,
+    record.before.assetCoordinateReceipts,
+  );
+  const nextModeReceipts = restoreSliceDelta(state?.modeReceipts, record.before.modeReceipts);
+  const nextPuppetReceipts = restoreSliceDelta(state?.puppetReceipts, record.before.puppetReceipts);
+  const nextPipelineReceipts = restoreSliceDelta(state?.pipelineReceipts, record.before.pipelineReceipts);
 
   const nextRuns = { ...runs };
   delete nextRuns[commandId];
@@ -525,6 +547,10 @@ export function undoIntentRun(state, opts = {}) {
     assetCoordinates: nextCoords,
     modes: nextModes,
     puppets: nextPuppets,
+    assetCoordinateReceipts: nextCoordReceipts,
+    modeReceipts: nextModeReceipts,
+    puppetReceipts: nextPuppetReceipts,
+    pipelineReceipts: nextPipelineReceipts,
     intentRuns: nextRuns,
   };
   return { ok: true, replayed: false, state: nextState, receipt: clone(receipt) };

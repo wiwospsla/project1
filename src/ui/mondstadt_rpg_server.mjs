@@ -147,6 +147,7 @@ const assets = new Map([
   ['/story_graph_vendor.js', ['story_graph_vendor.js', 'application/javascript']],
   ['/panel_registry.js', ['panel_registry.js', 'application/javascript']],
   ['/context_inspector.js', ['context_inspector.js', 'application/javascript']],
+  ['/intent_front_door.js', ['intent_front_door.js', 'application/javascript']],
   ['/puppet_stage.js', ['puppet_stage.js', 'application/javascript']],
   ['/style_tokens_client.js', ['style_tokens_client.js', 'application/javascript']],
   ['/core/keyframe_engine.mjs', ['../../core/keyframe_engine.mjs', 'application/javascript']],

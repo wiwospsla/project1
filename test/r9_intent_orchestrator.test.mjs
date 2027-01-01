@@ -370,6 +370,50 @@ test('HTTP routes: plan zero writes, apply, GET, conflict, undo, zero new KV key
   assert.deepEqual(keysAfter, keysBefore);
 });
 
+test('undo clears sub-receipts so re-applying the same commandId succeeds cleanly', () => {
+  const state = createEmptyStudioState();
+  const planned = planIntentRun(state, {
+    text: '把温迪黄昏的立绘组合成木偶',
+    subjects: UNIQUE_SUBJECTS,
+    assets: TWO_IMAGES,
+    puppetId: 'oc_wendy',
+  });
+  assert.equal(planned.ok, true);
+
+  const cmdId = 'cmd_reuse_1';
+  const first = applyIntentRun(state, planned, { commandId: cmdId });
+  assert.equal(first.ok, true);
+  assert.equal(first.replayed, false);
+
+  const rec = first.state.intentRuns[cmdId];
+  const coordKeys = Object.keys(rec.after.assetCoordinateReceipts || {});
+  const modeKeys = Object.keys(rec.after.modeReceipts || {});
+  const puppetKeys = Object.keys(rec.after.puppetReceipts || {});
+  const pipeKeys = Object.keys(rec.after.pipelineReceipts || {});
+  assert.ok(coordKeys.length > 0);
+  assert.ok(modeKeys.length > 0);
+  assert.ok(puppetKeys.length > 0);
+  assert.ok(pipeKeys.length > 0);
+  for (const k of coordKeys) assert.equal(rec.before.assetCoordinateReceipts[k], null);
+  for (const k of modeKeys) assert.equal(rec.before.modeReceipts[k], null);
+  for (const k of puppetKeys) assert.equal(rec.before.puppetReceipts[k], null);
+  for (const k of pipeKeys) assert.equal(rec.before.pipelineReceipts[k], null);
+
+  const undone = undoIntentRun(first.state, { commandId: cmdId });
+  assert.equal(undone.ok, true);
+  for (const k of coordKeys) assert.equal(Object.hasOwn(undone.state.assetCoordinateReceipts || {}, k), false);
+  for (const k of modeKeys) assert.equal(Object.hasOwn(undone.state.modeReceipts || {}, k), false);
+  for (const k of puppetKeys) assert.equal(Object.hasOwn(undone.state.puppetReceipts || {}, k), false);
+  for (const k of pipeKeys) assert.equal(Object.hasOwn(undone.state.pipelineReceipts || {}, k), false);
+
+  const second = applyIntentRun(undone.state, planned, { commandId: cmdId });
+  assert.equal(second.ok, true);
+  assert.equal(second.replayed, false);
+  assert.deepEqual(second.state.assetCoordinates, first.state.assetCoordinates);
+  assert.deepEqual(second.state.modes, first.state.modes);
+  assert.deepEqual(second.state.puppets, first.state.puppets);
+});
+
 test('all changed files obey <= 140 cols per line', () => {
   for (const rel of [
     'src/core/intent_orchestrator.mjs',

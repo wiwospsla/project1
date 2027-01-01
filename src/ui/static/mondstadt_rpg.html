@@ -17,6 +17,7 @@
 <script type="module" src="./studio_shell.js"></script>
 <script type="module" src="./style_tokens_client.js"></script>
 <script type="module" src="./context_inspector.js"></script>
+<script type="module" src="./intent_front_door.js"></script>
 <script type="module">
   const response = await fetch('/api/life');
   if (response.ok && (await response.json()).actors) {
@@ -520,6 +521,7 @@
 </section>
 <section id="rp-mainline-panel" class="quick-play-strip" aria-label="开放世界 RP 模拟器">
 <div class="quick-card author-panel-card author-panel-card--gold">
+<div id="intent-front-door" data-intent-state="idle"></div>
 <div class="author-panel-head">
 <span class="section-eyebrow author-panel-eyebrow">OPEN-WORLD RP SIMULATOR · RPG Maker Plus 机制外置 × LLM 无限自由度（不限选项，随意输入）</span>
 <span id="rp-vars-bar" class="rm-chips author-panel-meta--gold">第 0 回合 · 信任 50 · 张力 20 · 待启动</span>
