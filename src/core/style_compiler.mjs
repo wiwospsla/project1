@@ -1014,11 +1014,7 @@ export function compileStyleEffect(selection = {}, packs = [], context = {}) {
     affectedOutputs,
   };
   const effectHash = computeStyleHash({
-    schema: STYLE_EFFECT_SCHEMA,
-    version: STYLE_EFFECT_VERSION,
     compilerRev: STYLE_COMPILER_REV,
-    selectionHash,
-    appliedPacks,
     decision: state.decision,
     prompt: state.prompt,
     render: state.render,

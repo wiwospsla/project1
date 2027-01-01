@@ -369,6 +369,56 @@ function player(getBoard, sample, update, resolve, changed, warn, multi = null) 
       stageEl.dataset.bgScale = String(Number(bgState.scale.toFixed(4)));
     }
   }
+  function animateVendor(target, props) {
+    try {
+      const lib = typeof window !== 'undefined' ? window.anime : null;
+      if (!target || !lib || typeof lib.animate !== 'function') return false;
+      lib.animate(target, props);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function formatCueTimestamp(sec) {
+    const safe = Math.max(0, Number(sec) || 0);
+    const ms = Math.round(safe * 1000);
+    const h = String(Math.floor(ms / 3600000)).padStart(2, '0');
+    const m = String(Math.floor((ms % 3600000) / 60000)).padStart(2, '0');
+    const s = String(Math.floor((ms % 60000) / 1000)).padStart(2, '0');
+    const frac = String(ms % 1000).padStart(3, '0');
+    return `${h}:${m}:${s}.${frac}`;
+  }
+  function parseSubtitleWithVtt(speaker, text, durationSec = 1) {
+    const fallback = { speaker: speaker || '', text: text || '', engine: 'fallback' };
+    if (!speaker && !text) return fallback;
+    try {
+      const vtt = typeof window !== 'undefined' ? window.WebVTT : null;
+      if (!vtt || typeof vtt.Parser !== 'function' || typeof vtt.StringDecoder !== 'function') {
+        return fallback;
+      }
+      const safeSpeaker = String(speaker || '').replace(/[<>]/g, '');
+      const safeText = String(text || '').replace(/-->/g, '--\\>').replace(/\n{2,}/g, '\n');
+      const body = safeSpeaker ? `<v ${safeSpeaker}>${safeText}` : safeText;
+      const end = Math.max(0.1, Number(durationSec) || 1);
+      const source = `WEBVTT\n\n1\n00:00:00.000 --> ${formatCueTimestamp(end)}\n${body}\n`;
+      const cues = [];
+      const parser = new vtt.Parser(window, vtt.StringDecoder());
+      parser.oncue = cue => cues.push(cue);
+      parser.onparsingerror = () => {};
+      parser.parse(source);
+      parser.flush();
+      if (!cues.length) return fallback;
+      const raw = String(cues[0].text || '');
+      const match = /^<v\s+([^>]+)>([\s\S]*)$/.exec(raw);
+      return {
+        speaker: match ? match[1].trim() : '',
+        text: match ? match[2] : raw,
+        engine: 'vtt.js',
+      };
+    } catch {
+      return fallback;
+    }
+  }
   function pause() {
     cancelAnimationFrame(frame);
     audio.pause();
@@ -436,8 +486,9 @@ function player(getBoard, sample, update, resolve, changed, warn, multi = null) 
         audioItem?.clip?.assetRef && !songUrl,
       ].filter(Boolean).length;
       el('slate').textContent = `独立多轨${missingCount ? ' · 缺素材' : ''}`;
-      el('name').textContent = subClip?.speaker || '';
-      el('line').textContent = subClip ? (subClip.text || '') : (hasAny ? '' : '请先从镜头生成多轨或添加片段');
+      const subCue = subClip ? parseSubtitleWithVtt(subClip.speaker, subClip.text, subClip.duration) : null;
+      el('name').textContent = subCue ? subCue.speaker : '';
+      el('line').textContent = subCue ? subCue.text : (hasAny ? '' : '请先从镜头生成多轨或添加片段');
       el('subtitle').scrollTop = 0;
       offset = audioItem ? audioItem.sourceTime : 0;
       if (songUrl !== music) {
@@ -468,8 +519,10 @@ function player(getBoard, sample, update, resolve, changed, warn, multi = null) 
       el('stage').dataset.style = b.style;
       el('stage').dataset.camera = s?.camera || '';
       el('slate').textContent = s ? `第 ${index+1} 镜` : '';
-      el('name').textContent = s?.speaker || '';
-      el('line').textContent = s ? s.caption ?? s.text : '输入剧本，生成第一组镜头';
+      const shotCue = s ? parseSubtitleWithVtt(s.speaker, s.caption ?? s.text, s.duration) : null;
+      el('name').textContent = shotCue ? shotCue.speaker : '';
+      el('line').textContent = shotCue ? shotCue.text : '输入剧本，生成第一组镜头';
+      if (s && el('subtitle')) animateVendor(el('subtitle'), { opacity: [0.35, 1], duration: 240, ease: 'outQuad' });
       el('subtitle').scrollTop = 0;
       offset = at.progress * (s?.duration || 0);
       for (let i=index-1; song && i>=0 && b.shots[i].sound===s.sound; i--) offset += b.shots[i].duration;
@@ -692,6 +745,16 @@ function reveal(el, box) {
   const r = el.getBoundingClientRect(), b = box.getBoundingClientRect();
   if (r.left < b.left || r.right > b.right) box.scrollLeft += r.left - b.left;
 }
+function animateVendor(target, props) {
+  try {
+    const lib = typeof window !== 'undefined' ? window.anime : null;
+    if (!target || !lib || typeof lib.animate !== 'function') return false;
+    lib.animate(target, props);
+    return true;
+  } catch {
+    return false;
+  }
+}
 function highlight(at) {
   if (at.multi) {
     const ph = $('tl-playhead');
@@ -708,6 +771,8 @@ function highlight(at) {
     const card = $('cards').children[selected], strip = $('tracks').children[selected];
     card?.setAttribute('aria-pressed','true');
     strip?.classList.add('active');
+    animateVendor(card, { scale: [0.97, 1], duration: 220, ease: 'outQuad' });
+    animateVendor(strip, { opacity: [0.7, 1], duration: 200, ease: 'outQuad' });
     reveal(card,$('cards'));
     reveal(strip,$('scroll'));
     inspect();

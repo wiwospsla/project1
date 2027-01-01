@@ -230,3 +230,9 @@
   #oc-gallery article { overflow:visible; }
 }
 @import url("./style_pack_panel.css");
+#oc-gallery .oc-spread.spp-full { grid-template-columns: minmax(0, 1fr); }
+#oc-gallery .oc-spread.spp-full > .oc-art { display: none; }
+#oc-gallery .oc-spread.spp-full > section,
+#oc-gallery .oc-spread.spp-full .oc-style-host,
+#oc-gallery .oc-spread.spp-full .spp-root { width: 100%; max-width: none; }
+

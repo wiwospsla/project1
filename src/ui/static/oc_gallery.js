@@ -424,7 +424,7 @@ function mountGallery() {
     body.append(art, content);
     page.append(title, nav, body);
     if (tab === 'looks') { studio(art, content, previewId); page.scrollTop = restoreScroll; return; }
-    if (tab === 'style') { mountStyleTab(content); page.scrollTop = restoreScroll; return; }
+    if (tab === 'style') { body.classList.add('spp-full'); mountStyleTab(content); page.scrollTop = restoreScroll; return; }
     art.append(portrait(actor, active(actor), 'oc-frame'), hint(active(actor)?.label || '人物立绘'));
     // Optional cross-module links (shared shell / story / game)
     const links = actor.optionalLinks || {};
@@ -1296,9 +1296,11 @@ function mountGallery() {
       ? { scopeType: 'actor', scopeId: `actor:${actorId}`, projectId }
       : { scopeType: 'project', scopeId: `project:${projectId}`, projectId };
   }
-  async function fetchStyleJson(url, payload) {
+  const STYLE_LOAD_TIMEOUT_MS = 8000;
+  async function fetchStyleJson(url, payload, options = {}) {
     const res = await fetch(url, {
       cache: 'no-store',
+      ...(options.signal ? { signal: options.signal } : {}),
       ...(payload ? {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1331,37 +1333,20 @@ function mountGallery() {
     const ticket = generation;
     const host = el('div', 'oc-style-host');
     content.append(host);
-    host.append(hint('正在加载风格配置…'));
+    const loadingHint = hint('正在加载风格配置…');
+    host.append(loadingHint);
     const scope = buildStyleScope();
     const qs = new URLSearchParams({ projectId: scope.projectId, scopeId: scope.scopeId });
     let catalog = [];
     let selection = null;
     let routesReady = false;
-    try {
-      const packsResp = await fetchStyleJson('/api/style/packs');
-      if (ticket !== generation) return;
-      if (packsResp.res.ok && packsResp.data?.ok && Array.isArray(packsResp.data.packs)) {
-        catalog = packsResp.data.packs;
-        routesReady = true;
-      }
-    } catch {
-      catalog = [];
-      routesReady = false;
-    }
-    if (routesReady) {
-      try {
-        const selResp = await fetchStyleJson(`/api/style/selection?${qs.toString()}`);
-        if (ticket !== generation) return;
-        if (selResp.res.ok && selResp.data?.ok) {
-          selection = selResp.data.selection || null;
-        }
-      } catch {
-        selection = null;
-      }
-    }
-    if (ticket !== generation) return;
+    let settled = false;
+    let timeoutId = null;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const signalOpt = controller ? { signal: controller.signal } : {};
     const paint = (curCatalog, curSelection, ready, diagInfo = null) => {
       if (ticket !== generation) return;
+      loadingHint.remove();
       const eff = diagInfo || stylePreviewState || curSelection?.effect || null;
       const panelApi = renderStylePackPanel(host, {
         catalog: curCatalog,
@@ -1525,6 +1510,45 @@ function mountGallery() {
       });
       paintStyleDiag(panelApi?.root, eff);
     };
+    const renderDegraded = (message) => {
+      if (settled || ticket !== generation) return;
+      settled = true;
+      if (timeoutId != null) { clearTimeout(timeoutId); timeoutId = null; }
+      paint([], null, false, null);
+      if (message) say(message, true);
+    };
+    timeoutId = setTimeout(() => {
+      if (controller) controller.abort();
+      renderDegraded('风格配置加载超时，已切换为降级视图。请点击刷新重试。');
+    }, STYLE_LOAD_TIMEOUT_MS);
+    try {
+      const [packsResult, selResult] = await Promise.allSettled([
+        fetchStyleJson('/api/style/packs', null, signalOpt),
+        fetchStyleJson(`/api/style/selection?${qs.toString()}`, null, signalOpt),
+      ]);
+      if (settled || ticket !== generation) return;
+      if (packsResult.status === 'fulfilled') {
+        const packsResp = packsResult.value;
+        if (packsResp.res.ok && packsResp.data?.ok && Array.isArray(packsResp.data.packs)) {
+          catalog = packsResp.data.packs;
+          routesReady = true;
+        }
+      }
+      if (routesReady && selResult.status === 'fulfilled') {
+        const selResp = selResult.value;
+        if (selResp.res.ok && selResp.data?.ok) {
+          selection = selResp.data.selection || null;
+        }
+      }
+    } catch {
+      catalog = [];
+      selection = null;
+      routesReady = false;
+    } finally {
+      if (timeoutId != null) { clearTimeout(timeoutId); timeoutId = null; }
+    }
+    if (settled || ticket !== generation) return;
+    settled = true;
     paint(catalog, selection, routesReady, null);
   }
   function open(id) {

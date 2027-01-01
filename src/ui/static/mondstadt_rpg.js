@@ -1122,7 +1122,17 @@ function renderLiveOrangeStage(payload, mediaOnly = false) {
   const lastNarr = [...hist].reverse().find((h) => h.role === 'narrator');
   const turn = payload?.turn || lastNarr;
   const effMode = payload?.mode || lastNarr?.mode || null;
-  if (vis.backdrop && $('orange-bg')) $('orange-bg').src = vis.backdrop;
+  const bgEl = $('orange-bg');
+  const vpEl = bgEl?.closest('.vn-viewport');
+  const hasRealBackdrop = Boolean(vis.backdrop) && !String(vis.backdrop).startsWith('data:image/gif;base64,R0lGOD');
+  if (hasRealBackdrop && bgEl) {
+    bgEl.src = vis.backdrop;
+    if (vpEl) vpEl.setAttribute('data-backdrop-missing', 'false');
+    bgEl.removeAttribute('data-backdrop-missing');
+  } else {
+    if (vpEl) vpEl.setAttribute('data-backdrop-missing', 'true');
+    if (bgEl) bgEl.setAttribute('data-backdrop-missing', 'true');
+  }
   $('live-orange-stage').dataset.music = vis.music?.url || '';
   window.dispatchEvent(new Event('p1:stage-audio'));
   if (vis.portrait && $('orange-portrait')) {

@@ -50,6 +50,20 @@ function formatDomainLabel(domain) {
   return Object.hasOwn(STYLE_DOMAIN_LABELS, key) ? STYLE_DOMAIN_LABELS[key] : String(key);
 }
 
+function formatParamValue(value) {
+  if (value === undefined) return '未设置';
+  if (typeof value === 'boolean') return value ? '开启' : '关闭';
+  return String(value);
+}
+
+function formatParamsSnapshot(params) {
+  const formatted = {};
+  for (const [key, value] of Object.entries(params)) {
+    formatted[key] = typeof value === 'boolean' ? formatParamValue(value) : value;
+  }
+  return JSON.stringify(formatted, null, 2);
+}
+
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isFiniteNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
@@ -408,10 +422,10 @@ export function renderStylePackPanel(host, options = {}) {
     const savedParams = isPlainObject(savedEntry?.params) ? savedEntry.params : {};
     const draftParams = isPlainObject(activeEntry?.params) ? activeEntry.params : {};
     if (previewTab === 'a') {
-      const pre = createEl(doc, 'pre', 'spp-preview-box', JSON.stringify(savedParams, null, 2));
+      const pre = createEl(doc, 'pre', 'spp-preview-box', formatParamsSnapshot(savedParams));
       previewBody.append(pre);
     } else if (previewTab === 'b') {
-      const pre = createEl(doc, 'pre', 'spp-preview-box', JSON.stringify(draftParams, null, 2));
+      const pre = createEl(doc, 'pre', 'spp-preview-box', formatParamsSnapshot(draftParams));
       previewBody.append(pre);
     } else {
       const keys = [...new Set([...Object.keys(savedParams), ...Object.keys(draftParams)])];
@@ -422,8 +436,8 @@ export function renderStylePackPanel(host, options = {}) {
         const list = createEl(doc, 'ul', 'spp-diff-list');
         for (const key of changed) {
           const item = createEl(doc, 'li', 'spp-diff-item');
-          const beforeVal = savedParams[key] === undefined ? '未设置' : String(savedParams[key]);
-          const afterVal = draftParams[key] === undefined ? '未设置' : String(draftParams[key]);
+          const beforeVal = formatParamValue(savedParams[key]);
+          const afterVal = formatParamValue(draftParams[key]);
           item.textContent = `${formatParamLabel(key)}: ${beforeVal} → ${afterVal}`;
           list.append(item);
         }

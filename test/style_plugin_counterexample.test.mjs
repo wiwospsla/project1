@@ -282,8 +282,10 @@ test('T4 disabled fallback: disabling all style packs matches default and leaves
   const historicalSnapshot = structuredClone(historicalWork);
 
   const defaultEffect = compilerMod.createDefaultStyleEffect();
+  const emptyCompile = compilerMod.compileStyleEffect({ packs: [] }, [packA, packB]);
   const disabledCompile = compilerMod.compileStyleEffect(
     {
+      selectionHash: 'sel-disabled-metadata-ignored',
       packs: [
         { packId: packA.id, packVersion: packA.packVersion, enabled: false, params: { 'pacing.density': 0.95 } },
         { packId: packB.id, packVersion: packB.packVersion, enabled: false, params: { 'render.palette': 'warm_dusk' } },
@@ -292,6 +294,7 @@ test('T4 disabled fallback: disabling all style packs matches default and leaves
     [packA, packB],
   );
 
+  assert.equal(emptyCompile.ok, true);
   assert.equal(disabledCompile.ok, true);
   assert.equal(disabledCompile.appliedPacks.length, 0);
   assert.equal(disabledCompile.ignoredPacks.length, 2);
@@ -299,9 +302,37 @@ test('T4 disabled fallback: disabling all style packs matches default and leaves
   assert.deepEqual(disabledCompile.prompt, defaultEffect.prompt);
   assert.deepEqual(disabledCompile.render, defaultEffect.render);
   assert.deepEqual(disabledCompile.affectedOutputs, []);
+  assert.equal(
+    disabledCompile.effectHash,
+    emptyCompile.effectHash,
+    'disabling all packs must match empty packs:[] baseline effectHash',
+  );
   assert.deepEqual(historicalWork, historicalSnapshot, 'historical work must remain byte-for-byte unchanged');
 
   if (builtinMod) {
+    const builtins = builtinMod.listBuiltinStylePacks();
+    assert.equal(builtins.length, 7);
+    const allBuiltinsDisabled = compilerMod.compileStyleEffect(
+      {
+        selectionHash: 'sel-all-builtins-disabled',
+        packs: builtins.map((p) => ({
+          packId: p.id,
+          packVersion: p.packVersion,
+          enabled: false,
+          params: {},
+        })),
+      },
+      builtins,
+    );
+    const builtinsEmpty = compilerMod.compileStyleEffect({ packs: [] }, builtins);
+    assert.equal(allBuiltinsDisabled.ok, true);
+    assert.equal(builtinsEmpty.ok, true);
+    assert.equal(allBuiltinsDisabled.ignoredPacks.length, 7);
+    assert.equal(
+      allBuiltinsDisabled.effectHash,
+      builtinsEmpty.effectHash,
+      'all 7 builtin packs disabled must match empty packs:[] baseline effectHash',
+    );
     const legacy = builtinMod.readLegacyStoryStylePreset({ enabled: false, rev: 2, history: [{ style: 'direct' }] });
     assert.equal(legacy.preferred, 'auto');
     assert.equal(legacy.pack, null);

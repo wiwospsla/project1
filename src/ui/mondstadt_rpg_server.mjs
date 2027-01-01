@@ -100,6 +100,7 @@ const assets = new Map([
   ['/', ['mondstadt_rpg.html', 'text/html']],
   ['/index.html', ['mondstadt_rpg.html', 'text/html']],
   ['/mondstadt_rpg.css', ['mondstadt_rpg.css', 'text/css']],
+  ['/night_bg.css', ['night_bg.css', 'text/css']],
   ['/mondstadt_rpg.js', ['mondstadt_rpg.js', 'application/javascript']],
   ['/oc_lab.css', ['oc_lab.css', 'text/css']],
   ['/oc_lab.js', ['oc_lab.js', 'application/javascript']],

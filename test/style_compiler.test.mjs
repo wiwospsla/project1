@@ -6,6 +6,7 @@ import {
   compileStyleEffect,
   createDefaultStyleEffect,
 } from '../src/core/style_compiler.mjs';
+import { listBuiltinStylePacks } from '../src/core/style_builtin_packs.mjs';
 
 const pacingPack = {
   id: 'pack_pacing',
@@ -138,6 +139,55 @@ test('T4 fallback when disabled or empty: matches default baseline effect', () =
   assert.deepEqual(allDisabled.prompt, baseline.prompt);
   assert.deepEqual(allDisabled.render, baseline.render);
   assert.equal(empty.effectHash, allDisabled.effectHash);
+});
+
+test('all 7 builtin packs disabled match empty packs:[] baseline effectHash regardless of selectionHash', () => {
+  const builtins = listBuiltinStylePacks();
+  assert.equal(builtins.length, 7);
+  const empty = compileStyleEffect({ packs: [] }, builtins);
+  const allDisabled = compileStyleEffect(
+    {
+      selectionHash: 'external-selection-hash-with-disabled-packs',
+      packs: builtins.map((p) => ({
+        packId: p.id,
+        packVersion: p.packVersion,
+        enabled: false,
+        params: {},
+      })),
+    },
+    builtins,
+  );
+  assert.equal(empty.ok, true);
+  assert.equal(allDisabled.ok, true);
+  assert.equal(allDisabled.appliedPacks.length, 0);
+  assert.equal(allDisabled.ignoredPacks.length, 7);
+  assert.deepEqual(allDisabled.decision, empty.decision);
+  assert.deepEqual(allDisabled.prompt, empty.prompt);
+  assert.deepEqual(allDisabled.render, empty.render);
+  assert.deepEqual(allDisabled.affectedOutputs, []);
+  assert.equal(allDisabled.effectHash, empty.effectHash);
+  assert.notEqual(allDisabled.selectionHash, empty.selectionHash);
+});
+
+test('effectHash is deterministic and independent of object key order and selectionHash metadata', () => {
+  const a = compileStyleEffect(
+    {
+      selectionHash: 'sel-a',
+      packs: [{ packId: 'pack_pacing', enabled: true, params: { 'pacing.density': 0.7, 'detail.focus': 'clue' } }],
+    },
+    [pacingPack],
+  );
+  const b = compileStyleEffect(
+    {
+      packs: [{ params: { 'detail.focus': 'clue', 'pacing.density': 0.7 }, enabled: true, packId: 'pack_pacing' }],
+      selectionHash: 'sel-b',
+    },
+    [pacingPack],
+  );
+  assert.equal(a.ok, true);
+  assert.equal(b.ok, true);
+  assert.equal(a.effectHash, b.effectHash);
+  assert.notEqual(a.selectionHash, b.selectionHash);
 });
 
 test('ordered layering: later enabled pack overrides earlier render/decision values', () => {
