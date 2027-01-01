@@ -10,10 +10,27 @@ import { recordHistoryStep, normalizeHistory } from '../../core/sharded_history.
 import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { evaluateModuleGate } from '../../core/module_runtime.mjs';
 import {
+  ASSET_COORDINATE_ERROR_CODES,
   planAssetClassification,
   applyAssetClassification,
   resolveAssetCoordinates,
 } from '../../core/asset_classifier.mjs';
+
+const COORDINATE_BAD_REQUEST_CODES = new Set([
+  ASSET_COORDINATE_ERROR_CODES.INVALID_INPUT,
+  ASSET_COORDINATE_ERROR_CODES.INVALID_ASSET_ID,
+  ASSET_COORDINATE_ERROR_CODES.INVALID_LAYER,
+  ASSET_COORDINATE_ERROR_CODES.INVALID_USAGE,
+  ASSET_COORDINATE_ERROR_CODES.INVALID_TIME,
+  ASSET_COORDINATE_ERROR_CODES.SUBJECT_NOT_FOUND,
+  ASSET_COORDINATE_ERROR_CODES.INVALID_COMMAND,
+]);
+
+function coordinateErrorStatus(code) {
+  if (code === ASSET_COORDINATE_ERROR_CODES.COMMAND_CONFLICT) return 409;
+  if (COORDINATE_BAD_REQUEST_CODES.has(code)) return 400;
+  return 400;
+}
 
 // Asset routes. ctx: { sendJson, readBody, getKv, setKv, transaction, listAssets, assetRoot, allowedSlots,
 //   assetExtensions, maxAssetBytes, insertAsset, deleteAssetRow, getAssetSlots, setAssetSlots }.
@@ -282,13 +299,32 @@ export async function handleAssetRoute({ method, pathname, request, response, ct
     const atRaw = p.get('at');
     const at = atRaw !== null && atRaw !== '' && Number.isFinite(Number(atRaw)) ? Number(atRaw) : undefined;
     const st = getKv('unified_studio_state', null) || createEmptyStudioState();
+    const layerParam = p.has('layer') ? p.get('layer').trim() : undefined;
+    const usageParam = p.has('usage') ? p.get('usage').trim() : undefined;
+    const slotParam = p.has('slot') ? p.get('slot').trim() : undefined;
+    if (layerParam === '') {
+      return send(response, 400, { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_LAYER, layer: '' });
+    }
+    if (usageParam === '') {
+      return send(response, 400, { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_USAGE, usage: '' });
+    }
+    if (slotParam === '') {
+      return send(response, 400, {
+        ok: false,
+        code: ASSET_COORDINATE_ERROR_CODES.INVALID_TIME,
+        slot: '',
+        reason: 'unknown_time_slot',
+      });
+    }
     const resolved = resolveAssetCoordinates(st, {
-      subjectId: p.get('subjectId') || undefined,
-      layer: p.get('layer') || undefined,
-      usage: p.get('usage') || undefined,
+      subjectId: p.has('subjectId') ? p.get('subjectId') : undefined,
+      layer: layerParam,
+      usage: usageParam,
+      slot: slotParam,
       at,
       includeReview: p.has('includeReview') ? p.get('includeReview') : undefined,
     });
+    if (!resolved.ok) return send(response, coordinateErrorStatus(resolved.code), resolved);
     return send(response, 200, { ...resolved, studioRev: st.studioRev || 0 });
   }
 
@@ -296,24 +332,49 @@ export async function handleAssetRoute({ method, pathname, request, response, ct
     const body = await readBody(request, true);
     const st = getKv('unified_studio_state', null) || createEmptyStudioState();
     const metaMap = getKv('asset_meta_map', {}) || {};
-    const planned = planAssetClassification(st, { ...(body || {}), metaMap: body?.metaMap || metaMap });
-    return send(response, planned.ok ? 200 : 400, planned);
+    const planned = planAssetClassification(st, {
+      ...(body || {}),
+      ...(body?.claims !== undefined ? { claims: body.claims } : {}),
+      metaMap: body?.metaMap || metaMap,
+    });
+    return send(response, planned.ok ? 200 : coordinateErrorStatus(planned.code), planned);
   }
 
   if (method === 'POST' && pathname === '/api/assets/coordinates/apply') {
     const body = await readBody(request, true);
     const st = getKv('unified_studio_state', null) || createEmptyStudioState();
     const metaMap = getKv('asset_meta_map', {}) || {};
-    const plan = body?.plan
-      ? { ok: true, plan: body.plan, planId: body.plan.planId }
-      : planAssetClassification(st, { ...(body || {}), metaMap: body?.metaMap || metaMap });
-    if (!plan.ok) return send(response, 400, plan);
+    const hasClaims = Array.isArray(body?.claims) && body.claims.length > 0;
+    let plan;
+    if (body?.plan && !hasClaims) {
+      plan = { ok: true, plan: body.plan, planId: body.plan.planId };
+    } else if (body?.plan && hasClaims) {
+      const merged = { ...st, assetCoordinates: body.plan.nextCoordinates || st.assetCoordinates };
+      plan = planAssetClassification(merged, {
+        claims: body.claims,
+        subjects: body.subjects,
+        items: body.items,
+        assets: body.assets,
+        asset: body.asset,
+        meta: body.meta,
+        usages: body.usages,
+        usage: body.usage,
+        time: body.time,
+        at: body.at,
+        providers: body.providers,
+        metaMap: body?.metaMap || metaMap,
+      });
+    } else {
+      plan = planAssetClassification(st, {
+        ...(body || {}),
+        ...(body?.claims !== undefined ? { claims: body.claims } : {}),
+        metaMap: body?.metaMap || metaMap,
+      });
+    }
+    if (!plan.ok) return send(response, coordinateErrorStatus(plan.code), plan);
     const commandId = typeof body?.commandId === 'string' ? body.commandId : '';
     const applied = applyAssetClassification(st, plan, { commandId });
-    if (!applied.ok) {
-      const status = applied.code === 'COMMAND_CONFLICT' ? 409 : 400;
-      return send(response, status, applied);
-    }
+    if (!applied.ok) return send(response, coordinateErrorStatus(applied.code), applied);
     if (!applied.replayed) {
       const next = { ...applied.state, studioRev: (st.studioRev || 0) + 1 };
       transaction(() => {

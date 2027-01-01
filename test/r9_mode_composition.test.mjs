@@ -354,3 +354,157 @@ test('GET /api/subject/modes reads persisted unified_studio_state.modes and POST
   const keysAfter = [...ctx.store.keys()].filter((k) => k !== 'unified_studio_history');
   assert.deepEqual(keysAfter, keysBefore, 'must not create a new KV key for modes');
 });
+
+test('child Mode layer change propagates to parent resolve after apply', () => {
+  setModeEngineLoader(xstateLoader);
+  const base = createEmptyStudioState();
+  const initialModes = [
+    {
+      id: 'm_low',
+      label: '子模式',
+      enabled: true,
+      layers: [{ layer: 'asset', subjectId: 'oc_1', ref: 'portrait_v1', usage: 'scene', time: { from: 0, to: 100 } }],
+      children: [],
+    },
+    {
+      id: 'm_parent',
+      label: '父模式',
+      enabled: true,
+      layers: [{ layer: 'stage', subjectId: 'oc_1', ref: 'stage_main', usage: 'scene', time: { from: 0, to: 100 } }],
+      children: ['m_low'],
+    },
+  ];
+  const plan1 = planModeComposition(base, {
+    ops: initialModes.map((mode) => ({ op: 'upsert', mode })),
+    rootId: 'm_parent',
+  });
+  assert.equal(plan1.ok, true);
+  const applied1 = applyModeComposition(base, plan1, { commandId: 'cmd_prop_1' });
+  assert.equal(applied1.ok, true);
+
+  const beforeRes = resolveModeContext(applied1.state, { rootId: 'm_parent', subjectId: 'oc_1', at: 20, usage: 'scene' });
+  assert.equal(beforeRes.ok, true);
+  assert.deepEqual(beforeRes.path, ['m_parent', 'm_low']);
+  const beforeRefs = beforeRes.activeLayers.map((l) => `${l.layer}:${l.ref}`);
+  assert.deepEqual(beforeRefs, ['stage:stage_main', 'asset:portrait_v1']);
+
+  const plan2 = planModeComposition(applied1.state, {
+    ops: [
+      {
+        op: 'upsert',
+        mode: {
+          id: 'm_low',
+          label: '子模式',
+          enabled: true,
+          layers: [
+            { layer: 'asset', subjectId: 'oc_1', ref: 'portrait_v2', usage: 'scene', time: { from: 0, to: 100 } },
+            { layer: 'memory', subjectId: 'oc_1', ref: 'mem_new', usage: 'scene', time: { from: 0, to: 100 } },
+          ],
+          children: [],
+        },
+      },
+    ],
+    rootId: 'm_parent',
+  });
+  assert.equal(plan2.ok, true);
+  const applied2 = applyModeComposition(applied1.state, plan2, { commandId: 'cmd_prop_2' });
+  assert.equal(applied2.ok, true);
+
+  const afterRes = resolveModeContext(applied2.state, { rootId: 'm_parent', subjectId: 'oc_1', at: 20, usage: 'scene' });
+  assert.equal(afterRes.ok, true);
+  assert.deepEqual(afterRes.path, ['m_parent', 'm_low']);
+  const afterRefs = afterRes.activeLayers.map((l) => `${l.layer}:${l.ref}`);
+  assert.notDeepEqual(afterRefs, beforeRefs);
+  assert.ok(!afterRefs.includes('asset:portrait_v1'));
+  assert.ok(afterRefs.includes('asset:portrait_v2'));
+  assert.ok(afterRefs.includes('memory:mem_new'));
+  assert.ok(afterRefs.includes('stage:stage_main'));
+
+  const plan3 = planModeComposition(applied2.state, {
+    ops: [
+      {
+        op: 'upsert',
+        mode: {
+          id: 'm_low',
+          label: '子模式',
+          enabled: true,
+          layers: [
+            { layer: 'asset', subjectId: 'oc_1', ref: 'portrait_v2', usage: 'scene', time: { from: 0, to: 100 } },
+          ],
+          children: ['m_leaf'],
+        },
+      },
+      {
+        op: 'upsert',
+        mode: {
+          id: 'm_leaf',
+          label: '孙模式',
+          enabled: true,
+          layers: [
+            { layer: 'param', subjectId: 'oc_1', ref: 'mood:joy', usage: 'scene', time: { from: 0, to: 100 } },
+          ],
+          children: [],
+        },
+      },
+    ],
+    rootId: 'm_parent',
+  });
+  assert.equal(plan3.ok, true);
+  const applied3 = applyModeComposition(applied2.state, plan3, { commandId: 'cmd_prop_3' });
+  assert.equal(applied3.ok, true);
+
+  const afterChildRes = resolveModeContext(applied3.state, { rootId: 'm_parent', subjectId: 'oc_1', at: 20, usage: 'scene' });
+  assert.equal(afterChildRes.ok, true);
+  assert.deepEqual(afterChildRes.path, ['m_parent', 'm_low', 'm_leaf']);
+  assert.notDeepEqual(afterChildRes.path, beforeRes.path);
+  const afterChildRefs = afterChildRes.activeLayers.map((l) => `${l.layer}:${l.ref}`);
+  assert.ok(afterChildRefs.includes('param:mood:joy'));
+  assert.ok(!afterChildRefs.includes('memory:mem_new'));
+});
+
+test('JSON stringify/parse round-trip preserves parent-child composition and resolve output', () => {
+  setModeEngineLoader(xstateLoader);
+  const base = createEmptyStudioState();
+  const modes = buildThreeTierModes();
+  const plan = planModeComposition(base, {
+    ops: Object.values(modes).map((mode) => ({ op: 'upsert', mode })),
+    rootId: 'm_high',
+  });
+  assert.equal(plan.ok, true);
+  const applied = applyModeComposition(base, plan, { commandId: 'cmd_rt_1' });
+  assert.equal(applied.ok, true);
+
+  const query = { rootId: 'm_high', subjectId: 'oc_1', at: 25, usage: 'scene' };
+  const before = resolveModeContext(applied.state, query);
+  const reloaded = JSON.parse(JSON.stringify(applied.state));
+  const after = resolveModeContext(reloaded, query);
+
+  assert.equal(after.ok, true);
+  assert.deepEqual(reloaded.modes, applied.state.modes);
+  assert.deepEqual(after.path, before.path);
+  assert.deepEqual(after.activeLayers, before.activeLayers);
+  assert.deepEqual(after.missing, before.missing);
+  assert.equal(after.rootId, before.rootId);
+});
+
+test('two-node cycle A<->B is rejected by planModeComposition without mutating state', () => {
+  const state = {
+    ...createEmptyStudioState(),
+    modes: {
+      m_a: { id: 'm_a', label: 'A', enabled: true, layers: [], children: ['m_b'] },
+    },
+  };
+  const snapshot = structuredClone(state);
+
+  const planned = planModeComposition(state, {
+    ops: [
+      { op: 'upsert', mode: { id: 'm_b', label: 'B', enabled: true, layers: [], children: ['m_a'] } },
+    ],
+    rootId: 'm_a',
+  });
+
+  assert.equal(planned.ok, false);
+  assert.equal(planned.code, MODE_ERROR_CODES.CYCLE_DETECTED);
+  assert.ok(Array.isArray(planned.cycle) && planned.cycle.includes('m_a') && planned.cycle.includes('m_b'));
+  assert.deepEqual(state, snapshot);
+});

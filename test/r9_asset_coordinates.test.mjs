@@ -145,7 +145,7 @@ test('step 3 classifyAssetCoordinate matches subject, guards unknowns, and keeps
   assert.deepEqual(matched.subject, { kind: 'actor', id: 'oc_wendy', name: '温迪' });
   assert.equal(matched.layer, 'asset');
   assert.equal(matched.usage, 'portrait');
-  assert.deepEqual(matched.time, { from: 12, to: null });
+  assert.deepEqual(matched.time, { slot: 'default', from: 12, to: null });
   assert.ok(matched.confidence > 0);
   assert.equal(matched.needsReview, false);
   assert.ok(MODE_LAYERS.includes(matched.layer));
@@ -157,7 +157,7 @@ test('step 3 classifyAssetCoordinate matches subject, guards unknowns, and keeps
   );
   assert.equal(unknown.subject, null);
   assert.equal(unknown.needsReview, true);
-  assert.deepEqual(unknown.time, { from: null, to: null });
+  assert.deepEqual(unknown.time, { slot: 'default', from: null, to: null });
   assert.ok(Array.isArray(unknown.candidates));
   assert.ok(unknown.reasons.includes('no_subject_match'));
   assert.ok(MODE_LAYERS.includes(unknown.layer));
@@ -191,7 +191,7 @@ test('coordinate bridges directly into mode_composition plan and resolve', () =>
     subjectId: 'oc_wendy',
     ref: '/assets/a_bridge.png',
     usage: 'portrait',
-    time: { from: 10, to: 50 },
+    time: { slot: 'default', from: 10, to: 50 },
   });
 
   const base = createEmptyStudioState();
@@ -393,4 +393,183 @@ test('HTTP asset coordinate routes resolve persisted doc, keep idempotency, and 
 
   const keysAfter = [...ctx.store.keys()].filter((k) => k !== 'unified_studio_history').sort();
   assert.deepEqual(keysAfter, keysBefore, 'must not create a new KV key for assetCoordinates');
+});
+
+test('unmatched subject produces pendingClaim 待认领 and claims assign or reject without KV write', async () => {
+  const initial = createEmptyStudioState();
+  let writes = 0;
+  const ctx = makeMockCtx(initial, {});
+  const origSetKv = ctx.setKv;
+  ctx.setKv = (key, val) => {
+    writes += 1;
+    return origSetKv(key, val);
+  };
+
+  const applyUnmatched = {};
+  await handleAssetRoute({
+    method: 'POST',
+    pathname: '/api/assets/coordinates/apply',
+    request: {
+      url: '/api/assets/coordinates/apply',
+      _body: {
+        commandId: 'cmd_pending_1',
+        subjects: SAMPLE_SUBJECTS,
+        items: [{ asset: { assetId: 'a_claim_1', mime: 'image/png', filename: 'diluc_portrait.png' } }],
+      },
+    },
+    response: applyUnmatched,
+    ctx,
+  });
+  assert.equal(applyUnmatched.statusCode, 200);
+  const unmatched = applyUnmatched.payload.assetCoordinates.a_claim_1;
+  assert.equal(unmatched.subject, null);
+  assert.equal(unmatched.needsReview, true);
+  assert.equal(unmatched.pendingClaim?.status, '待认领');
+  assert.ok(typeof unmatched.pendingClaim?.name === 'string' && unmatched.pendingClaim.name.length > 0);
+  assert.deepEqual(unmatched.time, { slot: 'default', from: null, to: null });
+
+  const writesBeforeReject = writes;
+  const missingSubjRes = {};
+  await handleAssetRoute({
+    method: 'POST',
+    pathname: '/api/assets/coordinates/apply',
+    request: {
+      url: '/api/assets/coordinates/apply',
+      _body: {
+        commandId: 'cmd_claim_bad',
+        subjects: SAMPLE_SUBJECTS,
+        claims: [{ assetId: 'a_claim_1', subjectId: 'oc_nonexistent' }],
+      },
+    },
+    response: missingSubjRes,
+    ctx,
+  });
+  assert.equal(missingSubjRes.statusCode, 400);
+  assert.equal(missingSubjRes.payload.code, 'SUBJECT_NOT_FOUND');
+  assert.equal(writes, writesBeforeReject);
+
+  const claimRes = {};
+  await handleAssetRoute({
+    method: 'POST',
+    pathname: '/api/assets/coordinates/apply',
+    request: {
+      url: '/api/assets/coordinates/apply',
+      _body: {
+        commandId: 'cmd_claim_ok',
+        subjects: SAMPLE_SUBJECTS,
+        claims: [{ assetId: 'a_claim_1', subjectId: 'oc_jean' }],
+      },
+    },
+    response: claimRes,
+    ctx,
+  });
+  assert.equal(claimRes.statusCode, 200);
+  const claimed = claimRes.payload.assetCoordinates.a_claim_1;
+  assert.equal(claimed.subject?.id, 'oc_jean');
+  assert.equal(claimed.needsReview, false);
+  assert.equal(claimed.pendingClaim, null);
+});
+
+test('invalid usage/time/query params return structured 400 codes without writing KV', async () => {
+  const initial = createEmptyStudioState();
+  let writes = 0;
+  const ctx = makeMockCtx(initial, {});
+  const origSetKv = ctx.setKv;
+  ctx.setKv = (key, val) => {
+    writes += 1;
+    return origSetKv(key, val);
+  };
+
+  const badUsageRes = {};
+  await handleAssetRoute({
+    method: 'POST',
+    pathname: '/api/assets/coordinates/apply',
+    request: {
+      url: '/api/assets/coordinates/apply',
+      _body: {
+        commandId: 'cmd_bad_usage',
+        subjects: SAMPLE_SUBJECTS,
+        usage: '随手写自由文本',
+        items: [{ asset: { assetId: 'a_bad_u', mime: 'image/png', filename: '温迪.png' } }],
+      },
+    },
+    response: badUsageRes,
+    ctx,
+  });
+  assert.equal(badUsageRes.statusCode, 400);
+  assert.equal(badUsageRes.payload.code, 'INVALID_USAGE');
+  assert.equal(writes, 0);
+
+  const badTimeStrRes = {};
+  await handleAssetRoute({
+    method: 'POST',
+    pathname: '/api/assets/coordinates/apply',
+    request: {
+      url: '/api/assets/coordinates/apply',
+      _body: {
+        commandId: 'cmd_bad_time_str',
+        subjects: SAMPLE_SUBJECTS,
+        time: 'morning',
+        items: [{ asset: { assetId: 'a_bad_t1', mime: 'image/png', filename: '温迪.png' } }],
+      },
+    },
+    response: badTimeStrRes,
+    ctx,
+  });
+  assert.equal(badTimeStrRes.statusCode, 400);
+  assert.equal(badTimeStrRes.payload.code, 'INVALID_TIME');
+  assert.equal(writes, 0);
+
+  const badTimeSlotRes = {};
+  await handleAssetRoute({
+    method: 'POST',
+    pathname: '/api/assets/coordinates/plan',
+    request: {
+      url: '/api/assets/coordinates/plan',
+      _body: {
+        subjects: SAMPLE_SUBJECTS,
+        time: { slot: 'midnight_unknown', from: 0, to: 10 },
+        items: [{ asset: { assetId: 'a_bad_t2', mime: 'image/png', filename: '温迪.png' } }],
+      },
+    },
+    response: badTimeSlotRes,
+    ctx,
+  });
+  assert.equal(badTimeSlotRes.statusCode, 400);
+  assert.equal(badTimeSlotRes.payload.code, 'INVALID_TIME');
+  assert.equal(writes, 0);
+
+  for (const [qs, code] of [
+    ['usage=invalid_usage', 'INVALID_USAGE'],
+    ['layer=invalid_layer', 'INVALID_LAYER'],
+    ['slot=invalid_slot', 'INVALID_TIME'],
+    ['usage=', 'INVALID_USAGE'],
+    ['layer=', 'INVALID_LAYER'],
+    ['slot=', 'INVALID_TIME'],
+  ]) {
+    const getBad = {};
+    await handleAssetRoute({
+      method: 'GET',
+      pathname: '/api/assets/coordinates',
+      request: { url: `/api/assets/coordinates?${qs}` },
+      response: getBad,
+      ctx,
+    });
+    assert.equal(getBad.statusCode, 400, `expected 400 for ${qs}`);
+    assert.equal(getBad.payload.code, code, `expected ${code} for ${qs}`);
+  }
+  assert.equal(writes, 0);
+
+  const slotCoord = classifyAssetCoordinate(
+    { assetId: 'a_slot', mime: 'image/png', filename: '温迪_portrait.png' },
+    {},
+    { subjects: SAMPLE_SUBJECTS, time: { slot: 'dusk', from: 5, to: 20 } },
+  );
+  assert.deepEqual(slotCoord.time, { slot: 'dusk', from: 5, to: 20 });
+  const layerEntry = coordinateToModeLayer(slotCoord, { ref: '/assets/a_slot.png' });
+  const mPlan = planModeComposition(initial, {
+    ops: [{ op: 'upsert', mode: { id: 'm_slot_test', label: 'Slot Test', enabled: true, layers: [layerEntry], children: [] } }],
+    rootId: 'm_slot_test',
+  });
+  assert.equal(mPlan.ok, true);
 });

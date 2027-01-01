@@ -2,9 +2,12 @@
 // Zero IO, zero clock, zero randomness, <= 140 cols per line.
 // Modes live inside existing unified_studio_state.modes (no separate KV key).
 
+import { timeSlots } from './subject_index.mjs';
+
 export const XSTATE_VERSION = '5.33.5';
 export const MODE_LAYERS = Object.freeze(['param', 'asset', 'memory', 'relation', 'timeline', 'stage']);
 export const MODE_LAYER_SET = new Set(MODE_LAYERS);
+const TIME_SLOT_SET = new Set(timeSlots);
 export const MODE_ERROR_CODES = Object.freeze({
   INVALID_MODES: 'INVALID_MODES',
   INVALID_MODE: 'INVALID_MODE',
@@ -48,6 +51,18 @@ function normalizeTimeRange(raw) {
   if (!isPlain(raw)) return { from: null, to: null };
   const from = typeof raw.from === 'number' && Number.isFinite(raw.from) ? raw.from : null;
   const to = typeof raw.to === 'number' && Number.isFinite(raw.to) ? raw.to : null;
+  if (typeof raw.slot === 'string' && TIME_SLOT_SET.has(raw.slot)) {
+    return { slot: raw.slot, from, to };
+  }
+  return { from, to };
+}
+
+function copyTimeOutput(raw) {
+  const from = raw?.from ?? null;
+  const to = raw?.to ?? null;
+  if (typeof raw?.slot === 'string' && TIME_SLOT_SET.has(raw.slot)) {
+    return { slot: raw.slot, from, to };
+  }
   return { from, to };
 }
 
@@ -304,7 +319,7 @@ function collectFallback(modes, rootId, query) {
           layer: item.layer,
           ref: item.ref,
           usage: item.usage,
-          time: { from: item.time?.from ?? null, to: item.time?.to ?? null },
+          time: copyTimeOutput(item.time),
         });
       }
     }
@@ -341,7 +356,7 @@ function collectFromXStateMachine(machine, createActor, modes, rootId, query) {
           layer: meta.layer,
           ref: meta.ref,
           usage: meta.usage,
-          time: { from: meta.time?.from ?? null, to: meta.time?.to ?? null },
+          time: copyTimeOutput(meta.time),
         });
       }
     }
@@ -366,7 +381,7 @@ function collectFromXStateMachine(machine, createActor, modes, rootId, query) {
           layer: meta.layer,
           ref: meta.ref,
           usage: meta.usage,
-          time: { from: meta.time?.from ?? null, to: meta.time?.to ?? null },
+          time: copyTimeOutput(meta.time),
         });
       }
     }

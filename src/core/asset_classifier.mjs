@@ -3,13 +3,30 @@
 // Coordinates live inside existing unified_studio_state.assetCoordinates (no separate KV key).
 
 import { MODE_LAYERS, MODE_LAYER_SET } from './mode_composition.mjs';
+import { timeSlots } from './subject_index.mjs';
 
 export const ASSET_CLASSIFIER_PROVIDER_ID = 'asset_classifier';
 export const ASSET_CLASSIFIER_SCHEMA = 'p1.asset_coordinate.v1';
+export const USAGE_CATALOG = Object.freeze({
+  default: '默认',
+  portrait: '立绘',
+  backdrop: '背景',
+  bgm: '配乐',
+  sfx: '音效',
+  memory: '记忆',
+  timeline: '时间轴',
+  stage: '舞台',
+});
+const USAGE_KEYS = new Set(Object.keys(USAGE_CATALOG));
+const TIME_SLOT_SET = new Set(timeSlots);
+
 export const ASSET_COORDINATE_ERROR_CODES = Object.freeze({
   INVALID_INPUT: 'INVALID_ASSET_CLASSIFICATION_INPUT',
   INVALID_ASSET_ID: 'INVALID_ASSET_ID',
   INVALID_LAYER: 'INVALID_LAYER',
+  INVALID_USAGE: 'INVALID_USAGE',
+  INVALID_TIME: 'INVALID_TIME',
+  SUBJECT_NOT_FOUND: 'SUBJECT_NOT_FOUND',
   INVALID_COMMAND: 'INVALID_COMMAND',
   COMMAND_CONFLICT: 'COMMAND_CONFLICT',
 });
@@ -79,17 +96,65 @@ function detectAssetKind(mime) {
   return 'other';
 }
 
-function normalizeTimeRange(raw) {
-  if (!isPlain(raw)) return { from: null, to: null };
-  const from = typeof raw.from === 'number' && Number.isFinite(raw.from) ? raw.from : null;
-  const to = typeof raw.to === 'number' && Number.isFinite(raw.to) ? raw.to : null;
-  return { from, to };
+const TIME_SLOT_KEYWORDS = Object.freeze([
+  { slot: 'morning', keys: ['morning', 'dawn', 'sunrise', '清晨', '早晨', '黎明', '晨'] },
+  { slot: 'afternoon', keys: ['afternoon', 'noon', 'midday', '午后', '下午', '正午', '中午'] },
+  { slot: 'dusk', keys: ['dusk', 'sunset', 'evening', 'twilight', '黄昏', '傍晚', '日落', '暮'] },
+  { slot: 'night', keys: ['night', 'midnight', '夜晚', '深夜', '夜', '月夜', '晚'] },
+]);
+
+function inferTimeSlot(terms, fullText) {
+  for (const spec of TIME_SLOT_KEYWORDS) {
+    for (const kw of spec.keys) {
+      if (terms.includes(kw) || fullText.includes(kw)) return spec.slot;
+    }
+  }
+  return 'default';
 }
 
-function normalizeTimeInput(at) {
-  if (typeof at === 'number' && Number.isFinite(at)) return { from: at, to: null };
-  if (isPlain(at)) return normalizeTimeRange(at);
-  return { from: null, to: null };
+function validateTimeBound(value) {
+  if (value === null || value === undefined) return { ok: true, value: null };
+  if (typeof value === 'number' && Number.isFinite(value)) return { ok: true, value };
+  return { ok: false };
+}
+
+function parseTimeValue(raw, { allowUndefined = true, inferSlot = 'default' } = {}) {
+  if (raw === undefined) {
+    return allowUndefined
+      ? { ok: true, value: { slot: inferSlot, from: null, to: null }, explicit: false }
+      : { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_TIME, reason: 'time_missing' };
+  }
+  if (raw === null) {
+    return { ok: true, value: { slot: inferSlot, from: null, to: null }, explicit: false };
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return { ok: true, value: { slot: inferSlot, from: raw, to: null }, explicit: true };
+  }
+  if (!isPlain(raw)) {
+    return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_TIME, reason: 'time_must_be_object_or_number' };
+  }
+  const slot = raw.slot === undefined || raw.slot === null ? 'default' : raw.slot;
+  if (typeof slot !== 'string' || !TIME_SLOT_SET.has(slot)) {
+    return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_TIME, slot: String(slot), reason: 'unknown_time_slot' };
+  }
+  const fromRes = validateTimeBound(raw.from);
+  const toRes = validateTimeBound(raw.to);
+  if (!fromRes.ok || !toRes.ok) {
+    return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_TIME, reason: 'time_bounds_must_be_number_or_null' };
+  }
+  return { ok: true, value: { slot, from: fromRes.value, to: toRes.value }, explicit: true };
+}
+
+function normalizeTimeRange(raw) {
+  const res = parseTimeValue(raw, { allowUndefined: true, inferSlot: 'default' });
+  return res.ok ? res.value : { slot: 'default', from: null, to: null };
+}
+
+function validateUsageValue(usage) {
+  if (typeof usage !== 'string' || !USAGE_KEYS.has(usage.trim())) {
+    return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_USAGE, usage: String(usage ?? '') };
+  }
+  return { ok: true, value: usage.trim() };
 }
 
 let customFactProviders = [];
@@ -303,10 +368,25 @@ function normalizeUsageSpec(raw) {
   return { usage: u, keys };
 }
 
-function pickUsage(kind, terms, fullText, usages) {
-  const specs = Array.isArray(usages) && usages.length > 0
-    ? usages.map(normalizeUsageSpec).filter(Boolean)
-    : DEFAULT_USAGE_KEYWORDS;
+function pickUsage(kind, terms, fullText, usages, explicitUsage) {
+  if (explicitUsage !== undefined) {
+    const check = validateUsageValue(explicitUsage);
+    if (!check.ok) return { ok: false, ...check };
+    return { ok: true, usage: check.value, score: 1, reason: `usage_explicit:${check.value}` };
+  }
+  const hasCustom = Array.isArray(usages) && usages.length > 0;
+  let specs = DEFAULT_USAGE_KEYWORDS;
+  if (hasCustom) {
+    specs = [];
+    for (const raw of usages) {
+      const spec = normalizeUsageSpec(raw);
+      if (!spec) continue;
+      if (!USAGE_KEYS.has(spec.usage)) {
+        return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_USAGE, usage: spec.usage };
+      }
+      specs.push(spec);
+    }
+  }
   let best = null;
   for (const spec of specs) {
     for (const kw of spec.keys) {
@@ -320,10 +400,40 @@ function pickUsage(kind, terms, fullText, usages) {
       }
     }
   }
-  if (best) return best;
-  if (kind === 'audio') return { usage: 'bgm', score: 0.25, reason: 'usage_default:audio->bgm' };
-  if (kind === 'text') return { usage: 'memory', score: 0.25, reason: 'usage_default:text->memory' };
-  return { usage: 'default', score: 0.1, reason: 'usage_default:fallback' };
+  if (best) return { ok: true, ...best };
+  if (kind === 'audio') return { ok: true, usage: 'bgm', score: 0.25, reason: 'usage_default:audio->bgm' };
+  if (kind === 'text') return { ok: true, usage: 'memory', score: 0.25, reason: 'usage_default:text->memory' };
+  return { ok: true, usage: 'default', score: 0.1, reason: 'usage_default:fallback' };
+}
+
+const NOISE_TOKENS = new Set([
+  'png', 'jpg', 'jpeg', 'webp', 'gif', 'mp3', 'wav', 'ogg', 'flac', 'txt', 'md', 'json',
+  'v', 'ver', 'version', 'img', 'image', 'audio', 'asset', 'file', 'misc', 'temp', 'tmp',
+  'portrait', 'avatar', 'backdrop', 'bg', 'background', 'bgm', 'music', 'sfx', 'sound',
+  'memory', 'mem', 'diary', 'letter', 'timeline', 'cutscene', 'stage', 'script', 'sprite',
+  'morning', 'afternoon', 'dusk', 'night', 'dawn', 'sunset', 'default', 'note',
+  '立绘', '头像', '半身', '背景', '图景', '配乐', '音乐', '音效', '记忆', '日记', '信件',
+  '时间轴', '演出', '舞台', '剧本', '素材', '清晨', '午后', '黄昏', '夜晚', '默认',
+]);
+
+function guessPendingClaimName(tokens, tags, filename) {
+  const candidates = uniqueStrings([...(tokens || []), ...(tags || [])]);
+  for (const tok of candidates) {
+    const low = tok.toLowerCase();
+    if (/^\d+$/.test(low)) continue;
+    if (NOISE_TOKENS.has(low)) continue;
+    return tok;
+  }
+  const base = String(filename ?? '').replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '').trim();
+  return base || '未命名主体';
+}
+
+function makePendingClaim(tokens, tags, filename, reason) {
+  return {
+    name: guessPendingClaimName(tokens, tags, filename),
+    reason,
+    status: '待认领',
+  };
 }
 
 // Step 3: Output structured multi-dimensional coordinate { subject, layer, usage, time }.
@@ -339,6 +449,18 @@ export function classifyAssetCoordinate(asset = {}, meta = {}, ctx = {}) {
     ...(facts.tags || []).map((t) => String(t).toLowerCase()),
   ]);
   const fullText = [filename, ...terms, facts.excerpt || ''].join(' ').toLowerCase();
+
+  const usagePick = pickUsage(kind, terms, fullText, c.usages, c.usage);
+  if (!usagePick.ok) {
+    return { ok: false, code: usagePick.code, usage: usagePick.usage };
+  }
+
+  const inferredSlot = inferTimeSlot(terms, fullText);
+  const rawTime = c.time !== undefined ? c.time : c.at;
+  const timeRes = parseTimeValue(rawTime, { allowUndefined: true, inferSlot: inferredSlot });
+  if (!timeRes.ok) {
+    return { ok: false, code: timeRes.code, reason: timeRes.reason, ...(timeRes.slot ? { slot: timeRes.slot } : {}) };
+  }
 
   const subjects = Array.isArray(c.subjects) ? c.subjects : [];
   const candidates = [];
@@ -361,12 +483,15 @@ export function classifyAssetCoordinate(asset = {}, meta = {}, ctx = {}) {
   let subject = null;
   let subjectScore = 0;
   let needsReview = false;
+  let pendingClaim = null;
   if (candidates.length === 0) {
     needsReview = true;
     reasons.push('no_subject_match');
+    pendingClaim = makePendingClaim(facts.tokens, facts.tags, asset?.filename ?? meta?.filename, 'no_subject_match');
   } else if (candidates.length > 1 && Math.abs(candidates[0].score - candidates[1].score) < 0.05) {
     needsReview = true;
     reasons.push('ambiguous_subject_match');
+    pendingClaim = makePendingClaim(facts.tokens, facts.tags, asset?.filename ?? meta?.filename, 'ambiguous_subject_match');
   } else {
     const top = candidates[0];
     subject = { kind: top.kind, id: top.id, name: top.name };
@@ -376,15 +501,15 @@ export function classifyAssetCoordinate(asset = {}, meta = {}, ctx = {}) {
 
   const layerPick = pickDefaultLayer(kind, terms, facts.tags || [], c.layer);
   reasons.push(layerPick.reason);
-
-  const usagePick = pickUsage(kind, terms, fullText, c.usages);
   reasons.push(usagePick.reason);
 
-  const time = normalizeTimeInput(c.at);
-  if (time.from === null && time.to === null) {
+  const time = timeRes.value;
+  if (!timeRes.explicit && time.slot === 'default' && time.from === null && time.to === null) {
     reasons.push('time_unspecified');
-  } else {
+  } else if (timeRes.explicit) {
     reasons.push('time_from_caller');
+  } else {
+    reasons.push(`time_slot_keyword:${time.slot}`);
   }
   if (factRes.degraded) {
     reasons.push(...factRes.reasons.map((r) => `fact_degraded:${r}`));
@@ -396,6 +521,7 @@ export function classifyAssetCoordinate(asset = {}, meta = {}, ctx = {}) {
 
   return {
     subject,
+    pendingClaim,
     layer: MODE_LAYER_SET.has(layerPick.layer) ? layerPick.layer : 'asset',
     usage: usagePick.usage,
     time,
@@ -416,7 +542,8 @@ export function coordinateToModeLayer(coordinate, opts = {}) {
   const ref = typeof opts.ref === 'string'
     ? opts.ref.trim()
     : (typeof coord.ref === 'string' ? coord.ref.trim() : (typeof coord.assetId === 'string' ? coord.assetId : ''));
-  const usage = typeof coord.usage === 'string' && coord.usage.trim() ? coord.usage.trim() : 'default';
+  const usageRaw = typeof coord.usage === 'string' && coord.usage.trim() ? coord.usage.trim() : 'default';
+  const usage = USAGE_KEYS.has(usageRaw) ? usageRaw : 'default';
   return {
     layer,
     subjectId,
@@ -463,8 +590,16 @@ function normalizeCoordinateRecord(assetId, raw, fallbackMeta = {}) {
       name: String(raw.subject.name || raw.subject.id),
     }
     : null;
-  const usage = typeof raw.usage === 'string' && raw.usage.trim() ? raw.usage.trim() : 'default';
+  const usageRaw = typeof raw.usage === 'string' && raw.usage.trim() ? raw.usage.trim() : 'default';
+  const usage = USAGE_KEYS.has(usageRaw) ? usageRaw : 'default';
   const time = normalizeTimeRange(raw.time);
+  const pendingClaim = isPlain(raw.pendingClaim) && raw.pendingClaim.status === '待认领'
+    ? {
+      name: String(raw.pendingClaim.name || '未命名主体'),
+      reason: String(raw.pendingClaim.reason || 'no_subject_match'),
+      status: '待认领',
+    }
+    : null;
   const url = typeof raw.url === 'string' ? raw.url : (typeof fallbackMeta.url === 'string' ? fallbackMeta.url : '');
   const filename = typeof raw.filename === 'string'
     ? raw.filename
@@ -475,6 +610,7 @@ function normalizeCoordinateRecord(assetId, raw, fallbackMeta = {}) {
     url,
     filename,
     subject,
+    pendingClaim,
     layer,
     usage,
     time,
@@ -507,7 +643,7 @@ export function buildAssetCoordinatesSummary(state) {
   };
 }
 
-// Plan asset classification without mutating input state.
+// Plan asset classification and optional pendingClaim claims without mutating input state.
 export function planAssetClassification(state, input = {}) {
   if (!isPlain(input)) {
     return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_INPUT, reason: 'input_must_be_object' };
@@ -517,7 +653,8 @@ export function planAssetClassification(state, input = {}) {
   const items = Array.isArray(input.items)
     ? input.items
     : (Array.isArray(input.assets) ? input.assets : (input.asset ? [{ asset: input.asset, meta: input.meta }] : []));
-  if (items.length === 0) {
+  const claims = Array.isArray(input.claims) ? input.claims : [];
+  if (items.length === 0 && claims.length === 0) {
     return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_INPUT, reason: 'no_assets_to_classify' };
   }
 
@@ -539,14 +676,36 @@ export function planAssetClassification(state, input = {}) {
     if (item.layer !== undefined && !MODE_LAYER_SET.has(item.layer)) {
       return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_LAYER, layer: String(item.layer) };
     }
+    const itemUsage = item.usage !== undefined ? item.usage : input.usage;
+    if (itemUsage !== undefined) {
+      const usageCheck = validateUsageValue(itemUsage);
+      if (!usageCheck.ok) return usageCheck;
+    }
+    const itemTime = item.time !== undefined
+      ? item.time
+      : (item.at !== undefined ? item.at : (input.time !== undefined ? input.time : input.at));
+    if (itemTime !== undefined) {
+      const timeCheck = parseTimeValue(itemTime, { allowUndefined: true });
+      if (!timeCheck.ok) {
+        return {
+          ok: false,
+          code: timeCheck.code,
+          reason: timeCheck.reason,
+          ...(timeCheck.slot ? { slot: timeCheck.slot } : {}),
+        };
+      }
+    }
     const factsRes = readAssetFacts(asset, meta, { providers: input.providers });
     const coord = classifyAssetCoordinate(asset, meta, {
       subjects: Array.isArray(item.subjects) ? item.subjects : subjects,
       usages: Array.isArray(item.usages) ? item.usages : usages,
+      usage: itemUsage,
+      time: item.time !== undefined ? item.time : input.time,
       at: item.at !== undefined ? item.at : input.at,
       layer: item.layer,
       factsResult: factsRes,
     });
+    if (coord.ok === false) return coord;
     const record = normalizeCoordinateRecord(assetId, {
       ...coord,
       url: asset.url ?? meta.url ?? '',
@@ -556,6 +715,47 @@ export function planAssetClassification(state, input = {}) {
     nextCoords[assetId] = record;
     changedIds.push(assetId);
     preview.push(record);
+  }
+
+  const subjectById = new Map();
+  for (const subj of subjects) {
+    if (isPlain(subj) && validId(String(subj.id || ''))) {
+      subjectById.set(String(subj.id), {
+        kind: String(subj.kind || 'actor'),
+        id: String(subj.id),
+        name: String(subj.name || subj.id),
+      });
+    }
+  }
+  for (const claim of claims) {
+    if (!isPlain(claim)) {
+      return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_INPUT, reason: 'claim_must_be_object' };
+    }
+    const assetId = String(claim.assetId ?? claim.asset_id ?? '').trim();
+    if (!validId(assetId)) {
+      return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_ASSET_ID, assetId: assetId || null };
+    }
+    const subjectId = String(claim.subjectId ?? claim.subject_id ?? '').trim();
+    const targetSubject = subjectById.get(subjectId);
+    if (!targetSubject) {
+      return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.SUBJECT_NOT_FOUND, subjectId: subjectId || null };
+    }
+    const existing = nextCoords[assetId];
+    if (!existing) {
+      return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_ASSET_ID, assetId, reason: 'asset_coordinate_not_found' };
+    }
+    const claimed = normalizeCoordinateRecord(assetId, {
+      ...existing,
+      subject: targetSubject,
+      pendingClaim: null,
+      needsReview: false,
+      reasons: uniqueStrings([...(existing.reasons || []), `claimed_to:${targetSubject.id}`]),
+    });
+    nextCoords[assetId] = claimed;
+    changedIds.push(assetId);
+    const prevIdx = preview.findIndex((p) => p.assetId === assetId);
+    if (prevIdx >= 0) preview[prevIdx] = claimed;
+    else preview.push(claimed);
   }
 
   const baseRev = Number.isInteger(state?.studioRev) ? state.studioRev : 0;
@@ -571,6 +771,7 @@ export function planAssetClassification(state, input = {}) {
     preview: preview.map((p) => ({
       assetId: p.assetId,
       subject: p.subject,
+      pendingClaim: p.pendingClaim,
       layer: p.layer,
       usage: p.usage,
       time: p.time,
@@ -636,6 +837,16 @@ export function resolveAssetCoordinates(state, query = {}) {
   const subjectId = typeof q.subjectId === 'string' && q.subjectId.trim() ? q.subjectId.trim() : '';
   const layer = typeof q.layer === 'string' && q.layer.trim() ? q.layer.trim() : '';
   const usage = typeof q.usage === 'string' && q.usage.trim() ? q.usage.trim() : '';
+  const slot = typeof q.slot === 'string' && q.slot.trim() ? q.slot.trim() : '';
+  if (layer && !MODE_LAYER_SET.has(layer)) {
+    return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_LAYER, layer };
+  }
+  if (usage && !USAGE_KEYS.has(usage)) {
+    return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_USAGE, usage };
+  }
+  if (slot && !TIME_SLOT_SET.has(slot)) {
+    return { ok: false, code: ASSET_COORDINATE_ERROR_CODES.INVALID_TIME, slot, reason: 'unknown_time_slot' };
+  }
   const hasAt = typeof q.at === 'number' && Number.isFinite(q.at);
 
   const matched = [];
@@ -646,6 +857,7 @@ export function resolveAssetCoordinates(state, query = {}) {
     if (subjectId && entry.subject?.id !== subjectId) continue;
     if (layer && entry.layer !== layer) continue;
     if (usage && entry.usage !== usage) continue;
+    if (slot && entry.time?.slot !== slot) continue;
     if (hasAt) {
       const from = entry.time?.from;
       const to = entry.time?.to;
