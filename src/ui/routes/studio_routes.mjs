@@ -9,12 +9,180 @@ import { captureBranch, restoreBranch, normalizeSavedWorld } from './rp_routes.m
 import { ocRevision } from './oc_revision.mjs';
 import { buildCanonicalActorProjection } from '../../core/canonical_projection.mjs';
 import { applyStudioBackbone, planStudioGamelet } from '../../core/studio_backbone_adapter.mjs';
-import { discoverActivities, planActivityAction } from '../../core/activity_engine.mjs';
-import { evaluateModuleGate } from '../../core/module_runtime.mjs';
+import {
+  ACTIVITY_ENGINE_VERSION,
+  ACTIVITY_PROVIDER_ID,
+  discoverActivities,
+  planActivityAction,
+} from '../../core/activity_engine.mjs';
+import {
+  evaluateModuleGate,
+  resolveModuleProviderState,
+} from '../../core/module_runtime.mjs';
+import {
+  createBackboneRegistry,
+  resolveBackbone,
+  planBackbone,
+  applyBackbone,
+} from '../../core/backbone_contract.mjs';
 import { createHistory, normalizeHistory, recordHistoryStep, stepUndo, stepRedo } from '../../core/sharded_history.mjs';
 
 const withRev = (state, rev) => (rev > 0 ? { ...state, studioRev: rev } : state);
 const stripRev = ({ studioRev: _rev, ...rest }) => rest;
+
+const ACT_BACKBONE_SCOPE = 'activity';
+const ACT_RECEIPTS_KEY = 'activity_module_receipts';
+const actProviderState = (getKv) => resolveModuleProviderState(getKv, 'activity') || {
+  enabled: true,
+  providerId: ACTIVITY_PROVIDER_ID,
+  version: ACTIVITY_ENGINE_VERSION,
+  label: '内置日常活动引擎',
+};
+const actReceipts = (getKv) => ({ ...(getKv(ACT_RECEIPTS_KEY) || {}) });
+const actStableJson = (v) => JSON.stringify(v, (_, val) => {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return val;
+  return Object.fromEntries(Object.keys(val).sort().map((k) => [k, val[k]]));
+});
+const actBackboneRegistry = (providerState = {}) => {
+  const ver = typeof providerState.version === 'string' && /^\d+\.\d+\.\d+$/.test(providerState.version)
+    ? providerState.version
+    : ACTIVITY_ENGINE_VERSION;
+  return createBackboneRegistry([{
+    id: providerState.providerId || ACTIVITY_PROVIDER_ID,
+    version: ver,
+    enabled: providerState.enabled !== false,
+    readOnly: false,
+    observers: ['player', 'author'],
+    reads: ['unified_studio_state', 'world_sim_plus_state', 'field:unified_studio_state.actors'],
+    writes: ['unified_studio_state'],
+    operations: ['activity_discover', 'activity_plan', 'activity_commit'],
+  }]);
+};
+const resolveActBackboneEnvelope = (cur, provider, {
+  observer = 'player',
+  actorId = '',
+  sceneId = '',
+  activityId = '',
+  purpose = 'inspect',
+} = {}) => {
+  const safeObs = observer === 'author' ? 'author' : 'player';
+  const ref = {
+    id: String(activityId || sceneId || actorId || 'activity'),
+    kind: activityId ? 'activity' : 'activity_catalog',
+    actorId: String(actorId || cur?.activeActorId || ''),
+    sceneId: String(sceneId || cur?.activeSceneId || ''),
+  };
+  return resolveBackbone(actBackboneRegistry(provider), {
+    providerId: provider.providerId || ACTIVITY_PROVIDER_ID,
+    observer: safeObs,
+    scope: ACT_BACKBONE_SCOPE,
+    ref,
+    purpose,
+  });
+};
+const buildActBackbonePlan = (cur, provider, planInput, {
+  currentRev,
+  domainPlan,
+  observer = 'player',
+  seed = 'activity-plan-v1',
+} = {}) => {
+  const resolved = resolveActBackboneEnvelope(cur, provider, {
+    observer,
+    actorId: planInput.actorId,
+    sceneId: planInput.sceneId,
+    activityId: planInput.activityId,
+    purpose: 'plan',
+  });
+  if (!resolved.ok) return resolved;
+  return planBackbone(resolved, {
+    actorId: planInput.actorId,
+    sceneId: planInput.sceneId,
+    activityId: planInput.activityId,
+    actionId: planInput.actionId,
+    instanceId: planInput.instanceId ?? null,
+    partnerId: planInput.partnerId ?? null,
+    slot: domainPlan?.slot || planInput.slot || 'default',
+    useOptionalGamelet: Boolean(planInput.useOptionalGamelet),
+    projectId: planInput.projectId,
+    epoch: planInput.epoch,
+    expectedRev: currentRev,
+    domainPlanId: domainPlan?.planId || null,
+  }, {
+    ruleVersion: ACTIVITY_ENGINE_VERSION,
+    at: Number(cur?.tick || 0),
+    seed: String(seed || 'activity-plan-v1'),
+  });
+};
+const verifyActBackbonePlan = (cur, provider, plan, {
+  projectId,
+  epoch,
+  currentRev,
+  rpSaved,
+  worldSim,
+} = {}) => {
+  const provId = provider.providerId || ACTIVITY_PROVIDER_ID;
+  const provVer = provider.version || ACTIVITY_ENGINE_VERSION;
+  const curTick = Number(cur?.tick || 0);
+  if (plan?.schema !== 'p1.backbone_plan.v1' || typeof plan?.planId !== 'string' || !plan.planId.trim()) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'invalid_plan_envelope' };
+  }
+  if (plan.providerId !== provId) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'provider_mismatch' };
+  }
+  if (plan.providerVersion !== provVer || plan.ruleVersion !== ACTIVITY_ENGINE_VERSION) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'version_mismatch' };
+  }
+  if (plan.scope !== ACT_BACKBONE_SCOPE) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'scope_mismatch' };
+  }
+  if (plan.at !== curTick) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'base_rev_mismatch' };
+  }
+  if (typeof plan.seed !== 'string') {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'seed_invalid' };
+  }
+  const input = plan?.input;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'invalid_plan_input' };
+  }
+  if (input.projectId !== projectId) {
+    return { ok: false, code: 'STALE_PROJECT' };
+  }
+  if (input.epoch !== epoch) {
+    return { ok: false, code: 'STALE_RUN' };
+  }
+  if (input.expectedRev !== currentRev) {
+    return { ok: false, code: 'STALE_STUDIO_REV', currentRev };
+  }
+  const planArgs = {
+    projectId,
+    epoch,
+    expectedRev: currentRev,
+    actorId: input.actorId,
+    sceneId: input.sceneId,
+    activityId: input.activityId,
+    actionId: input.actionId,
+    instanceId: input.instanceId !== undefined ? input.instanceId : null,
+    observer: 'player',
+    slot: input.slot || (rpSaved?.slot || cur.slot || 'default'),
+    worldSim,
+    partnerId: input.partnerId || null,
+    useOptionalGamelet: Boolean(input.useOptionalGamelet),
+  };
+  const domainPlan = planActivityAction(cur, planArgs);
+  if (!domainPlan.ok) return domainPlan;
+  const canonical = buildActBackbonePlan(cur, provider, planArgs, {
+    currentRev,
+    domainPlan: domainPlan.plan,
+    observer: 'player',
+    seed: plan.seed,
+  });
+  if (!canonical.ok) return canonical;
+  if (canonical.planId !== plan.planId || actStableJson(canonical.plan) !== actStableJson(plan)) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'canonical_plan_mismatch' };
+  }
+  return { ok: true, canonical, domainPlan };
+};
 
 // Studio routes. ctx: { sendJson, readBody, getKv, setKv, getOcGraph }.
 export async function handleStudioRoute({ method, pathname, request, response, ctx }) {
@@ -109,8 +277,15 @@ export async function handleStudioRoute({ method, pathname, request, response, c
         worldSim,
         partnerId: typeof body.partnerId === 'string' && body.partnerId.trim() ? body.partnerId.trim() : null,
       });
+      const backbone = resolveActBackboneEnvelope(cur, actProviderState(getKv), {
+        observer,
+        actorId: targetActorId,
+        sceneId: targetSceneId,
+        purpose: 'discover',
+      });
       return send(response, 200, {
         ...result,
+        ...(backbone?.ok ? { backbone } : {}),
         studioRev: curRev,
         projectId: activeProject(),
         epoch: runEpoch(ctx),
@@ -130,7 +305,9 @@ export async function handleStudioRoute({ method, pathname, request, response, c
       if (body.expectedRev !== curRev) return send(response, 409, { ok: false, code: 'STALE_STUDIO_REV', currentRev: curRev });
       const worldSim = getKv('world_sim_state', null);
       const slot = typeof body.slot === 'string' && body.slot.trim() ? body.slot.trim() : (rpSaved?.slot || cur.slot || 'default');
-      const result = planActivityAction(cur, {
+      const observer = body.observer === 'author' ? 'author' : 'player';
+      const seed = String(body.seed || 'activity-plan-v1');
+      const planArgs = {
         projectId: activeProject(),
         epoch: runEpoch(ctx),
         expectedRev: curRev,
@@ -139,13 +316,33 @@ export async function handleStudioRoute({ method, pathname, request, response, c
         activityId: body.activityId,
         actionId: body.actionId,
         instanceId: body.instanceId !== undefined ? body.instanceId : null,
-        observer: body.observer === 'author' ? 'author' : 'player',
+        observer,
         slot,
         worldSim,
         partnerId: body.partnerId || null,
         useOptionalGamelet: Boolean(body.useOptionalGamelet),
+      };
+      const result = planActivityAction(cur, planArgs);
+      if (!result.ok) {
+        return send(response, 400, { ...result, studioRev: curRev, projectId: activeProject(), epoch: runEpoch(ctx) });
+      }
+      const bbPlan = buildActBackbonePlan(cur, actProviderState(getKv), planArgs, {
+        currentRev: curRev,
+        domainPlan: result.plan,
+        observer,
+        seed,
       });
-      return send(response, result.ok ? 200 : 400, { ...result, studioRev: curRev, projectId: activeProject(), epoch: runEpoch(ctx) });
+      if (!bbPlan?.ok) {
+        return send(response, 400, { ...bbPlan, studioRev: curRev, projectId: activeProject(), epoch: runEpoch(ctx) });
+      }
+      return send(response, 200, {
+        ...result,
+        backbonePlanId: bbPlan.planId,
+        backbonePlan: bbPlan.plan,
+        studioRev: curRev,
+        projectId: activeProject(),
+        epoch: runEpoch(ctx),
+      });
     }
     const gameOp = ['launch_gamelet','step_gamelet','resume_gamelet'].includes(opName);
     const activityCommitOp = opName === 'activity_commit';
@@ -160,7 +357,7 @@ export async function handleStudioRoute({ method, pathname, request, response, c
       const activityGate = evaluateModuleGate(getKv, 'activity', [opName]);
       if (!activityGate.ok) return send(response, activityGate.status, { ...activityGate, studioRev: curRev });
     }
-    let command, receipt, preparedMove;
+    let command, receipt, preparedMove, actBackboneMeta = null;
     if (scoped) {
       const hasCommandId = Object.hasOwn(body || {}, 'commandId') && body.commandId !== undefined;
       const hasRequestId = Object.hasOwn(body || {}, 'requestId') && body.requestId !== undefined;
@@ -181,80 +378,141 @@ export async function handleStudioRoute({ method, pathname, request, response, c
       if (body.epoch !== runEpoch(ctx)) {
         return send(response,409,{ok:false,code:'STALE_RUN'});
       }
-      const receiptScope = activityCommitOp
-        ? 'activity-receipt-v1'
-        : (backboneApply ? 'backbone-receipt-v1' : 'studio-receipt-v1');
-      command=checkTurn(ctx,activeProject(),body,receiptScope);
-      if (command.error) {
-        return send(response,command.error==='INVALID_COMMAND_ID'?400:409,{ok:false,code:command.error});
-      }
-      if (command.prior) {
-        const history=normalizeHistory(getKv('unified_studio_history',createHistory()));
-        return send(response,200,{
-          ...buildStudioSnapshot(cur),studioRev:curRev,replayed:true,receipt:command.prior,
-          canonical:buildCanonicalActorProjection({ocGraph:getOcGraph(),studioActors:cur.actors,storyProcess:spCur}),
-          undoCount:history.undo.length,redoCount:history.redo.length,actionResult:{changedSlices:[]},
+      const isActBackbonePlan = activityCommitOp && body.plan?.schema === 'p1.backbone_plan.v1';
+      if (isActBackbonePlan) {
+        const cmdId = String(body.commandId ?? body.requestId ?? '').trim();
+        const receipts = actReceipts(getKv);
+        const priorReceipt = cmdId && Object.hasOwn(receipts, cmdId) ? receipts[cmdId] : null;
+        const backboneRes = applyBackbone({
+          plan: body.plan,
+          commandId: cmdId,
+          targetVersion: body.expectedRev ?? body.plan?.input?.expectedRev ?? curRev,
+          authorization: body.authorization || { observer: 'player' },
+          priorReceipt,
         });
-      }
-      if (body.expectedRev !== curRev) {
-        return send(response,409,{ok:false,code:'STALE_STUDIO_REV',currentRev:curRev});
-      }
-      if (opName==='step_gamelet' && body.instanceId!==(cur.activeGamelet?.instanceId??null)) {
-        return send(response,409,{ok:false,code:'STALE_GAMELET'});
-      }
-      if (activityCommitOp) {
-        if (!body.plan || !body.planId || body.planId !== body.plan.planId) {
-          return send(response, 409, { ok: false, code: 'INVALID_ACTIVITY_PLAN' });
+        if (!backboneRes.ok) {
+          const st = backboneRes.code === 'COMMAND_CONFLICT' ? 409
+            : (backboneRes.code === 'AUTHORIZATION_REQUIRED' ? 403 : 400);
+          return send(response, st, { ...backboneRes, studioRev: curRev });
         }
-        if (body.plan.projectId !== activeProject()) return send(response, 409, { ok: false, code: 'STALE_PROJECT' });
-        if (body.plan.epoch !== runEpoch(ctx)) return send(response, 409, { ok: false, code: 'STALE_RUN' });
-        if (body.plan.expectedRev !== curRev) return send(response, 409, { ok: false, code: 'STALE_STUDIO_REV', currentRev: curRev });
-        const freshPlan = planActivityAction(cur, {
-          projectId: activeProject(),
-          epoch: runEpoch(ctx),
-          expectedRev: curRev,
-          actorId: body.plan.actorId,
-          sceneId: body.plan.sceneId,
-          activityId: body.plan.activityId,
-          actionId: body.plan.actionId,
-          instanceId: body.plan.instanceId !== undefined ? body.plan.instanceId : null,
-          observer: 'player',
-          slot: body.plan.slot || (rpSaved?.slot || cur.slot || 'default'),
-          worldSim: getKv('world_sim_state', null),
-          partnerId: body.plan.partnerId || null,
-          useOptionalGamelet: Boolean(body.plan.gameletOffer),
-        });
-        if (!freshPlan.ok || !isDeepStrictEqual(freshPlan.plan, body.plan)) {
-          return send(response, 409, {
-            ok: false,
-            code: freshPlan.ok ? 'INVALID_ACTIVITY_PLAN' : freshPlan.code,
-            reason: freshPlan.reason,
+        if (backboneRes.replayed) {
+          const history = normalizeHistory(getKv('unified_studio_history', createHistory()));
+          return send(response, 200, {
+            ...buildStudioSnapshot(cur),
+            studioRev: curRev,
+            replayed: true,
+            receipt: backboneRes.receipt,
+            canonical: buildCanonicalActorProjection({ ocGraph: getOcGraph(), studioActors: cur.actors, storyProcess: spCur }),
+            undoCount: history.undo.length,
+            redoCount: history.redo.length,
+            actionResult: { changedSlices: [] },
           });
         }
+        if (body.expectedRev !== curRev) {
+          return send(response, 409, { ok: false, code: 'STALE_STUDIO_REV', currentRev: curRev });
+        }
+        const verified = verifyActBackbonePlan(cur, actProviderState(getKv), body.plan, {
+          projectId: activeProject(),
+          epoch: runEpoch(ctx),
+          currentRev: curRev,
+          rpSaved,
+          worldSim: getKv('world_sim_state', null),
+        });
+        if (!verified.ok) {
+          return send(response, 409, { ...verified, studioRev: curRev });
+        }
+        actBackboneMeta = {
+          commandId: cmdId,
+          planId: verified.canonical.planId,
+          domainPlanId: verified.domainPlan.planId,
+          providerId: verified.canonical.plan.providerId,
+          targetVersion: body.expectedRev,
+          receipts,
+        };
         preparedMove = {
           op: 'activity_commit',
-          plan: freshPlan.plan,
+          plan: verified.domainPlan.plan,
           projectId: activeProject(),
           epoch: runEpoch(ctx),
           expectedRev: curRev,
           worldSim: getKv('world_sim_state', null),
         };
-      }
-      if (backboneApply) {
-        if (!body.plan || !body.planId || body.planId!==body.plan.planId) {
-          return send(response,409,{ok:false,code:'INVALID_BACKBONE_PLAN'});
+      } else {
+        const receiptScope = activityCommitOp
+          ? 'activity-receipt-v1'
+          : (backboneApply ? 'backbone-receipt-v1' : 'studio-receipt-v1');
+        command=checkTurn(ctx,activeProject(),body,receiptScope);
+        if (command.error) {
+          return send(response,command.error==='INVALID_COMMAND_ID'?400:409,{ok:false,code:command.error});
         }
-        if (body.plan.scope!==activeProject() || body.plan.providerId!=='studio.gamelet') {
-          return send(response,409,{ok:false,code:'STALE_BACKBONE_SCOPE'});
+        if (command.prior) {
+          const history=normalizeHistory(getKv('unified_studio_history',createHistory()));
+          return send(response,200,{
+            ...buildStudioSnapshot(cur),studioRev:curRev,replayed:true,receipt:command.prior,
+            canonical:buildCanonicalActorProjection({ocGraph:getOcGraph(),studioActors:cur.actors,storyProcess:spCur}),
+            undoCount:history.undo.length,redoCount:history.redo.length,actionResult:{changedSlices:[]},
+          });
         }
-        if (body.plan.providerVersion!=='1.0.0') return send(response,409,{ok:false,code:'STALE_BACKBONE_PROVIDER'});
-        if (body.plan.ref?.id!==(cur.activeGamelet?.instanceId||'new')) return send(response,409,{ok:false,code:'STALE_GAMELET'});
-        const fresh=prepare(body.plan.input?.input);
-        if(!fresh.ok || !isDeepStrictEqual(fresh.plan,body.plan))return send(response,409,{ok:false,code:'INVALID_BACKBONE_PLAN'});
-        const checked=applyStudioBackbone({state:{...cur,studioRev:curRev,projectId:activeProject()},plan:fresh.plan,
-          commandId:command.commandId,authorization:{actorId:'player'}});
-        if(!checked.ok)return send(response,409,checked);
-        preparedMove={...fresh.plan.input.input,op:'step_gamelet',instanceId:fresh.plan.ref.id,worldSim:getKv('world_sim_state',null)};
+        if (body.expectedRev !== curRev) {
+          return send(response,409,{ok:false,code:'STALE_STUDIO_REV',currentRev:curRev});
+        }
+        if (opName==='step_gamelet' && body.instanceId!==(cur.activeGamelet?.instanceId??null)) {
+          return send(response,409,{ok:false,code:'STALE_GAMELET'});
+        }
+        if (activityCommitOp) {
+          if (!body.plan || !body.planId || body.planId !== body.plan.planId) {
+            return send(response, 409, { ok: false, code: 'INVALID_ACTIVITY_PLAN' });
+          }
+          if (body.plan.projectId !== activeProject()) return send(response, 409, { ok: false, code: 'STALE_PROJECT' });
+          if (body.plan.epoch !== runEpoch(ctx)) return send(response, 409, { ok: false, code: 'STALE_RUN' });
+          if (body.plan.expectedRev !== curRev) return send(response, 409, { ok: false, code: 'STALE_STUDIO_REV', currentRev: curRev });
+          const freshPlan = planActivityAction(cur, {
+            projectId: activeProject(),
+            epoch: runEpoch(ctx),
+            expectedRev: curRev,
+            actorId: body.plan.actorId,
+            sceneId: body.plan.sceneId,
+            activityId: body.plan.activityId,
+            actionId: body.plan.actionId,
+            instanceId: body.plan.instanceId !== undefined ? body.plan.instanceId : null,
+            observer: 'player',
+            slot: body.plan.slot || (rpSaved?.slot || cur.slot || 'default'),
+            worldSim: getKv('world_sim_state', null),
+            partnerId: body.plan.partnerId || null,
+            useOptionalGamelet: Boolean(body.plan.gameletOffer),
+          });
+          if (!freshPlan.ok || !isDeepStrictEqual(freshPlan.plan, body.plan)) {
+            return send(response, 409, {
+              ok: false,
+              code: freshPlan.ok ? 'INVALID_ACTIVITY_PLAN' : freshPlan.code,
+              reason: freshPlan.reason,
+            });
+          }
+          preparedMove = {
+            op: 'activity_commit',
+            plan: freshPlan.plan,
+            projectId: activeProject(),
+            epoch: runEpoch(ctx),
+            expectedRev: curRev,
+            worldSim: getKv('world_sim_state', null),
+          };
+        }
+        if (backboneApply) {
+          if (!body.plan || !body.planId || body.planId!==body.plan.planId) {
+            return send(response,409,{ok:false,code:'INVALID_BACKBONE_PLAN'});
+          }
+          if (body.plan.scope!==activeProject() || body.plan.providerId!=='studio.gamelet') {
+            return send(response,409,{ok:false,code:'STALE_BACKBONE_SCOPE'});
+          }
+          if (body.plan.providerVersion!=='1.0.0') return send(response,409,{ok:false,code:'STALE_BACKBONE_PROVIDER'});
+          if (body.plan.ref?.id!==(cur.activeGamelet?.instanceId||'new')) return send(response,409,{ok:false,code:'STALE_GAMELET'});
+          const fresh=prepare(body.plan.input?.input);
+          if(!fresh.ok || !isDeepStrictEqual(fresh.plan,body.plan))return send(response,409,{ok:false,code:'INVALID_BACKBONE_PLAN'});
+          const checked=applyStudioBackbone({state:{...cur,studioRev:curRev,projectId:activeProject()},plan:fresh.plan,
+            commandId:command.commandId,authorization:{actorId:'player'}});
+          if(!checked.ok)return send(response,409,checked);
+          preparedMove={...fresh.plan.input.input,op:'step_gamelet',instanceId:fresh.plan.ref.id,worldSim:getKv('world_sim_state',null)};
+        }
       }
     }
     if (body?.expectedRev !== undefined && Number(body.expectedRev) !== curRev) {
@@ -289,6 +547,21 @@ export async function handleStudioRoute({ method, pathname, request, response, c
           setKv('unified_studio_state', withRev(studio, rev));
           if (history) setKv('unified_studio_history', history);
           if (command) receipt = persistReceipt(ctx, command, rev, receiptExtra);
+          if (actBackboneMeta) {
+            receipt = Object.freeze({
+              schema: 'p1.backbone_receipt.v1',
+              commandId: actBackboneMeta.commandId,
+              planId: actBackboneMeta.planId,
+              domainPlanId: actBackboneMeta.domainPlanId,
+              targetVersion: actBackboneMeta.targetVersion,
+              providerId: actBackboneMeta.providerId,
+              epoch: runEpoch(ctx),
+              projectId: activeProject(),
+              turn: rev,
+              committed: true,
+            });
+            setKv(ACT_RECEIPTS_KEY, { ...actBackboneMeta.receipts, [actBackboneMeta.commandId]: receipt });
+          }
         });
       }
       return null;

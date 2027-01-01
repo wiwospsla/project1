@@ -33,12 +33,141 @@ import {
   canTransitionJob,
   recoverJobsOnBoot,
 } from '../../core/production_assistant.mjs';
-import { evaluateModuleGate } from '../../core/module_runtime.mjs';
+import { evaluateModuleGate, resolveModuleProviderState } from '../../core/module_runtime.mjs';
+import {
+  createBackboneRegistry,
+  resolveBackbone,
+  planBackbone,
+  applyBackbone,
+} from '../../core/backbone_contract.mjs';
 
 const JOBS_KV = 'production_jobs_v1';
 const MAX_CONCURRENT = 1;
 const JOB_ID_RE = /^job_[a-zA-Z0-9_-]{6,64}$/;
 const COMMAND_ID_RE = /^[a-zA-Z0-9_-]{1,96}$/;
+const PROD_BACKBONE_SCOPE = 'production';
+const PROD_BACKBONE_OPS = ['production_import', 'production_meta_update', 'production_job_create',
+  'production_job_retry', 'production_adopt_apply'];
+const PROD_RECEIPTS_KEY = 'production_module_receipts';
+const PROD_DEFAULT_SEED = 'production-plan-v1';
+
+const prodStableJson = (v) => JSON.stringify(v, (_, val) => {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return val;
+  return Object.fromEntries(Object.keys(val).sort().map((k) => [k, val[k]]));
+});
+
+const prodProviderState = (getKv) => resolveModuleProviderState(getKv, 'production') || {
+  enabled: true,
+  providerId: 'studio.production',
+  version: PRODUCTION_MODULE_VERSION,
+  label: '内置制作控制层',
+};
+
+const prodReceipts = (getKv) => {
+  const raw = getKv(PROD_RECEIPTS_KEY, null);
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+};
+
+const prodBackboneRegistry = (providerState = {}) => {
+  const ver = typeof providerState.version === 'string' && /^\d+\.\d+\.\d+$/.test(providerState.version)
+    ? providerState.version
+    : PRODUCTION_MODULE_VERSION;
+  return createBackboneRegistry([{
+    id: providerState.providerId || 'studio.production',
+    version: ver,
+    enabled: providerState.enabled !== false,
+    readOnly: false,
+    observers: ['author'],
+    reads: ['production_jobs_v1', 'asset_meta_map'],
+    writes: ['production_jobs_v1', 'asset_meta_map'],
+    operations: PROD_BACKBONE_OPS,
+  }]);
+};
+
+const resolveProdBackboneEnvelope = (provider, { ref, purpose = 'plan', observer = 'author' } = {}) => (
+  resolveBackbone(prodBackboneRegistry(provider), {
+    providerId: provider.providerId || 'studio.production',
+    observer: observer === 'author' ? 'author' : String(observer || 'author'),
+    scope: PROD_BACKBONE_SCOPE,
+    ref,
+    purpose,
+  })
+);
+
+function prodTargetRev(snapshot) {
+  if (snapshot?.targetType === 'actor') return Number.isInteger(snapshot.actorRev) ? snapshot.actorRev : 0;
+  return Number.isInteger(snapshot?.workRev) ? snapshot.workRev : 0;
+}
+
+function normalizeAdoptInput(body, snapshot, assetMeta, { fieldInput, freshConfirm, expectedRevInput }) {
+  return {
+    op: snapshot.targetType === 'actor' ? 'adopt_gallery_asset' : 'adopt_work_asset',
+    assetId: String(body?.assetId || ''),
+    jobId: body?.jobId || null,
+    targetSnapshot: snapshot,
+    freshConfirm: Boolean(freshConfirm),
+    expectedRev: expectedRevInput,
+    ...(snapshot.targetType === 'actor'
+      ? {
+          actorId: snapshot.actorId,
+          label: body?.label || assetMeta?.label || '采用候选',
+          category: body?.category || '日常',
+          wear: body?.wear !== false,
+        }
+      : {
+          workId: snapshot.workId,
+          shotId: snapshot.shotId || null,
+          clipId: snapshot.clipId || null,
+          field: fieldInput,
+        }),
+  };
+}
+
+function buildProdBackbonePlan(provider, { ref, input, at = 0, seed = PROD_DEFAULT_SEED, observer = 'author' }) {
+  const resolved = resolveProdBackboneEnvelope(provider, { ref, purpose: 'plan', observer });
+  if (!resolved.ok) return resolved;
+  return planBackbone(resolved, input, {
+    ruleVersion: PRODUCTION_MODULE_VERSION,
+    at,
+    seed: String(seed || PROD_DEFAULT_SEED),
+  });
+}
+
+function verifyProdAdoptBackbonePlan(provider, incomingPlan, expectedInput, { ref, at = 0 }) {
+  const provId = provider.providerId || 'studio.production';
+  const provVer = provider.version || PRODUCTION_MODULE_VERSION;
+  if (incomingPlan?.schema !== 'p1.backbone_plan.v1'
+    || typeof incomingPlan?.planId !== 'string'
+    || !incomingPlan.planId.trim()) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'invalid_plan_envelope' };
+  }
+  if (incomingPlan.providerId !== provId) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'provider_mismatch' };
+  }
+  if (incomingPlan.providerVersion !== provVer || incomingPlan.ruleVersion !== PRODUCTION_MODULE_VERSION) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'version_mismatch' };
+  }
+  if (incomingPlan.scope !== PROD_BACKBONE_SCOPE) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'scope_mismatch' };
+  }
+  if (incomingPlan.at !== at) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'base_rev_mismatch' };
+  }
+  if (typeof incomingPlan.seed !== 'string') {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'seed_invalid' };
+  }
+  const canonical = buildProdBackbonePlan(provider, {
+    ref,
+    input: expectedInput,
+    at,
+    seed: incomingPlan.seed,
+  });
+  if (!canonical.ok) return canonical;
+  if (canonical.planId !== incomingPlan.planId || prodStableJson(canonical.plan) !== prodStableJson(incomingPlan)) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'canonical_plan_mismatch' };
+  }
+  return { ok: true, canonical };
+}
 
 function assetVisibleInProject(meta, projectId) {
   if (!meta || typeof meta !== 'object') return false;
@@ -1081,6 +1210,35 @@ export function createProductionController({
         costCap: body?.costCap,
         allowedReferences,
       });
+      const provider = prodProviderState(routeCtx.getKv);
+      const bbRef = targetSnapshot.targetType === 'actor'
+        ? { id: targetSnapshot.actorId || 'actor', kind: 'actor' }
+        : (targetSnapshot.workId
+          ? { id: targetSnapshot.shotId || targetSnapshot.clipId || targetSnapshot.workId, kind: targetSnapshot.targetType }
+          : { id: 'library', kind: 'library' });
+      const bbInput = {
+        op: 'assistant_plan',
+        intent: typeof body?.intent === 'string' ? body.intent : '',
+        assetKind: plan.assetKind,
+        count: plan.count,
+        constraints: plan.constraints,
+        allowedReferences,
+        costCap: body?.costCap ?? null,
+        targetSnapshot,
+      };
+      const bbPlan = buildProdBackbonePlan(provider, {
+        ref: bbRef,
+        input: bbInput,
+        at: prodTargetRev(targetSnapshot),
+        seed: body?.seed || PROD_DEFAULT_SEED,
+        observer: body?.observer || 'author',
+      });
+      const bbEnvelope = bbPlan.ok ? {
+        persisted: false,
+        planId: bbPlan.planId,
+        backbonePlan: bbPlan.plan,
+        backbonePlanId: bbPlan.planId,
+      } : { persisted: false };
       return send(200, {
         ok: true,
         projectId,
@@ -1090,6 +1248,7 @@ export function createProductionController({
         plan,
         targetSnapshot,
         targetStatus,
+        ...bbEnvelope,
       });
     }
 
@@ -1210,6 +1369,35 @@ export function createProductionController({
       const live = liveTargetForSnapshot(routeCtx, snapshot);
       const validity = evaluateTargetValidity(snapshot, live);
       const canFreshAdopt = validity.status === 'stale';
+      const freshConfirm = body?.freshConfirm === true;
+      const expectedRevInput = body?.expectedRev !== undefined && body?.expectedRev !== null
+        ? Number(body.expectedRev)
+        : null;
+      const fieldInput = body?.field === 'actorId' || body?.field === 'sceneId' || body?.field === 'bgmId'
+        ? body.field
+        : (snapshot.field || 'sceneId');
+      const provider = prodProviderState(routeCtx.getKv);
+      const bbRef = snapshot.targetType === 'actor'
+        ? { id: snapshot.actorId || 'actor', kind: 'actor' }
+        : { id: snapshot.shotId || snapshot.clipId || snapshot.workId || 'work', kind: snapshot.targetType || 'work' };
+      const bbInput = normalizeAdoptInput(body, snapshot, assetMeta, {
+        fieldInput,
+        freshConfirm,
+        expectedRevInput,
+      });
+      const bbPlan = buildProdBackbonePlan(provider, {
+        ref: bbRef,
+        input: bbInput,
+        at: prodTargetRev(snapshot),
+        seed: body?.seed || PROD_DEFAULT_SEED,
+        observer: body?.observer || 'author',
+      });
+      const bbEnvelope = bbPlan.ok ? {
+        persisted: false,
+        planId: bbPlan.planId,
+        plan: bbPlan.plan,
+        backbonePlan: bbPlan.plan,
+      } : { persisted: false };
       return send(200, {
         ok: true,
         assetId: body.assetId,
@@ -1219,6 +1407,7 @@ export function createProductionController({
         validity,
         canAdopt: validity.ok,
         canFreshAdopt,
+        ...bbEnvelope,
       });
     }
 
@@ -1254,6 +1443,79 @@ export function createProductionController({
       const fieldInput = body?.field === 'actorId' || body?.field === 'sceneId' || body?.field === 'bgmId'
         ? body.field
         : (snapshot.field || 'sceneId');
+
+      const incomingPlan = body?.plan || null;
+      const isBackbonePlan = Boolean(incomingPlan && typeof incomingPlan === 'object'
+        && (incomingPlan.schema === 'p1.backbone_plan.v1' || Object.hasOwn(body, 'plan')));
+      const provider = prodProviderState(routeCtx.getKv);
+      const bbRef = snapshot.targetType === 'actor'
+        ? { id: snapshot.actorId || 'actor', kind: 'actor' }
+        : { id: snapshot.shotId || snapshot.clipId || snapshot.workId || 'work', kind: snapshot.targetType || 'work' };
+      const bbInput = normalizeAdoptInput(body, snapshot, assetMeta, {
+        fieldInput,
+        freshConfirm,
+        expectedRevInput,
+      });
+      const targetAt = prodTargetRev(snapshot);
+      let bbCanonical = null;
+      if (isBackbonePlan) {
+        if (!incomingPlan || typeof incomingPlan !== 'object'
+          || incomingPlan.schema !== 'p1.backbone_plan.v1'
+          || typeof incomingPlan.planId !== 'string'
+          || !incomingPlan.planId.trim()) {
+          return send(409, {
+            ok: false,
+            code: 'PLAN_TAMPERED',
+            reason: 'invalid_plan_envelope',
+            message: '采用计划被篡改或已失真，请重新预演后再应用。',
+          });
+        }
+        const bbReceipts = prodReceipts(routeCtx.getKv);
+        const priorBbReceipt = Object.hasOwn(bbReceipts, cmdInfo.commandId)
+          ? bbReceipts[cmdInfo.commandId]
+          : null;
+        const bbCheck = applyBackbone({
+          plan: incomingPlan,
+          commandId: cmdInfo.commandId,
+          targetVersion: expectedRevInput ?? targetAt,
+          authorization: body?.authorization || { observer: 'author' },
+          priorReceipt: priorBbReceipt,
+        });
+        if (!bbCheck.ok) {
+          const st = bbCheck.code === 'COMMAND_CONFLICT' ? 409
+            : (bbCheck.code === 'AUTHORIZATION_REQUIRED' ? 403 : 400);
+          return send(st, {
+            ok: false,
+            code: bbCheck.code,
+            message: bbCheck.code === 'COMMAND_CONFLICT'
+              ? '同一 commandId 对应了不同的采用计划。'
+              : '采用计划信封校验未通过。',
+          });
+        }
+        if (bbCheck.replayed) {
+          const savedTurn = routeCtx.getKv(JSON.stringify(['turn-receipt-v1', projectId, cmdInfo.commandId]), null);
+          const resp = savedTurn?.response && typeof savedTurn.response === 'object' ? savedTurn.response : {};
+          return send(200, {
+            ok: true,
+            replayed: true,
+            receipt: bbCheck.receipt,
+            ...resp,
+          });
+        }
+        const verified = verifyProdAdoptBackbonePlan(provider, incomingPlan, bbInput, {
+          ref: bbRef,
+          at: targetAt,
+        });
+        if (!verified.ok) {
+          return send(409, {
+            ok: false,
+            code: verified.code,
+            reason: verified.reason,
+            message: '采用计划被篡改或已失真，请重新预演后再应用。',
+          });
+        }
+        bbCanonical = verified.canonical;
+      }
 
       // 3. Build complete canonical fingerprint payload and replay existing receipt BEFORE version checks.
       const requestFingerprintPayload = snapshot.targetType === 'actor'
@@ -1325,6 +1587,21 @@ export function createProductionController({
         }
       }
 
+      const persistBbReceipt = (res) => {
+        if (!bbCanonical || !res.ok || res.replayed) return res;
+        const bbReceipt = Object.freeze({
+          ...res.receipt,
+          schema: 'p1.backbone_receipt.v1',
+          planId: bbCanonical.planId,
+          providerId: provider.providerId || 'studio.production',
+          targetVersion: expectedRevInput ?? targetAt,
+          committed: true,
+        });
+        const nextReceipts = { ...prodReceipts(routeCtx.getKv), [cmdInfo.commandId]: bbReceipt };
+        routeCtx.setKv(PROD_RECEIPTS_KEY, nextReceipts);
+        return { ...res, receipt: bbReceipt };
+      };
+
       if (snapshot.targetType === 'actor') {
         const expectedRev = freshConfirm ? Number(expectedRevInput ?? live.actorRev) : (snapshot.actorRev ?? live.actorRev);
         const res = adoptAssetIntoGallery(routeCtx, {
@@ -1341,7 +1618,7 @@ export function createProductionController({
           requestFingerprintPayload,
         });
         if (!res.ok) return send(res.status || 409, res);
-        return send(200, res);
+        return send(200, persistBbReceipt(res));
       }
 
       if (snapshot.targetType === 'shot' || snapshot.targetType === 'clip') {
@@ -1360,7 +1637,7 @@ export function createProductionController({
           requestFingerprintPayload,
         });
         if (!res.ok) return send(res.status || 409, res);
-        return send(200, res);
+        return send(200, persistBbReceipt(res));
       }
 
       return send(400, { ok: false, code: 'UNSUPPORTED_TARGET_TYPE' });
