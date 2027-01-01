@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>绑骨舞台</title>
+<link rel="stylesheet" href="/puppet.css">
+<script type="module" src="/style_tokens_client.js"></script>
+<script type="module" src="/puppet.js"></script>
+</head>
+<body>
+<header class="puppet-header">
+  <h1>绑骨舞台</h1>
+  <a class="puppet-back" href="/director">剧本分镜</a>
+</header>
+<main class="puppet-main">
+  <section class="puppet-stage-panel" aria-label="绑骨舞台">
+    <div class="puppet-bar">
+      <span id="puppet-stage-status" role="status">读取中…</span>
+    </div>
+    <canvas id="puppet-stage" width="640" height="360"></canvas>
+    <p class="puppet-hint">拖动青色圆点实时预览骨骼变形，松手后保存姿态。</p>
+  </section>
+</main>
+</body>
+</html>

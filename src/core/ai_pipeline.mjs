@@ -258,8 +258,8 @@ export function planPipelineRun(state, input = {}) {
       puppetId,
       baseRef,
       topRef,
-      layerCount: rig.layers.length,
-      boneCount: rig.bones.length,
+      layerCount: Array.isArray(rig?.skeleton?.slots) ? rig.skeleton.slots.length : 0,
+      boneCount: Array.isArray(rig?.skeleton?.bones) ? rig.skeleton.bones.length : 0,
       preview: puppetPlan.preview,
     };
     puppetPlanBody = puppetPlan.plan;
@@ -435,8 +435,8 @@ export function resolvePipelineRun(state, query = {}) {
     puppet: {
       exists: !puppetRes.empty,
       puppetId: puppetRes.puppetId || null,
-      layerCount: puppetRes.rig?.layers?.length || 0,
-      boneCount: puppetRes.rig?.bones?.length || 0,
+      layerCount: Array.isArray(puppetRes.rig?.skeleton?.slots) ? puppetRes.rig.skeleton.slots.length : 0,
+      boneCount: Array.isArray(puppetRes.rig?.skeleton?.bones) ? puppetRes.rig.skeleton.bones.length : 0,
       rig: puppetRes.rig || null,
     },
   };

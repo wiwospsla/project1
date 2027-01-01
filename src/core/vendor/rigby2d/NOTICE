@@ -1,0 +1,26 @@
+Rigby2D JavaScript core (src/core), vendored unmodified.
+Upstream: https://github.com/jaisurya-dev-art/rigby2d (branch develop, commit 60bbd6a070858fc81e3883ea8d541e40a32a5591, 2026-12-28T13:30:21Z)
+License: MIT OR Apache-2.0 (see LICENSE-MIT and LICENSE-APACHE in this folder).
+Copyright (c) Rigby2D contributors.
+
+Vendored files are byte-identical copies of upstream src/core/*.js:
+  - animation.js
+  - atlas.js
+  - clipping.js
+  - constraintdata.js
+  - constraints.js
+  - curve.js
+  - draw.js
+  - filmfx.js
+  - machinedata.js
+  - machinerefs.js
+  - math.js
+  - model.js
+  - pose.js
+  - poses.js
+  - scene.js
+  - sequence.js
+
+Used by P1 as the RendererDelegate skeleton runtime: parses Rigby2D skeleton JSON,
+evaluates bone poses and emits textured mesh triangles (drawSkeletonGeometry).
+  - interop.js

@@ -110,10 +110,11 @@ test('full pipeline: plan -> apply persists coordinates, mode layers, and two-la
   assert.equal(applied.state.modes[modeId].layers.length, 2);
   const puppet = applied.state.puppets.oc_wendy;
   assert.ok(puppet);
-  assert.equal(puppet.layers.length, 2);
-  assert.equal(puppet.bones.length, 2);
-  assert.equal(puppet.layers[0].ref, '/assets/wendy_portrait.png');
-  assert.equal(puppet.layers[1].ref, '/assets/wendy_backdrop.png');
+  // v2 schema: skeleton.slots has 2 (base, top); skeleton.bones has 3 (root + bone_base + bone_top)
+  assert.equal(puppet.skeleton.slots.length, 2);
+  assert.equal(puppet.skeleton.bones.length, 3);
+  assert.equal(puppet.images.base.ref, '/assets/wendy_portrait.png');
+  assert.equal(puppet.images.top.ref, '/assets/wendy_backdrop.png');
 });
 
 test('idempotency: replay returns replayed:true with same receipt; conflict returns COMMAND_CONFLICT', () => {
@@ -305,7 +306,8 @@ test('HTTP routes: plan (no write), apply (idempotent), GET reads persisted doc,
   assert.equal(getRes.payload.puppet.exists, true);
   assert.equal(getRes.payload.puppet.puppetId, 'wendy_puppet');
   assert.equal(getRes.payload.puppet.layerCount, 2);
-  assert.equal(getRes.payload.puppet.boneCount, 2);
+  // v2 includes root bone alongside bone_base and bone_top
+  assert.equal(getRes.payload.puppet.boneCount, 3);
 
   // Confirm resolvePipelineRun matches persisted document directly
   const fromDoc = resolvePipelineRun(ctx.getKv('unified_studio_state'), {

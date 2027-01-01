@@ -159,3 +159,34 @@ This project vendors the following unmodified upstream bundles locally so that e
   Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
   and/or sell copies, subject to retaining the copyright and permission notice.
   Provided "AS IS" without warranty.
+
+## 10. Rigby2D Core (MIT OR Apache-2.0)
+
+- **Repository:** https://github.com/jaisurya-dev-art/rigby2d
+- **Branch / Commit:** `develop` / `60bbd6a070858fc81e3883ea8d541e40a32a5591` (`2026-12-28T13:30:21Z`)
+- **Vendored directory:** `src/core/vendor/rigby2d/` (20 files, unmodified byte-identical copies of upstream `src/core/*.js` + license/notice)
+- **License files:** `LICENSE-MIT` (MIT), `LICENSE-APACHE` (Apache-2.0), `NOTICE`
+- **Files (size / SHA-256):**
+  - `animation.js` — `7122` bytes — `f988558f308b441e8f38b9a798ece6c1982310230c564ddc171fff91377c2748`
+  - `atlas.js` — `12284` bytes — `c3cf77a7c37a3546dc2fe04580fabe1bcd708ba7af8176b5910bcfa6440f0304`
+  - `clipping.js` — `5587` bytes — `fa51e5b7505ffa181774999cfb5a829201150dacda2509788ab226b92fb605f9`
+  - `constraintdata.js` — `7812` bytes — `f28aa4a8a4db456ea55fd6151ce2babee6d697f1d6b6e1c39f13ddca5bcc433d`
+  - `constraints.js` — `29950` bytes — `c6437873042014cc26790b4c594f9bf790ec7c830d5fbd22c2efb4f6fa5471e2`
+  - `curve.js` — `3468` bytes — `031654025e87b8368014192b37f9d3b64f5907401fb3052634fc417a8aeb31d4`
+  - `draw.js` — `9210` bytes — `9fd95686a612f2a466dd5a8d8054ff8e47e9f2496f45e10a0288c2514cc97930`
+  - `filmfx.js` — `16451` bytes — `71626708f1ad1602c3c090c5963ef1a982e5956018a6d7b356f79229b54102cf`
+  - `interop.js` — `46188` bytes — `35ecc06aa35039bb463b92556550edab78a21e07f7b8aa3981c4a2acb405238b`
+  - `LICENSE-APACHE` — `11357` bytes — `b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e`
+  - `LICENSE-MIT` — `1073` bytes — `2c3f5813600926e1aa318a3b90f7efdbbcd6f45f9092647c86c1f367ab034bc6`
+  - `machinedata.js` — `22033` bytes — `e3c26e563d4ef23e1b9ebd22bf45e64ec8240be6ef56fe98619b4195c6fd5b04`
+  - `machinerefs.js` — `4229` bytes — `a8ce14295f677e65707233acc5489e4251e05a36a5cf624cc589017d697fe6ae`
+  - `math.js` — `5755` bytes — `3a9efca8f603c311534ad221fc0b8c70edec998b56a5c277d775c1e59c3d4c75`
+  - `model.js` — `45517` bytes — `56a6a2e9548f3d7e92c7f99e4c2a8cf549df5e5042d57b80ec340caddfece4fd`
+  - `NOTICE` — `831` bytes — `b60938cb37217d6437f74bf485aedb75227b71a47aa0b6823e71bb307c29630c`
+  - `pose.js` — `30314` bytes — `43cfc77a24dca00f7ea2360e8ee8431f7b2189f6b5d9696ee47b6ed050094f40`
+  - `poses.js` — `5019` bytes — `c421a099c0ebd9883b9537e2b70ddf568df1d288afaa8164523bdc491fdbb6f6`
+  - `scene.js` — `17501` bytes — `64e8de1a8f979859bc48db5baacd18c66a130550aab87e15a5a938e9cdb2df7a`
+  - `sequence.js` — `2919` bytes — `47e6b675826ffc7dcce3a09e6dfebba3abf0534068bab879c7dcee58633a796b`
+- **License summary:** Dual-licensed under MIT OR Apache-2.0 — Copyright (c) Rigby2D contributors.
+  You may choose either license; see `LICENSE-MIT` and `LICENSE-APACHE` for full terms.
+  Provided "AS IS" without warranty.

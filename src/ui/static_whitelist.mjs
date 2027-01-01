@@ -48,6 +48,11 @@ export const STATIC_ASSETS = new Map([
   ['/style_tokens_client.js', ['style_tokens_client.js', 'application/javascript']],
   ['/core/keyframe_engine.mjs', ['../../core/keyframe_engine.mjs', 'application/javascript']],
   ['/core/render_arbiter.mjs', ['../../core/render_arbiter.mjs', 'application/javascript']],
+  ['/core/puppet_rig.mjs', ['../../core/puppet_rig.mjs', 'application/javascript']],
+  ['/core/renderer_delegate.mjs', ['../../core/renderer_delegate.mjs', 'application/javascript']],
+  ['/director/puppet', ['puppet.html', 'text/html']],
+  ['/puppet.js', ['puppet.js', 'application/javascript']],
+  ['/puppet.css', ['puppet.css', 'text/css']],
   ['/vendor/animejs/anime.umd.min.js', ['vendor/animejs/anime.umd.min.js', 'application/javascript']],
   ['/vendor/animejs/LICENSE.md', ['vendor/animejs/LICENSE.md', 'text/plain']],
   ['/vendor/vttjs/vtt.min.js', ['vendor/vttjs/vtt.min.js', 'application/javascript']],
@@ -68,5 +73,12 @@ export const STATIC_ASSETS = new Map([
   ['/vendor/xstate/xstate.esm.js', ['vendor/xstate/xstate.esm.js', 'application/javascript']],
   ['/vendor/xstate/LICENSE', ['vendor/xstate/LICENSE', 'text/plain']],
   ...['xstate-actors', 'raise-effbee0c', 'StateMachine-ae06a22b', 'assign-1f0d7720', 'log-6a5e50a8', 'xstate-dev']
-    .map((n) => [`/vendor/xstate/${n}.esm.js`, [`vendor/xstate/${n}.esm.js`, 'application/javascript']])
+    .map((n) => [`/vendor/xstate/${n}.esm.js`, [`vendor/xstate/${n}.esm.js`, 'application/javascript']]),
+  ...[
+    'animation.js', 'atlas.js', 'clipping.js', 'constraintdata.js', 'constraints.js',
+    'curve.js', 'draw.js', 'filmfx.js', 'interop.js', 'machinedata.js',
+    'machinerefs.js', 'math.js', 'model.js', 'pose.js', 'poses.js', 'scene.js', 'sequence.js',
+  ].map((n) => [`/core/vendor/rigby2d/${n}`, [`../../core/vendor/rigby2d/${n}`, 'application/javascript']]),
+  ...['LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE']
+    .map((n) => [`/core/vendor/rigby2d/${n}`, [`../../core/vendor/rigby2d/${n}`, 'text/plain']]),
 ]);

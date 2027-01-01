@@ -1,22 +1,42 @@
-// Canvas 2D two-image mesh-deform puppet stage (native ESM, zero WebGL, zero dependencies).
+// Canvas 2D puppet stage backed by RendererDelegate (Rigby2D geometry).
 // Line length <= 140 cols. Exposes window.p1PuppetStage when mounted in browser.
+
+import { renderScene, resolveSceneData } from '/core/renderer_delegate.mjs';
 
 const isPlain = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const isFiniteNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 
-function pointToSegmentDist(px, py, ax, ay, bx, by) {
-  const abx = bx - ax;
-  const aby = by - ay;
-  const lenSq = abx * abx + aby * aby;
-  if (lenSq <= 1e-9) return Math.hypot(px - ax, py - ay);
-  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
-  return Math.hypot(px - (ax + t * abx), py - (ay + t * aby));
+function isV2Rig(rig) {
+  return (
+    isPlain(rig) &&
+    isPlain(rig.skeleton) &&
+    Array.isArray(rig.skeleton.bones) &&
+    Array.isArray(rig.skeleton.slots)
+  );
+}
+
+function normalizeRigInput(raw) {
+  if (!isPlain(raw)) return null;
+  if (isV2Rig(raw)) return clone(raw);
+  if (typeof raw.puppetId === 'string' && raw.puppetId.trim()) {
+    const scene = resolveSceneData({ puppets: { [raw.puppetId]: raw } }, { puppetId: raw.puppetId });
+    if (scene.ok && !scene.empty && scene.skeleton) {
+      return {
+        schema: 'p1.puppet_rig.v2',
+        puppetId: scene.puppetId,
+        skeleton: scene.skeleton,
+        images: scene.images,
+        pose: scene.pose,
+      };
+    }
+  }
+  return null;
 }
 
 function applyBonePoseLocal(rig, boneId, pose = {}) {
-  if (!isPlain(rig) || !Array.isArray(rig.bones)) return rig;
-  if (!rig.bones.some((b) => b && b.id === boneId)) return rig;
+  if (!isV2Rig(rig)) return rig;
+  if (!rig.skeleton.bones.some((b) => b && b.name === boneId)) return rig;
   const dx = isFiniteNum(pose.dx) ? pose.dx : 0;
   const dy = isFiniteNum(pose.dy) ? pose.dy : 0;
   const rot = isFiniteNum(pose.rot) ? pose.rot : 0;
@@ -26,42 +46,8 @@ function applyBonePoseLocal(rig, boneId, pose = {}) {
   return next;
 }
 
-function computeDeformedLocal(rig, layerId) {
-  if (!isPlain(rig) || !Array.isArray(rig.layers)) return [];
-  const layer = rig.layers.find((l) => l && l.id === layerId);
-  if (!layer || !Array.isArray(layer.vertices)) return [];
-  const bones = Array.isArray(rig.bones) ? rig.bones.filter((b) => b && b.layerId === layerId) : [];
-  const poseMap = isPlain(rig.pose) ? rig.pose : {};
-  return layer.vertices.map((vt) => {
-    let offX = 0;
-    let offY = 0;
-    for (const bone of bones) {
-      const bp = poseMap[bone.id];
-      if (!bp) continue;
-      const dx = isFiniteNum(bp.dx) ? bp.dx : 0;
-      const dy = isFiniteNum(bp.dy) ? bp.dy : 0;
-      const rot = isFiniteNum(bp.rot) ? bp.rot : 0;
-      if (dx === 0 && dy === 0 && rot === 0) continue;
-      const hx = bone.head?.x ?? 0;
-      const hy = bone.head?.y ?? 0;
-      const tx = bone.tail?.x ?? hx;
-      const ty = bone.tail?.y ?? hy;
-      const inf = isFiniteNum(bone.influence) && bone.influence > 0 ? bone.influence : 1;
-      const dist = pointToSegmentDist(vt.x, vt.y, hx, hy, tx, ty);
-      const raw = Math.max(0, 1 - dist / inf);
-      const weight = raw * raw * (3 - 2 * raw);
-      if (weight <= 0) continue;
-      const rx = vt.x - hx;
-      const ry = vt.y - hy;
-      const cos = Math.cos(rot);
-      const sin = Math.sin(rot);
-      const rotX = hx + rx * cos - ry * sin + dx - vt.x;
-      const rotY = hy + rx * sin + ry * cos + dy - vt.y;
-      offX += rotX * weight;
-      offY += rotY * weight;
-    }
-    return { x: vt.x + offX, y: vt.y + offY, u: vt.u, v: vt.v };
-  });
+function worldToCanvas(wx, wy, w, h) {
+  return { x: w * 0.5 + wx, y: h * 0.5 - wy };
 }
 
 function drawTexturedTriangle(ctx, img, s0, s1, s2, d0, d1, d2) {
@@ -91,21 +77,6 @@ function drawTexturedTriangle(ctx, img, s0, s1, s2, d0, d1, d2) {
   ctx.transform(m11, m12, m21, m22, dx, dy);
   ctx.drawImage(img, 0, 0);
   ctx.restore();
-}
-
-function defaultMeshIndices(cols, rows) {
-  const tris = [];
-  const stride = cols + 1;
-  for (let r = 0; r < rows; r += 1) {
-    for (let c = 0; c < cols; c += 1) {
-      const i0 = r * stride + c;
-      const i1 = i0 + 1;
-      const i2 = i0 + stride;
-      const i3 = i2 + 1;
-      tris.push([i0, i1, i3], [i0, i3, i2]);
-    }
-  }
-  return tris;
 }
 
 function makeCommandId(puppetId, boneId) {
@@ -167,27 +138,26 @@ export function createPuppetStage(canvas, opts = {}) {
     return rec;
   }
 
-  function layerOffset(layerIndex, total) {
-    const w = canvas?.width || 640;
-    const h = canvas?.height || 360;
-    const pad = 28;
-    const layer = rig?.layers?.[layerIndex];
-    const lw = layer?.width || 256;
-    const lh = layer?.height || 256;
-    if (total <= 1) return { x: (w - lw) * 0.5, y: (h - lh) * 0.5 };
-    const cx = w * 0.5 - lw * 0.5;
-    const cy = h * 0.5 - lh * 0.5;
-    return { x: Math.max(pad, cx + (layerIndex === 0 ? -12 : 12)), y: Math.max(pad, cy) };
+  function getBoneHandle(bone, w, h) {
+    const bp = isPlain(rig?.pose?.[bone.name]) ? rig.pose[bone.name] : {};
+    const dx = isFiniteNum(bp.dx) ? bp.dx : 0;
+    const dy = isFiniteNum(bp.dy) ? bp.dy : 0;
+    const drot = isFiniteNum(bp.rot) ? bp.rot : 0;
+    const wx = (isFiniteNum(bone.x) ? bone.x : 0) + dx;
+    const wy = (isFiniteNum(bone.y) ? bone.y : 0) + dy;
+    const rotDeg = (isFiniteNum(bone.rotation) ? bone.rotation : 0) + drot;
+    const len = isFiniteNum(bone.length) ? bone.length : 0;
+    const rad = (rotDeg * Math.PI) / 180;
+    const twx = wx + len * Math.cos(rad);
+    const twy = wy + len * Math.sin(rad);
+    const head = worldToCanvas(wx, wy, w, h);
+    const tail = worldToCanvas(twx, twy, w, h);
+    return { hx: head.x, hy: head.y, tx: tail.x, ty: tail.y };
   }
 
-  function getBoneHandle(bone, layerIndex, total) {
-    const off = layerOffset(layerIndex, total);
-    const bp = rig?.pose?.[bone.id] || { dx: 0, dy: 0, rot: 0 };
-    const hx = off.x + (bone.head?.x ?? 0);
-    const hy = off.y + (bone.head?.y ?? 0);
-    const tx = off.x + (bone.tail?.x ?? 0) + (bp.dx || 0);
-    const ty = off.y + (bone.tail?.y ?? 0) + (bp.dy || 0);
-    return { hx, hy, tx, ty, off };
+  function getInteractiveBones() {
+    if (!isV2Rig(rig)) return [];
+    return rig.skeleton.bones.filter((b) => isPlain(b) && typeof b.name === 'string' && b.name !== 'root');
   }
 
   function drawEmptyHint(msg) {
@@ -214,57 +184,69 @@ export function createPuppetStage(canvas, opts = {}) {
     const w = canvas.width || 640;
     const h = canvas.height || 360;
     lastRenderCount += 1;
-    if (!rig || !Array.isArray(rig.layers) || rig.layers.length === 0) {
+    if (!isV2Rig(rig)) {
       drawEmptyHint('暂无绑骨木偶（请准备两张图片后载入）');
       return true;
     }
+    const sceneData = {
+      skeleton: rig.skeleton,
+      images: isPlain(rig.images) ? rig.images : {},
+      pose: isPlain(rig.pose) ? rig.pose : {},
+    };
+    const rendered = renderScene(sceneData);
+    if (!rendered.ok || !Array.isArray(rendered.draws) || rendered.draws.length === 0) {
+      drawEmptyHint('暂无可渲染图元');
+      return true;
+    }
+
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = '#141922';
     ctx.fillRect(0, 0, w, h);
 
-    const total = rig.layers.length;
-    for (let li = 0; li < total; li += 1) {
-      const layer = rig.layers[li];
-      const cols = layer.mesh?.cols || 4;
-      const rows = layer.mesh?.rows || 4;
-      const tris = defaultMeshIndices(cols, rows);
-      const off = layerOffset(li, total);
-      const deformed = computeDeformedLocal(rig, layer.id);
-      const shifted = deformed.map((vt) => ({ x: vt.x + off.x, y: vt.y + off.y, u: vt.u, v: vt.v }));
-      const imgRec = layer.ref ? ensureImage(layer.ref) : null;
+    for (let di = 0; di < rendered.draws.length; di += 1) {
+      const draw = rendered.draws[di];
+      const imgEntry = isPlain(rig.images) ? rig.images[draw.image] : null;
+      const ref = typeof imgEntry?.ref === 'string' ? imgEntry.ref : '';
+      const imgRec = ref ? ensureImage(ref) : null;
       const canDrawImg = Boolean(imgRec && imgRec.loaded && !imgRec.failed && imgRec.img.naturalWidth > 0);
+      const pos = draw.positions;
+      const uvs = draw.uvs;
+      const tris = draw.triangles;
 
       if (canDrawImg) {
         const iw = imgRec.img.naturalWidth;
         const ih = imgRec.img.naturalHeight;
-        for (const [i0, i1, i2] of tris) {
-          const v0 = shifted[i0]; const v1 = shifted[i1]; const v2 = shifted[i2];
-          if (!v0 || !v1 || !v2) continue;
-          const s0 = { x: v0.u * iw, y: v0.v * ih };
-          const s1 = { x: v1.u * iw, y: v1.v * ih };
-          const s2 = { x: v2.u * iw, y: v2.v * ih };
-          drawTexturedTriangle(ctx, imgRec.img, s0, s1, s2, v0, v1, v2);
+        for (let ti = 0; ti + 2 < tris.length; ti += 3) {
+          const i0 = tris[ti]; const i1 = tris[ti + 1]; const i2 = tris[ti + 2];
+          const p0 = worldToCanvas(pos[2 * i0], pos[2 * i0 + 1], w, h);
+          const p1 = worldToCanvas(pos[2 * i1], pos[2 * i1 + 1], w, h);
+          const p2 = worldToCanvas(pos[2 * i2], pos[2 * i2 + 1], w, h);
+          const s0 = { x: uvs[2 * i0] * iw, y: uvs[2 * i0 + 1] * ih };
+          const s1 = { x: uvs[2 * i1] * iw, y: uvs[2 * i1 + 1] * ih };
+          const s2 = { x: uvs[2 * i2] * iw, y: uvs[2 * i2 + 1] * ih };
+          drawTexturedTriangle(ctx, imgRec.img, s0, s1, s2, p0, p1, p2);
         }
       }
 
-      ctx.strokeStyle = li === 0 ? 'rgba(108, 155, 210, 0.55)' : 'rgba(240, 173, 78, 0.72)';
+      ctx.strokeStyle = di === 0 ? 'rgba(108, 155, 210, 0.55)' : 'rgba(240, 173, 78, 0.72)';
       ctx.lineWidth = 1;
-      for (const [i0, i1, i2] of tris) {
-        const v0 = shifted[i0]; const v1 = shifted[i1]; const v2 = shifted[i2];
-        if (!v0 || !v1 || !v2) continue;
+      for (let ti = 0; ti + 2 < tris.length; ti += 3) {
+        const i0 = tris[ti]; const i1 = tris[ti + 1]; const i2 = tris[ti + 2];
+        const p0 = worldToCanvas(pos[2 * i0], pos[2 * i0 + 1], w, h);
+        const p1 = worldToCanvas(pos[2 * i1], pos[2 * i1 + 1], w, h);
+        const p2 = worldToCanvas(pos[2 * i2], pos[2 * i2 + 1], w, h);
         ctx.beginPath();
-        ctx.moveTo(v0.x, v0.y);
-        ctx.lineTo(v1.x, v1.y);
-        ctx.lineTo(v2.x, v2.y);
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
         ctx.closePath();
         ctx.stroke();
       }
     }
 
-    const bones = Array.isArray(rig.bones) ? rig.bones : [];
+    const bones = getInteractiveBones();
     for (const bone of bones) {
-      const li = Math.max(0, rig.layers.findIndex((l) => l.id === bone.layerId));
-      const { hx, hy, tx, ty } = getBoneHandle(bone, li, total);
+      const { hx, hy, tx, ty } = getBoneHandle(bone, w, h);
       ctx.strokeStyle = '#ffd166';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
@@ -280,7 +262,7 @@ export function createPuppetStage(canvas, opts = {}) {
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = drag?.boneId === bone.id ? '#ff6b6b' : '#4ecdc4';
+      ctx.fillStyle = drag?.boneId === bone.name ? '#ff6b6b' : '#4ecdc4';
       ctx.beginPath();
       ctx.arc(tx, ty, 8, 0, Math.PI * 2);
       ctx.fill();
@@ -299,12 +281,12 @@ export function createPuppetStage(canvas, opts = {}) {
   }
 
   function findHitBone(px, py) {
-    if (!rig || !Array.isArray(rig.bones)) return null;
-    const total = rig.layers?.length || 1;
-    for (let i = rig.bones.length - 1; i >= 0; i -= 1) {
-      const bone = rig.bones[i];
-      const li = Math.max(0, rig.layers.findIndex((l) => l.id === bone.layerId));
-      const { tx, ty } = getBoneHandle(bone, li, total);
+    const w = canvas?.width || 640;
+    const h = canvas?.height || 360;
+    const bones = getInteractiveBones();
+    for (let i = bones.length - 1; i >= 0; i -= 1) {
+      const bone = bones[i];
+      const { tx, ty } = getBoneHandle(bone, w, h);
       if (Math.hypot(px - tx, py - ty) <= 18) return bone;
     }
     return null;
@@ -329,7 +311,7 @@ export function createPuppetStage(canvas, opts = {}) {
         setStatus(`保存姿态失败：${data?.code || res.status}`);
         return data || { ok: false, code: `HTTP_${res.status}` };
       }
-      if (data.rig) rig = data.rig;
+      if (data.rig) rig = normalizeRigInput(data.rig) || data.rig;
       setStatus(`已保存姿态（${boneId}）`);
       render();
       return data;
@@ -376,7 +358,7 @@ export function createPuppetStage(canvas, opts = {}) {
         render();
         return data;
       }
-      rig = data.rig;
+      rig = normalizeRigInput(data.rig) || data.rig;
       setStatus(`已载入木偶：${puppetId}（拖动青色圆点变形）`);
       render();
       return data;
@@ -389,7 +371,7 @@ export function createPuppetStage(canvas, opts = {}) {
   }
 
   function setRig(nextRig) {
-    rig = nextRig ? clone(nextRig) : null;
+    rig = nextRig ? (normalizeRigInput(nextRig) || clone(nextRig)) : null;
     if (rig?.puppetId) puppetId = rig.puppetId;
     render();
     return rig;
@@ -400,15 +382,15 @@ export function createPuppetStage(canvas, opts = {}) {
     const pt = pointerToCanvas(ev);
     const bone = findHitBone(pt.x, pt.y);
     if (!bone) return;
-    const bp = rig.pose?.[bone.id] || { dx: 0, dy: 0, rot: 0 };
+    const bp = isPlain(rig.pose?.[bone.name]) ? rig.pose[bone.name] : { dx: 0, dy: 0, rot: 0 };
     drag = {
-      boneId: bone.id,
+      boneId: bone.name,
       pointerId: ev.pointerId,
       startX: pt.x,
       startY: pt.y,
-      baseDx: bp.dx || 0,
-      baseDy: bp.dy || 0,
-      baseRot: bp.rot || 0,
+      baseDx: isFiniteNum(bp.dx) ? bp.dx : 0,
+      baseDy: isFiniteNum(bp.dy) ? bp.dy : 0,
+      baseRot: isFiniteNum(bp.rot) ? bp.rot : 0,
       moved: false,
     };
     if (typeof canvas.setPointerCapture === 'function' && ev.pointerId !== undefined) {
@@ -421,7 +403,7 @@ export function createPuppetStage(canvas, opts = {}) {
     if (!drag || (ev.pointerId !== undefined && ev.pointerId !== drag.pointerId)) return;
     const pt = pointerToCanvas(ev);
     const dx = Math.round((drag.baseDx + (pt.x - drag.startX)) * 100) / 100;
-    const dy = Math.round((drag.baseDy + (pt.y - drag.startY)) * 100) / 100;
+    const dy = Math.round((drag.baseDy - (pt.y - drag.startY)) * 100) / 100;
     const rot = drag.baseRot;
     drag.moved = true;
     applyLocalPose(drag.boneId, { dx, dy, rot });

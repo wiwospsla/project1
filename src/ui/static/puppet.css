@@ -1,0 +1,111 @@
+* { box-sizing: border-box; }
+:root {
+  --p1-color-bg: #14171c;
+  --p1-color-surface: #1d222a;
+  --p1-color-surface-raised: #262d38;
+  --p1-color-border: #343d4b;
+  --p1-color-ink: #e8edf2;
+  --p1-color-ink-muted: #a9b4c0;
+  --p1-color-accent: #6c9bd2;
+  --p1-color-accent-alt: #8ab4a6;
+  --p1-color-line: #455164;
+  --p1-on-accent: #14171c;
+  --p1-paper: var(--p1-color-bg, #14171c);
+  --p1-paper-soft: var(--p1-color-surface-raised, #262d38);
+  --p1-surface: var(--p1-color-surface, #1d222a);
+  --p1-ink: var(--p1-color-ink, #e8edf2);
+  --p1-ink-muted: var(--p1-color-ink-muted, #a9b4c0);
+  --p1-rule: var(--p1-color-border, #343d4b);
+  --p1-focus: var(--p1-color-accent, #6c9bd2);
+  --p1-header-ink: var(--p1-color-ink, #e8edf2);
+  color-scheme: dark;
+}
+
+body {
+  margin: 0 auto;
+  width: min(960px, 94%);
+  padding: 20px 0 36px;
+  background: var(--p1-color-bg);
+  color: var(--p1-color-ink);
+  font: 15px/1.6 system-ui, 'Microsoft YaHei', sans-serif;
+  color-scheme: dark;
+}
+
+.puppet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0 18px;
+  border-bottom: 1px solid var(--p1-color-border);
+}
+
+.puppet-header h1 {
+  margin: 0;
+  font-size: 24px;
+  line-height: 1.3;
+  color: var(--p1-color-ink);
+}
+
+.puppet-back {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--p1-color-border);
+  background: var(--p1-color-surface);
+  color: var(--p1-color-accent-alt);
+  text-decoration: none;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.puppet-back:hover {
+  background: var(--p1-color-surface-raised);
+  border-color: var(--p1-color-accent-alt);
+}
+
+:focus-visible {
+  outline: 3px solid var(--p1-color-accent);
+  outline-offset: 2px;
+}
+
+.puppet-main {
+  margin-top: 20px;
+}
+
+.puppet-stage-panel {
+  padding: 18px;
+  border-radius: 14px;
+  background: var(--p1-color-surface);
+  border: 1px solid var(--p1-color-border);
+}
+
+.puppet-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+#puppet-stage-status {
+  color: var(--p1-color-ink-muted);
+  font-size: 14px;
+}
+
+#puppet-stage {
+  display: block;
+  width: 100%;
+  max-width: 640px;
+  height: auto;
+  margin: 0 auto;
+  touch-action: none;
+  border-radius: 8px;
+  border: 1px solid var(--p1-color-line);
+  background: var(--p1-color-bg);
+}
+
+.puppet-hint {
+  margin: 12px 0 0;
+  text-align: center;
+  color: var(--p1-color-ink-muted);
+  font-size: 14px;
+}

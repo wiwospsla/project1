@@ -209,3 +209,78 @@ test('start_here.css and start_here.html respect 140-column limit', () => {
     });
   }
 });
+
+function parseRootTokens(css) {
+  const rootBlock = extractBlock(css.slice(0, 2400), /:root\s*\{/);
+  assert.ok(rootBlock, 'expected :root block near top of mondstadt_rpg.css');
+  const map = new Map();
+  for (const m of rootBlock.matchAll(/(--p1-color-[a-z-]+)\s*:\s*(#[0-9a-fA-F]{6})\b/g)) {
+    map.set(m[1], m[2].toLowerCase());
+  }
+  return map;
+}
+
+function relativeLuminance(hex) {
+  const clean = hex.replace('#', '');
+  const channels = [0, 2, 4].map((idx) => parseInt(clean.slice(idx, idx + 2), 16) / 255);
+  const linear = channels.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+
+function contrastRatio(hexA, hexB) {
+  const l1 = relativeLuminance(hexA);
+  const l2 = relativeLuminance(hexB);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+test('intent_front_door disabled buttons use explicit dark tokens >= 4.5:1 without opacity', async () => {
+  const { INTENT_FRONT_DOOR_CSS } = await import('../src/ui/static/intent_front_door.js');
+  const disabledBlock = extractBlock(INTENT_FRONT_DOOR_CSS, /#intent-front-door\s+\.ifd-btn\[disabled\]/);
+  assert.ok(disabledBlock, 'expected disabled button rule in INTENT_FRONT_DOOR_CSS');
+  assert.doesNotMatch(disabledBlock, /\bopacity\b/i, 'disabled button rule must not use opacity');
+
+  assert.match(
+    INTENT_FRONT_DOOR_CSS,
+    /\.ifd-btn--primary\[disabled\]/,
+    'expected .ifd-btn--primary[disabled] rule so confirm button does not stay on accent background',
+  );
+
+  const primaryDisabledBlock = extractBlock(
+    INTENT_FRONT_DOOR_CSS,
+    /#intent-front-door\s+\.ifd-btn--primary\[disabled\]/,
+  );
+  assert.ok(primaryDisabledBlock, 'expected rule block covering .ifd-btn--primary[disabled]');
+  assert.doesNotMatch(primaryDisabledBlock, /\bopacity\b/i, 'primary disabled rule must not use opacity');
+
+  const withoutVars = disabledBlock.replace(/var\(\s*--p1-(?:color-)?[a-z-]+(?:\s*,[^)]*)?\)/g, '');
+  assert.doesNotMatch(withoutVars, /#[0-9a-fA-F]{3,8}\b/, 'disabled rule must not use raw hex outside var()');
+  assert.match(disabledBlock, /var\(--p1-color-surface-raised,\s*#262d38\)/);
+  assert.match(disabledBlock, /var\(--p1-color-ink-muted,\s*#a9b4c0\)/);
+  assert.match(disabledBlock, /var\(--p1-color-border,\s*#343d4b\)/);
+
+  const primaryWithoutVars = primaryDisabledBlock.replace(/var\(\s*--p1-(?:color-)?[a-z-]+(?:\s*,[^)]*)?\)/g, '');
+  assert.doesNotMatch(
+    primaryWithoutVars,
+    /#[0-9a-fA-F]{3,8}\b/,
+    'primary disabled rule must not use raw hex outside var()',
+  );
+
+  const tokens = parseRootTokens(read('src/ui/static/mondstadt_rpg.css'));
+  const inkMuted = tokens.get('--p1-color-ink-muted');
+  const surfaceRaised = tokens.get('--p1-color-surface-raised');
+  const surface = tokens.get('--p1-color-surface');
+  assert.ok(inkMuted && surfaceRaised && surface, 'expected dark :root hex fallbacks in mondstadt_rpg.css');
+
+  const ratioRaised = contrastRatio(inkMuted, surfaceRaised);
+  const ratioSurface = contrastRatio(inkMuted, surface);
+  assert.ok(
+    ratioRaised >= 4.5,
+    `ink-muted (${inkMuted}) vs surface-raised (${surfaceRaised}) contrast ${ratioRaised.toFixed(2)} < 4.5`,
+  );
+  assert.ok(
+    ratioSurface >= 4.5,
+    `ink-muted (${inkMuted}) vs surface (${surface}) contrast ${ratioSurface.toFixed(2)} < 4.5`,
+  );
+});

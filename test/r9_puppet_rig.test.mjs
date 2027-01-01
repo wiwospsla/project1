@@ -51,7 +51,7 @@ function createFakeCtx(initialState = createEmptyStudioState()) {
   };
 }
 
-test('createRigFromTwoImages builds two layers, two bones, and (cols+1)*(rows+1) vertices', () => {
+test('createRigFromTwoImages builds two slots, three bones, and (cols+1)*(rows+1) vertices', () => {
   const rig = createRigFromTwoImages({
     puppetId: 'hero_1',
     baseRef: '/img/base.png',
@@ -61,13 +61,14 @@ test('createRigFromTwoImages builds two layers, two bones, and (cols+1)*(rows+1)
     cols: 4,
     rows: 4,
   });
-  assert.equal(rig.schema, 'p1.puppet_rig.v1');
-  assert.equal(rig.layers.length, 2);
-  assert.equal(rig.bones.length, 2);
-  assert.equal(rig.layers[0].vertices.length, 25);
-  assert.equal(rig.layers[1].vertices.length, 25);
-  assert.equal(rig.layers[0].ref, '/img/base.png');
-  assert.equal(rig.layers[1].ref, '/img/top.png');
+  assert.equal(rig.schema, 'p1.puppet_rig.v2');
+  assert.equal(rig.skeleton.slots.length, 2);
+  assert.equal(rig.skeleton.bones.length, 3);
+  const atts = rig.skeleton.skins[0].attachments;
+  assert.equal(atts.base.base.uvs.length / 2, 25);
+  assert.equal(atts.top.top.uvs.length / 2, 25);
+  assert.equal(rig.images.base.ref, '/img/base.png');
+  assert.equal(rig.images.top.ref, '/img/top.png');
 });
 
 test('applyBonePose is pure and computeDeformedVertices moves vertices with distance attenuation', () => {
