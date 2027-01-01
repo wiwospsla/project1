@@ -93,6 +93,7 @@ const DEFAULT_WAL_CHECKPOINT_INTERVAL_MS = 5 * 60 * 1000;
 const DEFAULT_WAL_CHECKPOINT_WRITES = 200;
 const DEFAULT_WAL_CHECKPOINT_THRESHOLD_BYTES = 1024 * 1024;
 const DEFAULT_WAL_RETRY = { max: 5, baseMs: 1000, healthCooldownMs: 60 * 1000 };
+const DEFAULT_KV_WARN_BYTES = 1024 * 1024;
 
 const defaultConfig = {
   uiMode: 'rpg_theater',
@@ -318,6 +319,8 @@ export function createMondstadtRpgServer({
   const walRetryMax = intOpt(walOptions.startupRetryMax, DEFAULT_WAL_RETRY.max);
   const walRetryBaseMs = intOpt(walOptions.startupRetryBaseMs, DEFAULT_WAL_RETRY.baseMs);
   const walHealthCooldownMs = intOpt(walOptions.healthRetryCooldownMs, DEFAULT_WAL_RETRY.healthCooldownMs);
+  const kvWarnBytes = intOpt(walOptions.kvWarnBytes, DEFAULT_KV_WARN_BYTES);
+  const kvOversizedMap = new Map();
   let walWritesSinceCheckpoint = 0;
   let walCheckpointTimer = null, walRetryTimer = null, walStopped = false, lastWalWarnedOverLimit = false;
   let lastWalSuccessAt = 0, lastWalHealthAttemptAt = 0, walStartupRetries = 0;
@@ -418,7 +421,16 @@ export function createMondstadtRpgServer({
     'author_preferences_v1', 'rp_projects_index']);
   let runtimeVersion = 0;
   function setKv(key, obj) {
-    upsertKv.run(key, JSON.stringify(obj));
+    const raw = JSON.stringify(obj);
+    const bytes = raw === undefined ? 0 : Buffer.byteLength(raw, 'utf8');
+    if (bytes > kvWarnBytes) {
+      kvOversizedMap.set(key, bytes);
+      const safeKey = String(key);
+      walLogWarn(`[KV_SIZE_ALERT] key=${safeKey} bytes=${bytes} limitBytes=${kvWarnBytes}`);
+    } else {
+      kvOversizedMap.delete(key);
+    }
+    upsertKv.run(key, raw);
     if (rpDomains.has(key)) {
       runtimeVersion++;
       upsertKv.run('rp_undo_revision', 'null');
@@ -676,6 +688,10 @@ export function createMondstadtRpgServer({
         tables,
         walAutocheckpoint: 200,
         autoCheckpointRan: Boolean(autoCpRes?.ran),
+        kvOversized: [...kvOversizedMap.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 5)
+          .map(([k, bytes]) => ({ key: k, bytes })),
       },
       llm: { configured: Boolean(key && base), baseUrlPresent: Boolean(base), model: process.env.P1_LLM_MODEL || '' },
       routes: { safeMode: process.env.P1_SAFE_MODE === '1' },
