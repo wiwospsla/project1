@@ -21,6 +21,7 @@ import {
   XSTATE_VERSION,
 } from '../../core/mode_composition.mjs';
 import { resolveInspector } from '../../core/inspector_context.mjs';
+import { resolvePuppetRig, planPuppetRig, applyPuppetRig } from '../../core/puppet_rig.mjs';
 
 const XSTATE_VENDOR_URL = new URL('../' + 'static/vendor/xstate/xstate.esm.js', import.meta.url).href;
 let cachedXstate = null;
@@ -245,7 +246,59 @@ export async function handleSubjectInspector({ method, request, response, ctx })
   return send(200, result);
 }
 
+export async function handleSubjectPuppetRig({ method, pathname, request, response, ctx }) {
+  const send = (status, payload) => ctx.sendJson(response, status, payload);
+  const st = ctx.getKv('unified_studio_state') || createEmptyStudioState();
+  if (pathname === '/api/subject/puppet/rig') {
+    if (method !== 'GET') return send(405, { ok: false, code: 'METHOD_NOT_ALLOWED' });
+    const url = new URL(request.url || '/api/subject/puppet/rig', 'http://127.0.0.1');
+    const puppetId = url.searchParams.get('puppetId') || '';
+    const resolved = resolvePuppetRig(st, { puppetId });
+    return send(200, { ...resolved, studioRev: st.studioRev || 0 });
+  }
+  if (method !== 'POST') return send(405, { ok: false, code: 'METHOD_NOT_ALLOWED' });
+  const body = await ctx.readBody(request);
+  const plan = body?.plan ? { ok: true, plan: body.plan, planId: body.plan.planId } : planPuppetRig(st, body || {});
+  if (!plan.ok) {
+    return send(400, plan);
+  }
+  if (pathname === '/api/subject/puppet/rig/plan') {
+    return send(200, {
+      ok: true,
+      previewOnly: true,
+      planId: plan.planId,
+      plan: plan.plan,
+      preview: plan.preview || null,
+      changedIds: plan.changedIds || [],
+    });
+  }
+  const commandId = typeof body?.commandId === 'string' ? body.commandId : '';
+  const applied = applyPuppetRig(st, plan, { commandId });
+  if (!applied.ok) {
+    const status = applied.code === 'COMMAND_CONFLICT' ? 409 : 400;
+    return send(status, applied);
+  }
+  const puppetId = plan.plan?.puppetId || body?.puppetId || '';
+  if (!applied.replayed) {
+    const next = { ...applied.state, studioRev: (st.studioRev || 0) + 1 };
+    ctx.transaction(() => {
+      const rec = recordHistoryStep(normalizeHistory(ctx.getKv('unified_studio_history')), st, next, { label: 'puppet_rig' });
+      ctx.setKv('unified_studio_state', next);
+      ctx.setKv('unified_studio_history', rec.history);
+    });
+    const resolved = resolvePuppetRig(next, { puppetId });
+    return send(200, { ok: true, replayed: false, studioRev: next.studioRev, receipt: applied.receipt, ...resolved });
+  }
+  const resolved = resolvePuppetRig(st, { puppetId });
+  return send(200, { ok: true, replayed: true, studioRev: st.studioRev || 0, receipt: applied.receipt, ...resolved });
+}
+
 export async function handleSubjects({method,pathname,request,response,ctx}) {
+  if (pathname === '/api/subject/puppet/rig'
+    || pathname === '/api/subject/puppet/rig/plan'
+    || pathname === '/api/subject/puppet/rig/apply') {
+    return handleSubjectPuppetRig({ method, pathname, request, response, ctx });
+  }
   if (pathname === '/api/subject/inspector') {
     return handleSubjectInspector({ method, request, response, ctx });
   }

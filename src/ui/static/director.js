@@ -13,6 +13,7 @@ import {
 } from '/core/film_export.mjs';
 import { renderStylePackPanel } from './style_pack_panel.js';
 import { wireInspectorEntries } from './context_inspector.js';
+import { createPuppetStage } from './puppet_stage.js';
 
 const $ = id => document.getElementById(id);
 const cameras = new Map(Object.entries({portrait:'立绘',wide:'全景',medium:'中景',close:'近景',panel:'分格',detail:'特写'}));
@@ -2622,3 +2623,11 @@ function bindMultiTimelinePointerDrag() {
 
 bindMultiTimelinePointerDrag();
 wireInspectorEntries(document);
+const puppetCanvas = $('puppet-stage');
+if (puppetCanvas) {
+  const puppetStage = createPuppetStage(puppetCanvas, {
+    puppetId: workId || 'default',
+    statusEl: $('puppet-stage-status'),
+  });
+  puppetStage.loadPuppetStage(workId || 'default');
+}

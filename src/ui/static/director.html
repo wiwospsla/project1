@@ -16,6 +16,7 @@
 <script type="module" src="/director.js"></script>
 <script type="module" src="/style_tokens_client.js"></script>
 <script type="module" src="/context_inspector.js"></script>
+<script type="module" src="/puppet_stage.js"></script>
 </head>
 <body>
 <header><a href="/start" style="color:inherit">首页</a><h1>演出制作</h1><span id="status" role="status">读取中…</span>
@@ -207,6 +208,10 @@
     <div id="style-pack-mount" class="spp-drawer-body"></div>
   </div>
 </div>
+<section class="puppet-stage-panel" aria-label="双图绑骨舞台">
+  <div class="row"><h2>双图绑骨舞台</h2><span id="puppet-stage-status" role="status">读取中…</span></div>
+  <canvas id="puppet-stage" width="640" height="360" style="width:100%;max-width:640px;height:auto;touch-action:none;border-radius:8px;background:#141922"></canvas>
+</section>
 </main>
 <aside id="ctx-inspector" class="ctx-inspector" data-source="" data-subject-id="" data-empty="1" hidden aria-label="统一检视器"></aside>
 </body></html>

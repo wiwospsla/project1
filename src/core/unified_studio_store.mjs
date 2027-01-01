@@ -84,6 +84,7 @@ import {
 } from './activity_engine.mjs';
 import { buildModeTreeSummary } from './mode_composition.mjs';
 import { buildAssetCoordinatesSummary } from './asset_classifier.mjs';
+import { buildPuppetsSummary } from './puppet_rig.mjs';
 
 const DEFAULT_SLOT_HUB = createDefaultSlotHub();
 
@@ -179,6 +180,7 @@ export function normalizeStudioState(state, opts = {}) {
     let nextState = state;
     if (nextState.modes === undefined) nextState = { ...nextState, modes: {} };
     if (nextState.assetCoordinates === undefined) nextState = { ...nextState, assetCoordinates: {} };
+    if (nextState.puppets === undefined) nextState = { ...nextState, puppets: {} };
     return {
       ok: true,
       code: 'OK',
@@ -234,6 +236,9 @@ export function normalizeStudioState(state, opts = {}) {
   }
   if (current.assetCoordinates === undefined) {
     current = { ...current, assetCoordinates: {} };
+  }
+  if (current.puppets === undefined) {
+    current = { ...current, puppets: {} };
   }
   return {
     ok: true,
@@ -297,6 +302,7 @@ export function createEmptyStudioState() {
     ego: ensureExternalEgo(null),
     modes: {},
     assetCoordinates: {},
+    puppets: {},
     pluginRegistry: ensurePluginRegistry({}),
   };
 }
@@ -405,6 +411,7 @@ export function buildStudioSnapshot(state) {
     ego: syncExternalEgoFromStudio(st, { sp: resolveStoryProcess(st) }),
     modes: buildModeTreeSummary(st),
     assetCoordinates: buildAssetCoordinatesSummary(st),
+    puppets: buildPuppetsSummary(st),
     pluginRegistry: ensurePluginRegistry(st),
     chatBubbles: projectChatBubbles(st),
     letterDossier: projectLetterDossier(st),
