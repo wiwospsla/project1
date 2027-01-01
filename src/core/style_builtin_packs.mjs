@@ -193,6 +193,43 @@ const RAW_BUILTIN_PACKS = [
       directiveKey: 'editorial.layout_baseline',
     },
   },
+  {
+    schema: STYLE_PACK_SCHEMA,
+    version: STYLE_PACK_VERSION,
+    id: 'builtin.visual.terra_atlas',
+    packVersion: '1.0.0',
+    domain: 'visual',
+    label: 'Terra 星图',
+    legacyStyle: null,
+    builtin: true,
+    description: '深底星图与金/青色细线强调，搭配舒缓长镜头与克制转场，一键切换为 Terra 观测外观。',
+    params: [
+      {
+        id: 'palette',
+        label: '配色方案',
+        type: 'enum',
+        options: ['high_contrast', 'cool_mist', 'warm_dusk', 'ink_paper', 'neutral'],
+        default: 'high_contrast',
+      },
+      {
+        id: 'cameraBias',
+        label: '景别倾向',
+        type: 'enum',
+        options: ['wide', 'balanced', 'medium', 'close', 'portrait', 'panel'],
+        default: 'wide',
+      },
+      { id: 'shot_tempo', label: '镜头节奏', type: 'select', options: ['舒缓', '均衡', '明快'], default: '舒缓' },
+      { id: 'motion_level', label: '运镜幅度', type: 'number', min: 0, max: 100, step: 10, default: 30 },
+      { id: 'soft_transition', label: '柔和转场', type: 'boolean', default: true },
+      { id: 'subtitle_mode', label: '字幕模式', type: 'enum', options: ['cinematic', 'minimal', 'bottom', 'off'], default: 'cinematic' },
+    ],
+    hooks: ['direction_timeline', 'film_export', 'style_tokens'],
+    requires: [],
+    effects: {
+      directiveKey: 'visual.terra_atlas',
+      presetTheme: 'terra_atlas',
+    },
+  },
 ];
 
 const BUILTIN_PACKS = freezeDeep(RAW_BUILTIN_PACKS);

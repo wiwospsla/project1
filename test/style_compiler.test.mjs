@@ -141,9 +141,9 @@ test('T4 fallback when disabled or empty: matches default baseline effect', () =
   assert.equal(empty.effectHash, allDisabled.effectHash);
 });
 
-test('all 7 builtin packs disabled match empty packs:[] baseline effectHash regardless of selectionHash', () => {
+test('all 8 builtin packs disabled match empty packs:[] baseline effectHash regardless of selectionHash', () => {
   const builtins = listBuiltinStylePacks();
-  assert.equal(builtins.length, 7);
+  assert.equal(builtins.length, 8);
   const empty = compileStyleEffect({ packs: [] }, builtins);
   const allDisabled = compileStyleEffect(
     {
@@ -160,7 +160,7 @@ test('all 7 builtin packs disabled match empty packs:[] baseline effectHash rega
   assert.equal(empty.ok, true);
   assert.equal(allDisabled.ok, true);
   assert.equal(allDisabled.appliedPacks.length, 0);
-  assert.equal(allDisabled.ignoredPacks.length, 7);
+  assert.equal(allDisabled.ignoredPacks.length, 8);
   assert.deepEqual(allDisabled.decision, empty.decision);
   assert.deepEqual(allDisabled.prompt, empty.prompt);
   assert.deepEqual(allDisabled.render, empty.render);

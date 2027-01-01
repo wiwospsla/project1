@@ -311,7 +311,7 @@ test('T4 disabled fallback: disabling all style packs matches default and leaves
 
   if (builtinMod) {
     const builtins = builtinMod.listBuiltinStylePacks();
-    assert.equal(builtins.length, 7);
+    assert.ok(builtins.length >= 7);
     const allBuiltinsDisabled = compilerMod.compileStyleEffect(
       {
         selectionHash: 'sel-all-builtins-disabled',
@@ -327,11 +327,11 @@ test('T4 disabled fallback: disabling all style packs matches default and leaves
     const builtinsEmpty = compilerMod.compileStyleEffect({ packs: [] }, builtins);
     assert.equal(allBuiltinsDisabled.ok, true);
     assert.equal(builtinsEmpty.ok, true);
-    assert.equal(allBuiltinsDisabled.ignoredPacks.length, 7);
+    assert.equal(allBuiltinsDisabled.ignoredPacks.length, builtins.length);
     assert.equal(
       allBuiltinsDisabled.effectHash,
       builtinsEmpty.effectHash,
-      'all 7 builtin packs disabled must match empty packs:[] baseline effectHash',
+      'all builtin packs disabled must match empty packs:[] baseline effectHash',
     );
     const legacy = builtinMod.readLegacyStoryStylePreset({ enabled: false, rev: 2, history: [{ style: 'direct' }] });
     assert.equal(legacy.preferred, 'auto');
