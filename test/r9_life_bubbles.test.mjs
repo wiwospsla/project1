@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
+  ALLOWED_OPS,
   BUBBLE_KINDS,
   collectActorBubbles,
   buildTodayView,
@@ -11,11 +12,6 @@ import { lifeSnapshot, DAY_SLOT_LABELS, slotForLifeTick } from '../src/core/life
 import { createEmptyStudioState } from '../src/core/unified_studio_store.mjs';
 import { createActorCard, createSceneCard } from '../src/core/entity_cards.mjs';
 
-const ALLOWED_OPS = new Set([
-  'step', 'localStep', 'soloStep', 'talk', 'request', 'plan',
-  'saveTask', 'toggleTask', 'deferTask', 'cancelTask', 'reopenTask', 'deleteTask',
-  'recordMemory', 'scheduleDuty', 'cancelDuty',
-]);
 const KIND_ORDER = new Map(BUBBLE_KINDS.map((k, i) => [k, i]));
 const ROOT = resolve(import.meta.dirname, '..');
 

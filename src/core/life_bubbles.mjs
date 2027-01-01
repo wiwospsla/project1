@@ -1,5 +1,5 @@
-const ALLOWED_OPS = new Set([
-  'step', 'localStep', 'soloStep', 'talk', 'request', 'plan',
+export const ALLOWED_OPS = new Set([
+  'step', 'localStep', 'soloStep', 'talk', 'request', 'plan', 'answerInvite',
   'saveTask', 'toggleTask', 'deferTask', 'cancelTask', 'reopenTask', 'deleteTask',
   'recordMemory', 'scheduleDuty', 'cancelDuty',
 ]);
@@ -74,22 +74,29 @@ function getTimelineEntries(actorSnap) {
 function makeInvitationBubble(actorSnap, actorId, speaker) {
   const inv = actorSnap?.invitation;
   if (!inv || inv.status !== 'open') return null;
-  const invId = String(inv.id || 'open');
+  const inviteId = inv.id !== undefined && inv.id !== null ? String(inv.id).trim() : '';
+  const invId = inviteId || 'open';
   const text = inv.interactionId === 'train_skill'
     ? '刚才那一段，我还想和你再练一次。现在有空吗？'
     : (inv.label ? `邀请你一起：${clampText(inv.label, 48)}` : '上回一起坐着很舒服。要不要再陪我一会儿？');
   const actions = [
     safeAction('talk', '回应邀请', { actorId, note: inv.label ? `关于「${inv.label}」的邀请` : '我想回应你的邀请。' }),
     safeAction('plan', '先忙别的', { actorId, action: 'auto' }),
-  ].filter(Boolean);
+  ];
+  if (inviteId) {
+    actions.push(
+      safeAction('answerInvite', '接受', { actorId, inviteId, accept: true }),
+      safeAction('answerInvite', '婉拒', { actorId, inviteId, accept: false }),
+    );
+  }
   return {
     id: `invitation:${invId}`,
     kind: 'invitation',
     tone: 'invite',
     speaker,
     text: clampText(text),
-    sourceRef: inv.sourceRef || (inv.id ? `invite:${inv.id}` : 'invitation'),
-    actions,
+    sourceRef: inv.sourceRef || (inviteId ? `invite:${inviteId}` : 'invitation'),
+    actions: actions.filter(Boolean),
   };
 }
 

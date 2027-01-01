@@ -111,8 +111,11 @@ function startLifePanel() {
     det.append(dl);
     return det;
   };
+  const todayBox = node('section', 'life-today');
+  todayBox.id = 'life-today';
+  todayBox.hidden = true;
   const retry = button('重新读取', () => request(), 'life-retry');
-  body.append(clock, stepReason, status, retry, profile, columns);
+  body.append(todayBox, clock, stepReason, status, retry, profile, columns);
   panel.append(header, body);
   document.body.append(panel);
 
@@ -281,6 +284,24 @@ function startLifePanel() {
     toggle.checked = !!state.enabled;
     interval.value = String([10000, 30000, 60000].includes(state.intervalMs) ? state.intervalMs : 30000);
     progress.textContent=state.lifeTick==null?'':`回合 ${state.turn} · 生活 ${state.lifeTick}`;
+    const today = state.today && typeof state.today === 'object' ? state.today : null;
+    if (today) {
+      const counts = today.counts && typeof today.counts === 'object' ? today.counts : {};
+      const slotText = text(today.slotLabel) || text(today.slot) || '当前时段';
+      const actorsN = Number.isFinite(counts.actors) ? counts.actors : 0;
+      const dueN = Number.isFinite(counts.dueTasks) ? counts.dueTasks : 0;
+      const bubblesN = Number.isFinite(counts.bubbles) ? counts.bubbles : 0;
+      const summary = node('div', 'life-today-row');
+      summary.append(
+        node('strong', '', `今日生活 · ${slotText}`),
+        node('span', 'life-today-counts', `人物 ${actorsN} · 待办 ${dueN} · 泡事件 ${bubblesN}`),
+      );
+      todayBox.replaceChildren(summary);
+      todayBox.hidden = false;
+    } else {
+      todayBox.replaceChildren();
+      todayBox.hidden = true;
+    }
     tick.textContent = `工作台第 ${text(state.tick) || '0'} 刻 · ${state.fault || state.waiting || (state.enabled ? '自动生活中' : '已暂停')}`;
     step.disabled = !!state.waiting;
     if (state.waiting) {
@@ -391,7 +412,33 @@ function startLifePanel() {
       row.append(bar, Number.isFinite(a[key]) ? a[key].toFixed(1) : '—');
       meters.append(row);
     }
-    profile.replaceChildren(intro, meters);
+    const bubblesBox = node('section', 'life-bubbles');
+    bubblesBox.append(node('strong', 'life-bubbles-title', '泡状事件'));
+    const bubbleList = Array.isArray(a.bubbles) ? a.bubbles : [];
+    if (!bubbleList.length) {
+      bubblesBox.append(node('p', 'life-bubbles-empty', '暂无泡状事件。'));
+    } else {
+      for (const bubble of bubbleList) {
+        if (!bubble || typeof bubble !== 'object') continue;
+        const item = node('div', 'life-bubble-item');
+        item.setAttribute('data-bubble-kind', text(bubble.kind));
+        item.append(node('p', 'life-bubble-text', text(bubble.text) || '…'));
+        const actRow = node('div', 'life-row life-bubble-actions');
+        const bubbleActs = Array.isArray(bubble.actions) ? bubble.actions : [];
+        for (const action of bubbleActs) {
+          if (!action || typeof action.op !== 'string' || !action.op) continue;
+          if (!action.payload || typeof action.payload !== 'object') continue;
+          const btn = button(text(action.label) || action.op, () => request({ ...action.payload, op: action.op }));
+          btn.setAttribute('data-bubble-kind', text(bubble.kind));
+          btn.setAttribute('data-bubble-op', action.op);
+          btn.setAttribute('data-bubble-actor', text(action.payload.actorId ?? a.id));
+          actRow.append(btn);
+        }
+        if (actRow.childNodes.length) item.append(actRow);
+        bubblesBox.append(item);
+      }
+    }
+    profile.replaceChildren(intro, meters, bubblesBox);
     const mergeTimeline = (targetActor) => {
       const out = [];
       const seenIds = new Set();
@@ -619,6 +666,8 @@ function startLifePanel() {
     state = actor = null;
     note.value = '';
     picker.replaceChildren();
+    todayBox.replaceChildren();
+    todayBox.hidden = true;
     profile.replaceChildren();
     columns.hidden = retry.hidden = true;
     tick.textContent = progress.textContent = '';
