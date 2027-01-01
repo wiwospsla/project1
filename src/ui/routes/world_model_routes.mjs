@@ -31,6 +31,12 @@ import {
   buildNextProviderState,
   hasAuthorAuthorization,
 } from '../../core/module_runtime.mjs';
+import {
+  createBackboneRegistry,
+  resolveBackbone,
+  planBackbone,
+  applyBackbone,
+} from '../../core/backbone_contract.mjs';
 
 // ---- Phase C world-model helpers (pure; they read existing KV state only and never allocate a new ledger). ----
 const WM_POV_KINDS = new Set(['macro', 'ally', 'rival']);
@@ -212,6 +218,7 @@ function wmDecodePrompt(sim, proxy, pov) {
 // diag, sendJson, readBody }. Returns true when handled, false so the caller can continue routing.
 const WM_PROVIDER_KEY = PROVIDER_KEYS.world;
 const WM_RECEIPTS_KEY = 'world_module_receipts';
+const WM_BACKBONE_SCOPE = 'world_sim';
 const WM_DEFAULT_PROVIDER = { enabled: true, version: WORLD_MODULE_VERSION, providerId: 'studio.world', label: '内置世界沙盘引擎' };
 const wmProviderState = (getKv) => resolveCanonicalProviderState({
   canonical: getKv(WM_PROVIDER_KEY),
@@ -219,6 +226,98 @@ const wmProviderState = (getKv) => resolveCanonicalProviderState({
   defaults: WM_DEFAULT_PROVIDER,
 });
 const wmReceipts = (getKv) => ({ ...(getKv(WM_RECEIPTS_KEY) || {}) });
+const wmStableJson = (v) => JSON.stringify(v, (_, val) => {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return val;
+  return Object.fromEntries(Object.keys(val).sort().map((k) => [k, val[k]]));
+});
+const wmBackboneRegistry = (providerState = {}) => {
+  const ver = typeof providerState.version === 'string' && /^\d+\.\d+\.\d+$/.test(providerState.version)
+    ? providerState.version
+    : WORLD_MODULE_VERSION;
+  return createBackboneRegistry([{
+    id: providerState.providerId || WM_DEFAULT_PROVIDER.providerId,
+    version: ver,
+    enabled: providerState.enabled !== false,
+    readOnly: false,
+    observers: ['author', 'player', 'public', 'macro', 'ally', 'rival'],
+    reads: ['world.nodes', 'world.edges', 'world.tick', 'world.rules'],
+    writes: ['world.nodes', 'world.edges', 'world.rules', 'world.log'],
+    operations: ['upsert_edge', 'delete_edge', 'update_node_rule', 'add_node', 'inject_text'],
+  }]);
+};
+const resolveWmBackboneEnvelope = (sim, provider, { observer = 'author', nodeId = '', purpose = 'inspect' } = {}) => {
+  const safeObs = ['author', 'player', 'public', 'macro', 'ally', 'rival'].includes(observer) ? observer : 'player';
+  const target = (Array.isArray(sim?.nodes) ? sim.nodes : []).find((n) => n.id === nodeId) || sim?.nodes?.[0] || null;
+  const ref = { id: target?.id || nodeId || 'world', kind: target?.kind || 'world_graph' };
+  return resolveBackbone(wmBackboneRegistry(provider), {
+    providerId: provider.providerId || WM_DEFAULT_PROVIDER.providerId,
+    observer: safeObs,
+    scope: WM_BACKBONE_SCOPE,
+    ref,
+    purpose,
+  });
+};
+const buildWmBackbonePlan = (sim, provider, edit, { currentRev, previewTicks = 2, observer = 'author', seed = 'world-plan-v1' } = {}) => {
+  const resolved = resolveWmBackboneEnvelope(sim, provider, { observer, purpose: 'plan' });
+  if (!resolved.ok) return resolved;
+  const steps = Math.max(0, Math.min(8, Math.trunc(Number(previewTicks) || 0)));
+  return planBackbone(resolved, { edit, currentRev, previewTicks: steps }, {
+    ruleVersion: WORLD_MODULE_VERSION,
+    at: Number(sim?.tick) || 0,
+    seed: String(seed || 'world-plan-v1'),
+  });
+};
+const verifyWmBackbonePlan = (sim, provider, plan, { expectedSimRev = null, currentRev }) => {
+  const provId = provider.providerId || WM_DEFAULT_PROVIDER.providerId;
+  const provVer = provider.version || WORLD_MODULE_VERSION;
+  const curTick = Number(sim?.tick) || 0;
+  if (plan?.schema !== 'p1.backbone_plan.v1' || typeof plan?.planId !== 'string' || !plan.planId.trim()) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'invalid_plan_envelope' };
+  }
+  if (plan.providerId !== provId) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'provider_mismatch' };
+  }
+  if (plan.providerVersion !== provVer || plan.ruleVersion !== WORLD_MODULE_VERSION) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'version_mismatch' };
+  }
+  if (plan.scope !== WM_BACKBONE_SCOPE) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'scope_mismatch' };
+  }
+  if (plan.at !== curTick) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'base_rev_mismatch' };
+  }
+  if (typeof plan.seed !== 'string') {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'seed_invalid' };
+  }
+  const edit = plan?.input?.edit;
+  if (!edit || typeof edit !== 'object' || Array.isArray(edit)) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'invalid_plan_edit' };
+  }
+  const expected = expectedSimRev || plan?.input?.currentRev;
+  if (!expected || expected !== currentRev) {
+    return { ok: false, code: 'STALE_WORLD_REV', currentRev, expectedSimRev: expected };
+  }
+  const previewTicks = plan?.input?.previewTicks ?? 2;
+  const domainPlan = planWorldEdit(sim, edit, {
+    expectedSimRev: expected,
+    previewTicks,
+    observer: 'author',
+    providerState: provider,
+    seed: plan.seed,
+  });
+  if (!domainPlan.ok) return domainPlan;
+  const canonical = buildWmBackbonePlan(sim, provider, edit, {
+    currentRev,
+    previewTicks,
+    observer: 'author',
+    seed: plan.seed,
+  });
+  if (!canonical.ok) return canonical;
+  if (canonical.planId !== plan.planId || wmStableJson(canonical.plan) !== wmStableJson(plan)) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'canonical_plan_mismatch' };
+  }
+  return { ok: true, canonical, domainPlan, edit: canonical.plan.input.edit };
+};
 
 export async function handleWorldModelRoute({ method, pathname, request, response, ctx }) {
   if (!pathname.startsWith('/api/world-model/')) return false;
@@ -278,19 +377,28 @@ export async function handleWorldModelRoute({ method, pathname, request, respons
     const provider = wmProviderState(getKv);
     const rawCutoff = body?.knowledgeCutoff;
     const knowledgeCutoff = rawCutoff === undefined || rawCutoff === null ? Infinity : Number(rawCutoff);
+    const nodeId = String(body?.nodeId || '');
+    const observer = String(body?.observer || 'author');
+    const purpose = String(body?.purpose || 'inspect');
     const res = resolveWorldSubject(simCur, {
-      nodeId: String(body?.nodeId || ''),
-      observer: String(body?.observer || 'author'),
-      purpose: String(body?.purpose || 'inspect'),
+      nodeId,
+      observer,
+      purpose,
       providerState: provider,
       knowledgeCutoff,
       perceivedIds: Array.isArray(body?.perceivedIds) ? body.perceivedIds : [],
     });
+    const backbone = res.ok
+      ? resolveWmBackboneEnvelope(simCur, provider, { observer, nodeId: res.ref?.id || nodeId, purpose })
+      : undefined;
     const status = res.ok ? 200
       : (res.code === 'UNKNOWN_NODE' ? 404
         : (res.code === 'PROVIDER_DISABLED' ? 503
           : (res.code === 'PROVIDER_VERSION_MISMATCH' ? 409 : 400)));
-    sendJson(response, status, res);
+    sendJson(response, status, {
+      ...res,
+      ...(backbone?.ok ? { backbone } : {}),
+    });
     return true;
   }
 
@@ -298,18 +406,36 @@ export async function handleWorldModelRoute({ method, pathname, request, respons
     const body = await readBody(request);
     const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
     const provider = wmProviderState(getKv);
-    const res = planWorldEdit(simCur, body?.edit || {}, {
+    const observer = String(body?.observer || 'author');
+    const edit = body?.edit || {};
+    const previewTicks = body?.previewTicks ?? 2;
+    const seed = String(body?.seed || 'world-plan-v1');
+    const res = planWorldEdit(simCur, edit, {
       expectedSimRev: body?.expectedSimRev || null,
-      previewTicks: body?.previewTicks ?? 2,
-      observer: String(body?.observer || 'author'),
+      previewTicks,
+      observer,
       providerState: provider,
-      seed: String(body?.seed || 'world-plan-v1'),
+      seed,
     });
+    const bbPlan = res.ok
+      ? buildWmBackbonePlan(simCur, provider, edit, { currentRev: res.currentRev, previewTicks, observer, seed })
+      : null;
+    if (res.ok && !bbPlan?.ok) {
+      sendJson(response, 400, bbPlan);
+      return true;
+    }
     const status = res.ok ? 200
       : (res.code === 'PROVIDER_DISABLED' ? 503
         : (res.code === 'STALE_WORLD_REV' || res.code === 'PROVIDER_VERSION_MISMATCH' ? 409
           : (res.code === 'FORBIDDEN_OBSERVER' ? 403 : 400)));
-    sendJson(response, status, res);
+    sendJson(response, status, res.ok ? {
+      ...res,
+      planId: bbPlan.planId,
+      plan: bbPlan.plan,
+      backbonePlan: bbPlan.plan,
+      domainPlan: res.plan,
+      domainPlanId: res.planId,
+    } : res);
     return true;
   }
 
@@ -327,14 +453,86 @@ export async function handleWorldModelRoute({ method, pathname, request, respons
       });
       return true;
     }
-    const res = applyWorldPlan(simCur, {
-      plan: body?.plan || null,
-      commandId: String(body?.commandId || ''),
-      expectedSimRev: body?.expectedSimRev || null,
-      authorization: body.authorization,
-      receipts,
-      providerState: provider,
-    });
+    const incomingPlan = body?.plan || null;
+    const isBackbonePlan = incomingPlan?.schema === 'p1.backbone_plan.v1';
+    const commandId = String(body?.commandId || '').trim();
+    const priorReceipt = commandId && Object.hasOwn(receipts, commandId) ? receipts[commandId] : null;
+    const currentRev = worldSimRevision(simCur);
+    const expectedSimRev = body?.expectedSimRev || null;
+    let res;
+    if (isBackbonePlan) {
+      const gate = evaluateProviderGate(provider, WORLD_MODULE_VERSION, ['apply']);
+      if (!gate.ok) {
+        sendJson(response, gate.status, {
+          ok: false,
+          code: gate.code,
+          reason: gate.reason,
+          providerId: provider.providerId,
+          version: provider.version,
+          simRev: currentRev,
+        });
+        return true;
+      }
+      const backboneRes = applyBackbone({
+        plan: incomingPlan,
+        commandId,
+        targetVersion: expectedSimRev || incomingPlan?.input?.currentRev || currentRev,
+        authorization: body.authorization,
+        priorReceipt,
+      });
+      if (!backboneRes.ok) {
+        const st = backboneRes.code === 'COMMAND_CONFLICT' ? 409
+          : (backboneRes.code === 'AUTHORIZATION_REQUIRED' ? 403 : 400);
+        sendJson(response, st, { ...backboneRes, simRev: currentRev });
+        return true;
+      }
+      if (backboneRes.replayed) {
+        sendJson(response, 200, {
+          ok: true,
+          replayed: true,
+          receipt: backboneRes.receipt,
+          simRev: currentRev,
+        });
+        return true;
+      }
+      const verified = verifyWmBackbonePlan(simCur, provider, incomingPlan, {
+        expectedSimRev,
+        currentRev,
+      });
+      if (!verified.ok) {
+        const st = verified.code === 'PROVIDER_DISABLED' ? 503
+          : (['STALE_WORLD_REV', 'PLAN_TAMPERED', 'PROVIDER_VERSION_MISMATCH'].includes(verified.code) ? 409 : 400);
+        sendJson(response, st, { ...verified, simRev: currentRev });
+        return true;
+      }
+      res = applyWorldPlan(simCur, {
+        plan: verified.domainPlan.plan,
+        commandId,
+        expectedSimRev,
+        authorization: body.authorization,
+        receipts: {},
+        providerState: provider,
+      });
+      if (res.ok && !res.replayed) {
+        const receipt = Object.freeze({
+          ...res.receipt,
+          schema: 'p1.backbone_receipt.v1',
+          planId: verified.canonical.planId,
+          domainPlanId: verified.domainPlan.planId,
+          targetVersion: expectedSimRev || incomingPlan?.input?.currentRev || currentRev,
+        });
+        res = { ...res, receipt, receipts: { ...receipts, [commandId]: receipt } };
+      }
+    } else {
+      res = applyWorldPlan(simCur, {
+        plan: incomingPlan,
+        commandId,
+        expectedSimRev,
+        authorization: body.authorization,
+        receipts,
+        providerState: provider,
+      });
+    }
     if (res.ok && !res.replayed) {
       transaction(() => {
         setKv('world_sim_plus_state', res.sim);
@@ -347,7 +545,7 @@ export async function handleWorldModelRoute({ method, pathname, request, respons
     }
     const status = res.ok ? 200
       : (res.code === 'PROVIDER_DISABLED' ? 503
-        : (['STALE_WORLD_REV', 'COMMAND_CONFLICT', 'PROVIDER_VERSION_MISMATCH'].includes(res.code) ? 409
+        : (['STALE_WORLD_REV', 'COMMAND_CONFLICT', 'PROVIDER_VERSION_MISMATCH', 'PLAN_TAMPERED'].includes(res.code) ? 409
           : (res.code === 'AUTHORIZATION_REQUIRED' ? 403 : 400)));
     const reason = !res.ok && (res.code === 'PROVIDER_DISABLED' || res.code === 'PROVIDER_VERSION_MISMATCH')
       ? evaluateProviderGate(provider, WORLD_MODULE_VERSION, ['apply']).reason

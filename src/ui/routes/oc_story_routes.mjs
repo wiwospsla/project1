@@ -49,6 +49,12 @@ import {
   buildNextProviderState,
   hasAuthorAuthorization,
 } from '../../core/module_runtime.mjs';
+import {
+  createBackboneRegistry,
+  resolveBackbone,
+  planBackbone,
+  applyBackbone,
+} from '../../core/backbone_contract.mjs';
 
 // Story-process, world-sim and OC-sim routes (/api/story-process/*, /api/sim/*, /api/oc-sim/*).
 // ctx: { sendJson, readBody, getKv, setKv, getOcGraph, transaction }.
@@ -89,6 +95,94 @@ const worldProviderStateForSim = (getKv) => resolveCanonicalProviderState({
 const activeProjectId = (getKv) => {
   const id = getKv('rp_projects_index')?.activeId;
   return typeof id === 'string' && id ? id : 'default';
+};
+const OC_BACKBONE_SCOPE = 'oc_mind_graph';
+const ocStableJson = (v) => JSON.stringify(v, (_, val) => {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return val;
+  return Object.fromEntries(Object.keys(val).sort().map((k) => [k, val[k]]));
+});
+const ocBackboneRegistry = (providerState = {}) => {
+  const ver = typeof providerState.version === 'string' && /^\d+\.\d+\.\d+$/.test(providerState.version)
+    ? providerState.version
+    : OC_MIND_MODULE_VERSION;
+  return createBackboneRegistry([{
+    id: providerState.providerId || OC_DEFAULT_PROVIDER.providerId,
+    version: ver,
+    enabled: providerState.enabled !== false,
+    readOnly: false,
+    observers: ['author', 'player', 'public', 'ally', 'rival'],
+    reads: ['oc.nodes', 'oc.edges', 'oc.beliefs', 'oc.values'],
+    writes: ['oc.nodes', 'oc.edges', 'oc.beliefs', 'oc.values', 'oc.tick'],
+    operations: ['move_node', 'update_node', 'upsert_edge', 'delete_edge'],
+  }]);
+};
+const resolveOcBackboneEnvelope = (graph, provider, { observer = 'author', nodeId = '', purpose = 'inspect' } = {}) => {
+  const safeObs = ['author', 'player', 'public', 'ally', 'rival'].includes(observer) ? observer : 'player';
+  const ref = { id: nodeId || graph?.preset || 'dsmp_s2', kind: nodeId ? 'oc_node' : 'oc_graph' };
+  return resolveBackbone(ocBackboneRegistry(provider), {
+    providerId: provider.providerId || OC_DEFAULT_PROVIDER.providerId,
+    observer: safeObs,
+    scope: OC_BACKBONE_SCOPE,
+    ref,
+    purpose,
+  });
+};
+const buildOcBackbonePlan = (graph, provider, patch, { currentRev, observer = 'author', seed = 'oc-plan-v1' } = {}) => {
+  const resolved = resolveOcBackboneEnvelope(graph, provider, { observer, purpose: 'plan' });
+  if (!resolved.ok) return resolved;
+  return planBackbone(resolved, { patch, currentRev }, {
+    ruleVersion: OC_MIND_MODULE_VERSION,
+    at: Number(graph?.tick) || 0,
+    seed: String(seed || 'oc-plan-v1'),
+  });
+};
+const verifyOcBackbonePlan = (graph, provider, plan, { expectedOcRev = null, currentRev }) => {
+  const provId = provider.providerId || OC_DEFAULT_PROVIDER.providerId;
+  const provVer = provider.version || OC_MIND_MODULE_VERSION;
+  const curTick = Number(graph?.tick) || 0;
+  if (plan?.schema !== 'p1.backbone_plan.v1' || typeof plan?.planId !== 'string' || !plan.planId.trim()) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'invalid_plan_envelope' };
+  }
+  if (plan.providerId !== provId) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'provider_mismatch' };
+  }
+  if (plan.providerVersion !== provVer || plan.ruleVersion !== OC_MIND_MODULE_VERSION) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'version_mismatch' };
+  }
+  if (plan.scope !== OC_BACKBONE_SCOPE) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'scope_mismatch' };
+  }
+  if (plan.at !== curTick) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'base_rev_mismatch' };
+  }
+  if (typeof plan.seed !== 'string') {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'seed_invalid' };
+  }
+  const patch = plan?.input?.patch;
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'invalid_plan_patch' };
+  }
+  const expected = expectedOcRev || plan?.input?.currentRev;
+  if (expected && expected !== currentRev) {
+    return { ok: false, code: 'STALE_OC_GRAPH', currentRev, expectedOcRev: expected };
+  }
+  const domainPlan = planOcEdit(graph, patch, {
+    expectedOcRev: expected || null,
+    observer: 'author',
+    providerState: provider,
+    seed: plan.seed,
+  });
+  if (!domainPlan.ok) return domainPlan;
+  const canonical = buildOcBackbonePlan(graph, provider, patch, {
+    currentRev,
+    observer: 'author',
+    seed: plan.seed,
+  });
+  if (!canonical.ok) return canonical;
+  if (canonical.planId !== plan.planId || ocStableJson(canonical.plan) !== ocStableJson(plan)) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'canonical_plan_mismatch' };
+  }
+  return { ok: true, canonical, domainPlan, patch: canonical.plan.input.patch };
 };
 const storyPreset = (getKv) => getKv('rp_mainline_state')?.preset || 'windblume';
 const storyReceiptKey = (projectId, commandId) => JSON.stringify(['story-process-receipt-v1', projectId, commandId]);
@@ -146,45 +240,72 @@ export async function handleOcStoryRoute({ method, pathname, request, response, 
     const body = await readBody(request);
     const graph = getOcGraph();
     const provider = ocProviderState(getKv);
+    const observer = String(body?.observer || 'author');
+    const nodeId = String(body?.nodeId || '');
+    const purpose = String(body?.purpose || 'inspect');
     const res = resolveOcSubject(graph, {
-      nodeId: String(body?.nodeId || ''),
-      observer: String(body?.observer || 'author'),
-      purpose: String(body?.purpose || 'inspect'),
+      nodeId,
+      observer,
+      purpose,
       providerState: provider,
     });
+    const backbone = res.ok
+      ? resolveOcBackboneEnvelope(graph, provider, { observer, nodeId: res.ref?.id || nodeId, purpose })
+      : undefined;
     const status = res.ok ? 200
       : (res.code === 'UNKNOWN_NODE' ? 404
         : (res.code === 'PROVIDER_DISABLED' ? 503
           : (res.code === 'PROVIDER_VERSION_MISMATCH' ? 409 : 400)));
-    return sendJson(response, status, { ...res, ocGraphRev: res.ocRev, ocRev: ocRevision(graph) });
+    return sendJson(response, status, {
+      ...res,
+      ...(backbone?.ok ? { backbone } : {}),
+      ocGraphRev: res.ocRev,
+      ocRev: ocRevision(graph),
+    });
   }
 
   if (method === 'POST' && pathname === '/api/oc-sim/plan') {
     const body = await readBody(request);
     const graph = getOcGraph();
     const provider = ocProviderState(getKv);
+    const observer = String(body?.observer || 'author');
+    const patch = body?.patch || {};
     if (body?.linkedActorId !== undefined) {
       const studio = getKv('unified_studio_state');
       const cards = Object.values(studio?.actors || {});
       const actor = cards.find((a) => a.id === body.linkedActorId);
       const link = matchIdentity(actor, cards, graph.nodes.filter((n) => n.kind === 'oc'), { requireId: true });
-      const patch = body?.patch || {};
       const targetNodeId = patch.op === 'upsert_edge' ? patch.from : patch.nodeId;
       if (!link || link.id !== targetNodeId || body.expectedRev !== (studio?.studioRev || 0)) {
         return sendJson(response, 409, { ok: false, code: 'STALE_OC_BINDING', ocGraphRev: ocGraphRevision(graph) });
       }
     }
-    const res = planOcEdit(graph, body?.patch || {}, {
+    const seed = String(body?.seed || 'oc-plan-v1');
+    const res = planOcEdit(graph, patch, {
       expectedOcRev: body?.expectedOcGraphRev || null,
-      observer: String(body?.observer || 'author'),
+      observer,
       providerState: provider,
-      seed: String(body?.seed || 'oc-plan-v1'),
+      seed,
     });
+    const bbPlan = res.ok
+      ? buildOcBackbonePlan(graph, provider, patch, { currentRev: res.currentRev, observer, seed })
+      : null;
+    if (res.ok && !bbPlan?.ok) {
+      return sendJson(response, 400, { ...bbPlan, ocRev: ocRevision(graph) });
+    }
     const status = res.ok ? 200
       : (res.code === 'PROVIDER_DISABLED' ? 503
         : (res.code === 'STALE_OC_GRAPH' || res.code === 'PROVIDER_VERSION_MISMATCH' ? 409
           : (res.code === 'FORBIDDEN_OBSERVER' ? 403 : 400)));
-    return sendJson(response, status, { ...res, ocRev: ocRevision(graph) });
+    return sendJson(response, status, res.ok ? {
+      ...res,
+      planId: bbPlan.planId,
+      plan: bbPlan.plan,
+      backbonePlan: bbPlan.plan,
+      domainPlan: res.plan,
+      domainPlanId: res.planId,
+      ocRev: ocRevision(graph),
+    } : { ...res, ocRev: ocRevision(graph) });
   }
 
   if (method === 'POST' && pathname === '/api/oc-sim/apply') {
@@ -200,25 +321,94 @@ export async function handleOcStoryRoute({ method, pathname, request, response, 
         ocGraphRev: ocGraphRevision(graph),
       });
     }
+    const incomingPlan = body?.plan || null;
+    const isBackbonePlan = incomingPlan?.schema === 'p1.backbone_plan.v1';
+    const commandId = String(body?.commandId || '').trim();
+    const priorReceipt = commandId && Object.hasOwn(receipts, commandId) ? receipts[commandId] : null;
+    const patchForBinding = (isBackbonePlan ? incomingPlan?.input?.patch : incomingPlan?.patch) || {};
     if (body?.linkedActorId !== undefined) {
       const studio = getKv('unified_studio_state');
       const cards = Object.values(studio?.actors || {});
       const actor = cards.find((a) => a.id === body.linkedActorId);
       const link = matchIdentity(actor, cards, graph.nodes.filter((n) => n.kind === 'oc'), { requireId: true });
-      const patch = body?.plan?.patch || {};
-      const targetNodeId = patch.op === 'upsert_edge' ? patch.from : patch.nodeId;
+      const targetNodeId = patchForBinding.op === 'upsert_edge' ? patchForBinding.from : patchForBinding.nodeId;
       if (!link || link.id !== targetNodeId || body.expectedRev !== (studio?.studioRev || 0)) {
         return sendJson(response, 409, { ok: false, code: 'STALE_OC_BINDING', ocGraphRev: ocGraphRevision(graph) });
       }
     }
-    const res = applyOcPlan(graph, {
-      plan: body?.plan || null,
-      commandId: String(body?.commandId || ''),
-      expectedOcRev: body?.expectedOcGraphRev || null,
-      authorization: body.authorization,
-      receipts,
-      providerState: provider,
-    });
+    const currentRev = ocGraphRevision(graph);
+    const expectedOcRev = body?.expectedOcGraphRev || null;
+    let res;
+    if (isBackbonePlan) {
+      const gate = evaluateProviderGate(provider, OC_MIND_MODULE_VERSION, ['apply']);
+      if (!gate.ok) {
+        return sendJson(response, gate.status, {
+          ok: false,
+          code: gate.code,
+          reason: gate.reason,
+          providerId: provider.providerId,
+          version: provider.version,
+          ocGraphRev: currentRev,
+        });
+      }
+      const backboneRes = applyBackbone({
+        plan: incomingPlan,
+        commandId,
+        targetVersion: expectedOcRev || incomingPlan?.input?.currentRev || currentRev,
+        authorization: body.authorization,
+        priorReceipt,
+      });
+      if (!backboneRes.ok) {
+        const st = backboneRes.code === 'COMMAND_CONFLICT' ? 409
+          : (backboneRes.code === 'AUTHORIZATION_REQUIRED' ? 403 : 400);
+        return sendJson(response, st, { ...backboneRes, ocGraphRev: currentRev });
+      }
+      if (backboneRes.replayed) {
+        return sendJson(response, 200, {
+          ok: true,
+          replayed: true,
+          receipt: backboneRes.receipt,
+          ocGraphRev: currentRev,
+          ocRev: ocRevision(graph),
+        });
+      }
+      const verified = verifyOcBackbonePlan(graph, provider, incomingPlan, {
+        expectedOcRev,
+        currentRev,
+      });
+      if (!verified.ok) {
+        const st = verified.code === 'PROVIDER_DISABLED' ? 503
+          : (['STALE_OC_GRAPH', 'PLAN_TAMPERED', 'PROVIDER_VERSION_MISMATCH'].includes(verified.code) ? 409 : 400);
+        return sendJson(response, st, { ...verified, ocGraphRev: currentRev });
+      }
+      res = applyOcPlan(graph, {
+        plan: verified.domainPlan.plan,
+        commandId,
+        expectedOcRev,
+        authorization: body.authorization,
+        receipts: {},
+        providerState: provider,
+      });
+      if (res.ok && !res.replayed) {
+        const receipt = Object.freeze({
+          ...res.receipt,
+          schema: 'p1.backbone_receipt.v1',
+          planId: verified.canonical.planId,
+          domainPlanId: verified.domainPlan.planId,
+          targetVersion: expectedOcRev || incomingPlan?.input?.currentRev || currentRev,
+        });
+        res = { ...res, receipt, receipts: { ...receipts, [commandId]: receipt } };
+      }
+    } else {
+      res = applyOcPlan(graph, {
+        plan: incomingPlan,
+        commandId,
+        expectedOcRev,
+        authorization: body.authorization,
+        receipts,
+        providerState: provider,
+      });
+    }
     if (res.ok && !res.replayed) {
       const persist = () => {
         setKv('oc_mind_graph_state', res.graph);
@@ -229,7 +419,7 @@ export async function handleOcStoryRoute({ method, pathname, request, response, 
     }
     const status = res.ok ? 200
       : (res.code === 'PROVIDER_DISABLED' ? 503
-        : (['STALE_OC_GRAPH', 'COMMAND_CONFLICT', 'PROVIDER_VERSION_MISMATCH'].includes(res.code) ? 409
+        : (['STALE_OC_GRAPH', 'COMMAND_CONFLICT', 'PROVIDER_VERSION_MISMATCH', 'PLAN_TAMPERED'].includes(res.code) ? 409
           : (res.code === 'AUTHORIZATION_REQUIRED' ? 403 : 400)));
     const reason = !res.ok && (res.code === 'PROVIDER_DISABLED' || res.code === 'PROVIDER_VERSION_MISMATCH')
       ? evaluateProviderGate(provider, OC_MIND_MODULE_VERSION, ['apply']).reason
