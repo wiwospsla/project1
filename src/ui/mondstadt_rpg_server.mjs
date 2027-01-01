@@ -92,6 +92,7 @@ const DEFAULT_WAL_LIMIT_BYTES = 16 * 1024 * 1024;
 const DEFAULT_WAL_CHECKPOINT_INTERVAL_MS = 5 * 60 * 1000;
 const DEFAULT_WAL_CHECKPOINT_WRITES = 200;
 const DEFAULT_WAL_CHECKPOINT_THRESHOLD_BYTES = 1024 * 1024;
+const DEFAULT_WAL_RETRY = { max: 5, baseMs: 1000, healthCooldownMs: 60 * 1000 };
 
 const defaultConfig = {
   uiMode: 'rpg_theater',
@@ -310,53 +311,71 @@ export function createMondstadtRpgServer({
     : (msg) => console.warn(msg);
   const walSetInterval = typeof walOptions.setIntervalFn === 'function' ? walOptions.setIntervalFn : setInterval;
   const walClearInterval = typeof walOptions.clearIntervalFn === 'function' ? walOptions.clearIntervalFn : clearInterval;
+  const walSetTimeout = typeof walOptions.setTimeoutFn === 'function' ? walOptions.setTimeoutFn : setTimeout;
+  const walClearTimeout = typeof walOptions.clearTimeoutFn === 'function' ? walOptions.clearTimeoutFn : clearTimeout;
+  const walAutoCp = typeof walOptions.autoCheckpointFn === 'function' ? walOptions.autoCheckpointFn : maybeAutoCheckpoint;
+  const intOpt = (v, fb) => (Number.isFinite(v) && v >= 0 ? Math.trunc(v) : fb);
+  const walRetryMax = intOpt(walOptions.startupRetryMax, DEFAULT_WAL_RETRY.max);
+  const walRetryBaseMs = intOpt(walOptions.startupRetryBaseMs, DEFAULT_WAL_RETRY.baseMs);
+  const walHealthCooldownMs = intOpt(walOptions.healthRetryCooldownMs, DEFAULT_WAL_RETRY.healthCooldownMs);
   let walWritesSinceCheckpoint = 0;
-  let walCheckpointTimer = null;
-  let walStopped = false;
-  let lastWalWarnedOverLimit = false;
+  let walCheckpointTimer = null, walRetryTimer = null, walStopped = false, lastWalWarnedOverLimit = false;
+  let lastWalSuccessAt = 0, lastWalHealthAttemptAt = 0, walStartupRetries = 0;
   function readWalBytes() {
     if (dbPath === ':memory:') return 0;
-    try {
-      return statSync(`${dbPath}-wal`).size;
-    } catch {
-      return 0;
-    }
+    try { return statSync(`${dbPath}-wal`).size; } catch { return 0; }
   }
   function checkWalAlert(bytes, source = 'health') {
     const overLimit = bytes > walLimitBytes;
     if (overLimit && !lastWalWarnedOverLimit) {
-      walLogWarn(
-        `[WAL_ALERT] source=${source} walBytes=${bytes} limitBytes=${walLimitBytes} db=${basename(String(dbPath))}`
-      );
+      walLogWarn(`[WAL_ALERT] source=${source} walBytes=${bytes} limitBytes=${walLimitBytes} db=${basename(String(dbPath))}`);
     }
     lastWalWarnedOverLimit = overLimit;
     return overLimit;
   }
+  function clearWalRetryTimer() {
+    if (walRetryTimer !== null) { walClearTimeout(walRetryTimer); walRetryTimer = null; }
+  }
+  function needsWalRetry(res) {
+    if (!res) return false;
+    const after = Number.isFinite(res.walBytesAfter) ? res.walBytesAfter : readWalBytes();
+    return Number(res.checkpoint?.busy ?? 0) > 0 || (walCheckpointThresholdBytes > 0 && after > walCheckpointThresholdBytes);
+  }
   function runAutoCheckpoint(reason = 'periodic') {
     if (walStopped || dbPath === ':memory:') return null;
     try {
-      const res = maybeAutoCheckpoint(db, dbPath, { thresholdBytes: walCheckpointThresholdBytes, mode: 'TRUNCATE' });
-      if (res?.ran) walWritesSinceCheckpoint = 0;
+      const res = walAutoCp(db, dbPath, { thresholdBytes: walCheckpointThresholdBytes, mode: 'TRUNCATE' });
+      const busy = Number(res?.checkpoint?.busy ?? 0);
+      if (res?.ran && !busy) { walWritesSinceCheckpoint = 0; lastWalSuccessAt = Date.now(); }
+      if (!needsWalRetry(res)) clearWalRetryTimer();
       checkWalAlert(res?.walBytesAfter ?? readWalBytes(), reason);
       return res;
-    } catch {
-      return null;
-    }
+    } catch { return null; }
+  }
+  function scheduleStartupRetry(res) {
+    if (walStopped || dbPath === ':memory:' || walRetryTimer !== null) return;
+    if (!needsWalRetry(res) || walStartupRetries >= walRetryMax) return;
+    const delayMs = walRetryBaseMs * (2 ** walStartupRetries++);
+    walRetryTimer = walSetTimeout(() => {
+      walRetryTimer = null;
+      if (walStopped) return;
+      const nextRes = runAutoCheckpoint(`startup_retry_${walStartupRetries}`);
+      if (nextRes) autoCpRes = nextRes;
+      scheduleStartupRetry(nextRes);
+    }, delayMs);
+    walRetryTimer?.unref?.();
   }
   let autoCpRes = runAutoCheckpoint('startup');
+  scheduleStartupRetry(autoCpRes);
   function startWalTimer() {
     if (walStopped || walCheckpointTimer !== null || dbPath === ':memory:' || walCheckpointIntervalMs <= 0) return;
-    walCheckpointTimer = walSetInterval(() => {
-      runAutoCheckpoint('interval');
-    }, walCheckpointIntervalMs);
+    walCheckpointTimer = walSetInterval(() => { runAutoCheckpoint('interval'); }, walCheckpointIntervalMs);
     walCheckpointTimer?.unref?.();
   }
   function stopWalTimer() {
     walStopped = true;
-    if (walCheckpointTimer !== null) {
-      walClearInterval(walCheckpointTimer);
-      walCheckpointTimer = null;
-    }
+    clearWalRetryTimer();
+    if (walCheckpointTimer !== null) { walClearInterval(walCheckpointTimer); walCheckpointTimer = null; }
   }
   startWalTimer();
   db.exec('CREATE TABLE IF NOT EXISTS rp_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);');
@@ -625,7 +644,15 @@ export function createMondstadtRpgServer({
     } catch (error) {
       integrity = `error: ${String(error?.message ?? error).slice(0, 120)}`;
     }
-    const walBytes = readWalBytes();
+    let walBytes = readWalBytes();
+    if (walBytes > walLimitBytes && !walStopped && dbPath !== ':memory:') {
+      const now = Date.now();
+      if (now - lastWalSuccessAt >= walHealthCooldownMs && now - lastWalHealthAttemptAt >= walHealthCooldownMs) {
+        lastWalHealthAttemptAt = now;
+        runAutoCheckpoint('health_fallback');
+        walBytes = readWalBytes();
+      }
+    }
     const walOverLimit = checkWalAlert(walBytes, 'health');
     let version = 'unknown';
     try {
