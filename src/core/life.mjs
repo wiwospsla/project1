@@ -6,6 +6,7 @@ import { matchIdentity, actorBinding } from './actor_identity.mjs';
 import { resolveDuty, reviewDuty } from './world_norms.mjs';
 import { projectGameletEvent } from './gamelet_event_projection.mjs';
 import { resolveOcSubject, OC_MIND_MODULE_VERSION } from './oc_mind_engine.mjs';
+import { collectActorBubbles, buildTodayView } from './life_bubbles.mjs';
 
 function dutyActor(card,context) {
   if (!context?.rp || (context.rp.preset || 'windblume')!=='windblume') return null;
@@ -947,7 +948,7 @@ export function lifeSnapshot(s, rp, sim, options = {}) {
       rp,
       cards,
     });
-    return { id:a.id, name:a.name, role:a.archetype || n?.role || '', location:scene?.name || '尚未入场',
+    const actorSnap = { id:a.id, name:a.name, role:a.archetype || n?.role || '', location:scene?.name || '尚未入场',
       sceneId:scene?.id || null,
       activity:a.life?.activity || '自由活动', reason:a.life?.reason || '还没有安排', plan:a.life?.plan || 'auto',
       practice:a.life?.practice || 0, lifeLog:a.life?.log || [], timeline, timelineTotal:timeline.length,
@@ -1014,8 +1015,19 @@ export function lifeSnapshot(s, rp, sim, options = {}) {
             + `&returnTo=${encodeURIComponent('/oc-gallery?actorId=' + encodeURIComponent(a.id))}`,
       },
     };
+    actorSnap.bubbles = collectActorBubbles(actorSnap, { waiting: waitingFor(s) });
+    return actorSnap;
   });
-  return { ok:true, actors, companionId, tick:s.tick, worldTick, lifeTick, currentSlot, turn:rp?.turn??0, waiting:waitingFor(s),
+  const waiting = waitingFor(s);
+  const today = buildTodayView(actors, {
+    lifeTick,
+    slot: currentSlot,
+    slotForLifeTick,
+    slotLabels: DAY_SLOT_LABELS,
+    waiting,
+  });
+  return { ok:true, actors, companionId, tick:s.tick, worldTick, lifeTick, currentSlot, turn:rp?.turn??0, waiting,
+    today,
     preset, personal:true, canCancel:true,
     providers: {
       world: worldDisabled ? 'disabled' : 'active',
