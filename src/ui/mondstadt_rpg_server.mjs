@@ -88,6 +88,10 @@ const ROOT = resolve(dirname(FILE), '..', '..');
 const STATIC = join(dirname(FILE), 'static');
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_ASSET_BYTES = 2 * 1024 * 1024;
+const DEFAULT_WAL_LIMIT_BYTES = 16 * 1024 * 1024;
+const DEFAULT_WAL_CHECKPOINT_INTERVAL_MS = 5 * 60 * 1000;
+const DEFAULT_WAL_CHECKPOINT_WRITES = 200;
+const DEFAULT_WAL_CHECKPOINT_THRESHOLD_BYTES = 1024 * 1024;
 
 const defaultConfig = {
   uiMode: 'rpg_theater',
@@ -253,7 +257,8 @@ export function createMondstadtRpgServer({
   dataPath = resolve(ROOT, 'data', 'user_data.json'),
   dbPath = resolve(ROOT, 'data', 'rp_store.sqlite'),
   assetsDir = resolve(ROOT, 'assets'),
-  lifeTestInterval, imageGenerator, sessionOptions = {}
+  lifeTestInterval, imageGenerator, sessionOptions = {},
+  walOptions = {}
 } = {}) {
   const generateArt = artHandler(process.env.P1_IMAGE_ADAPTER,imageGenerator);
   const session = createMondstadtSession(sessionOptions);
@@ -288,12 +293,72 @@ export function createMondstadtRpgServer({
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA wal_autocheckpoint = 200;');
   db.exec('PRAGMA journal_size_limit = 8388608;');
-  let autoCpRes = null;
-  try {
-    autoCpRes = maybeAutoCheckpoint(db, dbPath, { thresholdBytes: 1024 * 1024, mode: 'TRUNCATE' });
-  } catch {
-    autoCpRes = null;
+  const walLimitBytes = Number.isFinite(walOptions.limitBytes) && walOptions.limitBytes > 0
+    ? Math.trunc(walOptions.limitBytes)
+    : DEFAULT_WAL_LIMIT_BYTES;
+  const walCheckpointThresholdBytes = Number.isFinite(walOptions.thresholdBytes) && walOptions.thresholdBytes >= 0
+    ? Math.trunc(walOptions.thresholdBytes)
+    : DEFAULT_WAL_CHECKPOINT_THRESHOLD_BYTES;
+  const walCheckpointWrites = Number.isFinite(walOptions.checkpointEveryWrites) && walOptions.checkpointEveryWrites > 0
+    ? Math.trunc(walOptions.checkpointEveryWrites)
+    : DEFAULT_WAL_CHECKPOINT_WRITES;
+  const walCheckpointIntervalMs = Number.isFinite(walOptions.checkpointIntervalMs) && walOptions.checkpointIntervalMs >= 0
+    ? Math.trunc(walOptions.checkpointIntervalMs)
+    : DEFAULT_WAL_CHECKPOINT_INTERVAL_MS;
+  const walLogWarn = typeof walOptions.onWarn === 'function'
+    ? walOptions.onWarn
+    : (msg) => console.warn(msg);
+  const walSetInterval = typeof walOptions.setIntervalFn === 'function' ? walOptions.setIntervalFn : setInterval;
+  const walClearInterval = typeof walOptions.clearIntervalFn === 'function' ? walOptions.clearIntervalFn : clearInterval;
+  let walWritesSinceCheckpoint = 0;
+  let walCheckpointTimer = null;
+  let walStopped = false;
+  let lastWalWarnedOverLimit = false;
+  function readWalBytes() {
+    if (dbPath === ':memory:') return 0;
+    try {
+      return statSync(`${dbPath}-wal`).size;
+    } catch {
+      return 0;
+    }
   }
+  function checkWalAlert(bytes, source = 'health') {
+    const overLimit = bytes > walLimitBytes;
+    if (overLimit && !lastWalWarnedOverLimit) {
+      walLogWarn(
+        `[WAL_ALERT] source=${source} walBytes=${bytes} limitBytes=${walLimitBytes} db=${basename(String(dbPath))}`
+      );
+    }
+    lastWalWarnedOverLimit = overLimit;
+    return overLimit;
+  }
+  function runAutoCheckpoint(reason = 'periodic') {
+    if (walStopped || dbPath === ':memory:') return null;
+    try {
+      const res = maybeAutoCheckpoint(db, dbPath, { thresholdBytes: walCheckpointThresholdBytes, mode: 'TRUNCATE' });
+      if (res?.ran) walWritesSinceCheckpoint = 0;
+      checkWalAlert(res?.walBytesAfter ?? readWalBytes(), reason);
+      return res;
+    } catch {
+      return null;
+    }
+  }
+  let autoCpRes = runAutoCheckpoint('startup');
+  function startWalTimer() {
+    if (walStopped || walCheckpointTimer !== null || dbPath === ':memory:' || walCheckpointIntervalMs <= 0) return;
+    walCheckpointTimer = walSetInterval(() => {
+      runAutoCheckpoint('interval');
+    }, walCheckpointIntervalMs);
+    walCheckpointTimer?.unref?.();
+  }
+  function stopWalTimer() {
+    walStopped = true;
+    if (walCheckpointTimer !== null) {
+      walClearInterval(walCheckpointTimer);
+      walCheckpointTimer = null;
+    }
+  }
+  startWalTimer();
   db.exec('CREATE TABLE IF NOT EXISTS rp_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);');
   db.exec(`
     CREATE TABLE IF NOT EXISTS uploaded_assets (
@@ -338,6 +403,11 @@ export function createMondstadtRpgServer({
     if (rpDomains.has(key)) {
       runtimeVersion++;
       upsertKv.run('rp_undo_revision', 'null');
+    }
+    walWritesSinceCheckpoint += 1;
+    if (walWritesSinceCheckpoint >= walCheckpointWrites) {
+      walWritesSinceCheckpoint = 0;
+      runAutoCheckpoint('writes');
     }
   }
 
@@ -555,12 +625,8 @@ export function createMondstadtRpgServer({
     } catch (error) {
       integrity = `error: ${String(error?.message ?? error).slice(0, 120)}`;
     }
-    let walBytes = 0;
-    try {
-      if (dbPath !== ':memory:') walBytes = statSync(`${dbPath}-wal`).size;
-    } catch {
-      walBytes = 0;
-    }
+    const walBytes = readWalBytes();
+    const walOverLimit = checkWalAlert(walBytes, 'health');
     let version = 'unknown';
     try {
       version = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')).version;
@@ -575,7 +641,15 @@ export function createMondstadtRpgServer({
       uptimeSec: Math.round((Date.now() - startedAt) / 1000),
       nodeVersion: process.version,
       pid: process.pid,
-      db: { path: dbPath, integrity, walBytes, tables, walAutocheckpoint: 200, autoCheckpointRan: Boolean(autoCpRes?.ran) },
+      db: {
+        path: dbPath,
+        integrity,
+        walBytes,
+        walOverLimit,
+        tables,
+        walAutocheckpoint: 200,
+        autoCheckpointRan: Boolean(autoCpRes?.ran),
+      },
       llm: { configured: Boolean(key && base), baseUrlPresent: Boolean(base), model: process.env.P1_LLM_MODEL || '' },
       routes: { safeMode: process.env.P1_SAFE_MODE === '1' },
       backupsCount: listSqliteBackups(backupDir).length
@@ -1088,6 +1162,7 @@ export function createMondstadtRpgServer({
     },
     stop() {
       if (stopPromise) return stopPromise;
+      stopWalTimer();
       life.stop();
       stopPromise = new Promise((resolveStop, reject) => {
         function finish(error) {

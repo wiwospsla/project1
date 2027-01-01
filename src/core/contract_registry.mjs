@@ -69,8 +69,40 @@ export function validateContractEnvelope(schemaId, payload) {
   return { ok: errors.length === 0, errors };
 }
 
+// Built-in schema migration steps keyed by schema id.
+export const SCHEMA_MIGRATIONS = Object.freeze({
+  'p1.style_selection.v1': Object.freeze([
+    Object.freeze({
+      from: 0,
+      to: 1,
+      up(doc) {
+        const next = { ...doc };
+        const projectId = typeof next.projectId === 'string' && next.projectId.trim()
+          ? next.projectId
+          : 'default';
+        const scopeId = typeof next.scopeId === 'string' && next.scopeId.trim()
+          ? next.scopeId
+          : projectId;
+        const rev = Number.isInteger(next.rev) && next.rev >= 0 ? next.rev : 0;
+        const packs = Array.isArray(next.packs) ? next.packs : [];
+        const history = Array.isArray(next.history) ? next.history : [];
+        return {
+          ...next,
+          schema: 'p1.style_selection.v1',
+          version: 1,
+          projectId,
+          scopeId,
+          rev,
+          packs,
+          history,
+        };
+      },
+    }),
+  ]),
+});
+
 // migrations: [{ from: n, to: n + 1, up: (doc) => doc }]; target is the registered contract version.
-export function runSchemaMigrations(doc, schemaId, migrations = []) {
+export function runSchemaMigrations(doc, schemaId, migrations) {
   const fail = (from, to, error) => ({ ok: false, fromVersion: from, toVersion: to, migrated: false, doc, error });
   const contract = BY_ID.get(schemaId);
   if (!contract) return fail(null, null, 'unknown_schema');
@@ -79,10 +111,13 @@ export function runSchemaMigrations(doc, schemaId, migrations = []) {
   if (!Number.isInteger(from)) return fail(null, contract.version, 'version_missing');
   const target = contract.version;
   if (from > target) return fail(from, target, 'version_from_future');
+  const steps = Array.isArray(migrations)
+    ? migrations
+    : (Object.hasOwn(SCHEMA_MIGRATIONS, schemaId) ? SCHEMA_MIGRATIONS[schemaId] : []);
   let cur = doc;
   let v = from;
   while (v < target) {
-    const step = (Array.isArray(migrations) ? migrations : []).find((m) => m && m.from === v && typeof m.up === 'function');
+    const step = steps.find((m) => m && m.from === v && typeof m.up === 'function');
     if (!step) return fail(from, target, `missing_migration_${v}`);
     let next;
     try {

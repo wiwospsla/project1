@@ -35,6 +35,112 @@ import {
 export const FILM_EXPORT_SCHEMA = 'p1.public_film.v1';
 export const FILM_EXPORT_FORMAT = 'html_offline';
 
+export const PUBLIC_FILM_ALLOWED_KEYS = Object.freeze([
+  'schema',
+  'format',
+  'title',
+  'credit',
+  'endText',
+  'aspect',
+  'width',
+  'height',
+  'aspectPresetId',
+  'exportedAt',
+  'mode',
+  'style',
+  'duration',
+  'shots',
+  'tracks',
+  'clips',
+  'titleDuration',
+  'endDuration',
+  'contentDuration',
+  'hasAudio',
+  'audioPolicy',
+]);
+
+export const PUBLIC_FILM_SHOT_ALLOWED_KEYS = Object.freeze([
+  'id',
+  'end',
+  'duration',
+  'refs',
+  'sound',
+  'wait',
+  'speaker',
+  'caption',
+  'camera',
+  'transition',
+  'motion',
+  'subtitleMode',
+]);
+
+export const PUBLIC_FILM_TRACK_ALLOWED_KEYS = Object.freeze([
+  'id',
+  'kind',
+  'order',
+]);
+
+export const PUBLIC_FILM_CLIP_ALLOWED_KEYS = Object.freeze([
+  'id',
+  'trackId',
+  'kind',
+  'start',
+  'sourceOffset',
+  'duration',
+  'zIndex',
+  'ref',
+  'speaker',
+  'text',
+  'subtitleMode',
+  'camera',
+  'transition',
+  'motion',
+]);
+
+const PUBLIC_FILM_ALLOWED_KEY_SET = new Set(PUBLIC_FILM_ALLOWED_KEYS);
+const PUBLIC_FILM_SHOT_ALLOWED_KEY_SET = new Set(PUBLIC_FILM_SHOT_ALLOWED_KEYS);
+const PUBLIC_FILM_TRACK_ALLOWED_KEY_SET = new Set(PUBLIC_FILM_TRACK_ALLOWED_KEYS);
+const PUBLIC_FILM_CLIP_ALLOWED_KEY_SET = new Set(PUBLIC_FILM_CLIP_ALLOWED_KEYS);
+
+function pickAllowedRecord(src, allowedSet, droppedCounter) {
+  const out = {};
+  if (!isRecord(src)) return out;
+  for (const [k, v] of Object.entries(src)) {
+    if (!allowedSet.has(k)) {
+      droppedCounter.count += 1;
+      continue;
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * Filter a public film manifest strictly through the declared allowlist.
+ * Undeclared keys (top-level and nested in shots/tracks/clips) are dropped
+ * silently and counted without exposing their names or values.
+ *
+ * @param {object} rawManifest
+ * @returns {{ manifest: object, droppedKeyCount: number }}
+ */
+export function filterPublicFilmManifest(rawManifest) {
+  const droppedCounter = { count: 0 };
+  if (!isRecord(rawManifest)) {
+    return { manifest: {}, droppedKeyCount: 0 };
+  }
+  const picked = pickAllowedRecord(rawManifest, PUBLIC_FILM_ALLOWED_KEY_SET, droppedCounter);
+  if (Array.isArray(picked.shots)) {
+    picked.shots = picked.shots.map(s => pickAllowedRecord(s, PUBLIC_FILM_SHOT_ALLOWED_KEY_SET, droppedCounter));
+  }
+  if (Array.isArray(picked.tracks)) {
+    picked.tracks = picked.tracks.map(t => pickAllowedRecord(t, PUBLIC_FILM_TRACK_ALLOWED_KEY_SET, droppedCounter));
+  }
+  if (Array.isArray(picked.clips)) {
+    picked.clips = picked.clips.map(c => pickAllowedRecord(c, PUBLIC_FILM_CLIP_ALLOWED_KEY_SET, droppedCounter));
+  }
+  return { manifest: picked, droppedKeyCount: droppedCounter.count };
+}
+
 export const VENDOR_OSS_ASSETS = Object.freeze({
   animejs: Object.freeze({
     name: 'anime.js',
@@ -539,7 +645,7 @@ export function buildPublicFilmManifest(board, opts = {}) {
     };
   }
 
-  const manifest = {
+  const rawManifest = {
     schema: FILM_EXPORT_SCHEMA,
     format: FILM_EXPORT_FORMAT,
     title: preflight.title,
@@ -559,6 +665,10 @@ export function buildPublicFilmManifest(board, opts = {}) {
     audioPolicy: preflight.audioPolicy,
   };
 
+  // Defense layer 1: explicit allowlist copy (undeclared keys dropped, count only).
+  const { manifest, droppedKeyCount } = filterPublicFilmManifest(rawManifest);
+
+  // Defense layer 2: existing blacklist + sensitive value scan.
   const leaks = checkSensitiveLeak(manifest);
   if (leaks.length) {
     const err = new Error('PRIVACY_GUARD_BLOCKED');
@@ -567,7 +677,7 @@ export function buildPublicFilmManifest(board, opts = {}) {
     throw err;
   }
 
-  return { manifest, urls: base.urls, preflight };
+  return { manifest, urls: base.urls, preflight, droppedKeyCount };
 }
 
 function escapeHtml(s) {
@@ -1405,11 +1515,22 @@ export function renderOfflineFilmHtml(manifest, embeddedDataUrls = [], options =
     err.code = 'INVALID_FILM_MANIFEST';
     throw err;
   }
+  // Defense layer 1: explicit allowlist copy strips undeclared keys before rendering.
+  const { manifest: safeManifest } = filterPublicFilmManifest(manifest);
+  // Defense layer 2: existing blacklist + sensitive value scan (check original input
+  // as well so forbidden keys or secrets cannot slip silently into callers' audits).
   const leaks = checkSensitiveLeak(manifest);
   if (leaks.length) {
     const err = new Error('PRIVACY_GUARD_BLOCKED');
     err.code = 'PRIVACY_GUARD_BLOCKED';
     err.leaks = leaks;
+    throw err;
+  }
+  const safeLeaks = checkSensitiveLeak(safeManifest);
+  if (safeLeaks.length) {
+    const err = new Error('PRIVACY_GUARD_BLOCKED');
+    err.code = 'PRIVACY_GUARD_BLOCKED';
+    err.leaks = safeLeaks;
     throw err;
   }
   for (const dataUrl of embeddedDataUrls) {
@@ -1431,10 +1552,10 @@ export function renderOfflineFilmHtml(manifest, embeddedDataUrls = [], options =
     ? options.vttLicense.trim()
     : (defaults.vttLicense?.trim() || DEFAULT_VTT_APACHE_NOTICE);
 
-  const webVttText = buildWebVttFromManifest(manifest, { offsetByTitleCard: true });
-  const titleEsc = escapeHtml(manifest.title);
-  const audioLabel = manifest.hasAudio ? '含已授权本地配乐' : '静音版本（未绑定配乐）';
-  const payloadJson = safeJsonForScript({ work: manifest, files: embeddedDataUrls, webVtt: webVttText });
+  const webVttText = buildWebVttFromManifest(safeManifest, { offsetByTitleCard: true });
+  const titleEsc = escapeHtml(safeManifest.title);
+  const audioLabel = safeManifest.hasAudio ? '含已授权本地配乐' : '静音版本（未绑定配乐）';
+  const payloadJson = safeJsonForScript({ work: safeManifest, files: embeddedDataUrls, webVtt: webVttText });
   const csp = "default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';";
   const animeScriptTag = animeJs ? `<script>\n${escapeScriptClose(animeJs)}\n</script>` : '';
   const vttScriptTag = vttJs ? `<script>\n${escapeScriptClose(vttJs)}\n</script>` : '';
@@ -1475,7 +1596,7 @@ export function renderOfflineFilmHtml(manifest, embeddedDataUrls = [], options =
 <div class="film-shell">
   <header class="film-head">
     <h1>${titleEsc}</h1>
-    <span class="film-badge">独立离线 HTML 影像作品 · ${manifest.width}×${manifest.height} · ${audioLabel}</span>
+    <span class="film-badge">独立离线 HTML 影像作品 · ${safeManifest.width}×${safeManifest.height} · ${audioLabel}</span>
   </header>
   <main class="film-viewport">
     <div id="stage" role="region" aria-label="影像播放画面">
@@ -1498,7 +1619,7 @@ export function renderOfflineFilmHtml(manifest, embeddedDataUrls = [], options =
       <button id="play" type="button" class="primary">播放</button>
       <button id="resume" type="button" class="primary" hidden>继续</button>
       <button id="mute" type="button" aria-pressed="false" hidden>声音开</button>
-      <output id="clock" aria-live="off">0.0 / ${Number(manifest.duration || 0).toFixed(1)} 秒</output>
+      <output id="clock" aria-live="off">0.0 / ${Number(safeManifest.duration || 0).toFixed(1)} 秒</output>
     </div>
   </section>
   <footer class="film-foot">
