@@ -382,3 +382,396 @@ export function projectFunctionalProxy(sim, nodeId, pov = { kind: 'macro', perce
   return { ...base, mode: full ? 'full' : 'functional', qualitativeRole: role, resistanceOrImpact: value,
     summary: full ? `${text}${node.summary}` : text, conserved, cutoffBlocked: false };
 }
+
+// ---- Module 01-02: World + Subject + Personality unified resolve / plan / apply contract ----
+export const WORLD_MODULE_VERSION = '1.0.0';
+
+function wsStable(val) {
+  return JSON.stringify(val, (_, v) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return v;
+    return Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]]));
+  });
+}
+
+export function worldSimRevision(sim) {
+  return createHash('sha256').update(wsStable(sim || {})).digest('hex').slice(0, 16);
+}
+
+function wsParseDeonticRule(raw = '', sourceId = '', sourceLabel = '') {
+  const m = /^(permit|obliged|forbid):(.+)$/.exec(String(raw || '').trim());
+  if (!m) return null;
+  return { raw: String(raw), kind: m[1], action: m[2].trim(), sourceId, sourceLabel };
+}
+
+function wsFindNode(sim, nodeId) {
+  const nodes = Array.isArray(sim?.nodes) ? sim.nodes : [];
+  return nodes.find((n) => n.id === nodeId) || null;
+}
+
+function wsApplyWorldMutation(sim, edit = {}) {
+  const op = String(edit?.op || '').trim();
+  const baseNodes = Array.isArray(sim?.nodes) ? sim.nodes : [];
+  const baseEdges = Array.isArray(sim?.edges) ? sim.edges : [];
+  const baseLog = Array.isArray(sim?.log) ? sim.log : [];
+
+  if (op === 'upsert_edge') {
+    const from = normId(edit.from, '');
+    const to = normId(edit.to, '');
+    if (!from || !to || from === to) return { ok: false, code: 'INVALID_EDGE', sim };
+    if (!baseNodes.some((n) => n.id === from) || !baseNodes.some((n) => n.id === to)) {
+      return { ok: false, code: 'UNKNOWN_NODE', sim };
+    }
+    const kind = EDGE_KINDS.has(edit.kind) ? edit.kind : 'tensions';
+    const weight = Math.max(1, Math.min(30, Math.trunc(Number(edit.weight) || 10)));
+    const label = String(edit.label || `${kind}: ${from}->${to}`).trim().slice(0, 60);
+    const existingIdx = baseEdges.findIndex((e) => (edit.edgeId && e.id === edit.edgeId) || (e.from === from && e.to === to));
+    const edgeId = existingIdx >= 0 ? baseEdges[existingIdx].id
+      : normId(edit.edgeId || `e_${from}_${to}_${baseEdges.length + 1}`, `e_${baseEdges.length + 1}`);
+    const nextEdge = freezeEdge({ id: edgeId, from, to, kind, weight, label });
+    let edges;
+    if (existingIdx >= 0) {
+      edges = baseEdges.map((e, i) => (i === existingIdx ? nextEdge : e));
+    } else {
+      if (baseEdges.length >= MAX_EDGES) return { ok: false, code: 'MAX_EDGES_REACHED', sim };
+      edges = [...baseEdges, nextEdge];
+    }
+    const log = [...baseLog, { tick: sim.tick || 0, kind: 'rule_edit', text: `关系更新：${from} -[${kind}:${weight}]-> ${to}（${label}）` }];
+    return { ok: true, op, edge: nextEdge, sim: freezeSim({ ...sim, nodes: baseNodes, edges, log }) };
+  }
+
+  if (op === 'delete_edge') {
+    const edgeId = String(edit.edgeId || '').trim();
+    if (!edgeId) return { ok: false, code: 'EDGE_NOT_FOUND', sim };
+    const target = baseEdges.find((e) => e.id === edgeId);
+    if (!target) return { ok: false, code: 'EDGE_NOT_FOUND', sim };
+    const edges = baseEdges.filter((e) => e.id !== edgeId);
+    const log = [...baseLog, { tick: sim.tick || 0, kind: 'rule_edit', text: `关系移除：${target.from} -[${target.kind}]-> ${target.to}` }];
+    return { ok: true, op, deletedEdge: target, sim: freezeSim({ ...sim, nodes: baseNodes, edges, log }) };
+  }
+
+  if (op === 'update_node_rule') {
+    const node = wsFindNode(sim, edit.nodeId);
+    if (!node) return { ok: false, code: 'UNKNOWN_NODE', sim };
+    const deontic = Array.isArray(edit.deontic)
+      ? [...new Set(edit.deontic.map((s) => String(s || '').trim()).filter((s) => /^(permit|obliged|forbid):.+$/.test(s)))]
+      : node.deontic;
+    const summary = typeof edit.summary === 'string' && edit.summary.trim()
+      ? edit.summary.trim().slice(0, 180) : node.summary;
+    const pressure = edit.pressure !== undefined && Number.isFinite(Number(edit.pressure))
+      ? Math.max(0, Math.min(100, Math.trunc(Number(edit.pressure)))) : node.pressure;
+    const leverage = edit.leverage !== undefined && Number.isFinite(Number(edit.leverage))
+      ? Math.max(0, Math.min(100, Math.trunc(Number(edit.leverage)))) : node.leverage;
+    const active = edit.active !== undefined ? Boolean(edit.active) : node.active;
+    const nextNode = freezeNode({ ...node, summary, pressure, leverage, active, deontic });
+    const nodes = baseNodes.map((n) => (n.id === node.id ? nextNode : n));
+    const log = [...baseLog, { tick: sim.tick || 0, kind: 'rule_edit', text: `规则/状态更新：${node.label}（规范 ${nextNode.deontic.length} 条）` }];
+    return { ok: true, op, node: nextNode, sim: freezeSim({ ...sim, nodes, edges: baseEdges, log }) };
+  }
+
+  if (op === 'add_node') {
+    return addOrUpdateSimNode(sim, edit.node || edit, Array.isArray(edit.edges) ? edit.edges : []);
+  }
+
+  if (op === 'inject_text') {
+    return injectTextIntoSim(sim, String(edit.text || ''));
+  }
+
+  return { ok: false, code: 'UNKNOWN_WORLD_OP', sim };
+}
+
+function wsSummarizeWorldDiff(beforeSim, afterSim) {
+  const bNodes = new Map((beforeSim?.nodes || []).map((n) => [n.id, n]));
+  const aNodes = new Map((afterSim?.nodes || []).map((n) => [n.id, n]));
+  const nodeDiffs = [];
+  for (const [id, after] of aNodes) {
+    const before = bNodes.get(id);
+    if (!before) {
+      nodeDiffs.push({
+        id, label: after.label, kind: after.kind, change: 'added',
+        pressureDelta: 0, deonticAdded: [...after.deontic], deonticRemoved: [],
+      });
+      continue;
+    }
+    const pDelta = after.pressure - before.pressure;
+    const lDelta = after.leverage - before.leverage;
+    const dAdded = after.deontic.filter((x) => !before.deontic.includes(x));
+    const dRemoved = before.deontic.filter((x) => !after.deontic.includes(x));
+    if (
+      pDelta !== 0 || lDelta !== 0 || dAdded.length || dRemoved.length
+      || after.summary !== before.summary || after.active !== before.active
+    ) {
+      nodeDiffs.push({
+        id, label: after.label, kind: after.kind, change: 'updated',
+        pressureBefore: before.pressure, pressureAfter: after.pressure, pressureDelta: pDelta,
+        leverageDelta: lDelta, deonticAdded: dAdded, deonticRemoved: dRemoved,
+        activeChanged: after.active !== before.active,
+        summaryChanged: after.summary !== before.summary,
+      });
+    }
+  }
+  const bEdges = new Map((beforeSim?.edges || []).map((e) => [e.id, e]));
+  const aEdges = new Map((afterSim?.edges || []).map((e) => [e.id, e]));
+  const edgeDiffs = [];
+  for (const [id, after] of aEdges) {
+    const before = bEdges.get(id);
+    if (!before) edgeDiffs.push({ id, from: after.from, to: after.to, kind: after.kind, weight: after.weight, change: 'added' });
+    else if (before.kind !== after.kind || before.weight !== after.weight || before.label !== after.label) {
+      edgeDiffs.push({
+        id, from: after.from, to: after.to, kind: after.kind,
+        weightBefore: before.weight, weightAfter: after.weight, change: 'updated',
+      });
+    }
+  }
+  for (const [id, before] of bEdges) {
+    if (!aEdges.has(id)) {
+      edgeDiffs.push({ id, from: before.from, to: before.to, kind: before.kind, weight: before.weight, change: 'removed' });
+    }
+  }
+  return { nodeDiffs, edgeDiffs };
+}
+
+export function resolveWorldSubject(sim, {
+  nodeId = '',
+  observer = 'author',
+  purpose = 'inspect',
+  providerState = { enabled: true, version: WORLD_MODULE_VERSION, providerId: 'studio.world' },
+  knowledgeCutoff = Infinity,
+  perceivedIds = [],
+} = {}) {
+  const providerId = providerState?.providerId || 'studio.world';
+  const version = providerState?.version || WORLD_MODULE_VERSION;
+  if (providerState?.enabled === false) {
+    return {
+      ok: false, code: 'PROVIDER_DISABLED', providerId, version,
+      affectedOperations: ['plan', 'apply', 'step'],
+      preserved: { standaloneEditable: true, draftsPreserved: true },
+    };
+  }
+  const major = String(version).split('.')[0];
+  if (major !== WORLD_MODULE_VERSION.split('.')[0]) {
+    return {
+      ok: false, code: 'PROVIDER_VERSION_MISMATCH', providerId, version, expectedMajor: WORLD_MODULE_VERSION.split('.')[0],
+      affectedOperations: ['apply'],
+      preserved: { readOnlyData: true, draftsPreserved: true },
+    };
+  }
+  const nodes = Array.isArray(sim?.nodes) ? sim.nodes : [];
+  const target = (nodeId ? nodes.find((n) => n.id === nodeId) : nodes[0]) || null;
+  if (!target) {
+    return { ok: false, code: 'UNKNOWN_NODE', nodeId, providerId, version, simRev: worldSimRevision(sim) };
+  }
+  const simRev = worldSimRevision(sim);
+  const incoming = (sim.edges || []).filter((e) => e.to === target.id);
+  const outgoing = (sim.edges || []).filter((e) => e.from === target.id);
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const rules = target.deontic.map((r) => wsParseDeonticRule(r, target.id, target.label)).filter(Boolean);
+  const inheritedRules = incoming
+    .filter((e) => e.kind === 'governs')
+    .flatMap((e) => {
+      const src = byId.get(e.from);
+      return (src?.deontic || []).map((r) => wsParseDeonticRule(r, src.id, src.label)).filter(Boolean);
+    });
+  const canAuthor = observer === 'author';
+  const proxy = canAuthor ? null : projectFunctionalProxy(sim, target.id, { kind: observer, perceivedIds, knowledgeCutoff });
+  const focus = projectNodeFocus(sim, target.id);
+  const facts = canAuthor ? [
+    { kind: 'node', source: `world:${target.id}`, text: target.summary, tick: sim.tick || 0, visibility: 'author' },
+    {
+      kind: 'pressure', source: `world:${target.id}`,
+      text: `压力 ${target.pressure}/100，杠杆 ${target.leverage}`, tick: sim.tick || 0, visibility: 'author',
+    },
+    ...rules.map((r) => ({
+      kind: `deontic:${r.kind}`, source: `rule:${r.sourceId}`, text: r.action, tick: sim.tick || 0, visibility: 'public',
+    })),
+    ...inheritedRules.map((r) => ({
+      kind: `inherited:${r.kind}`, source: `rule:${r.sourceId}`,
+      text: `${r.sourceLabel}：${r.action}`, tick: sim.tick || 0, visibility: 'public',
+    })),
+  ] : [{
+    kind: 'proxy',
+    source: `pov:${observer}:${target.id}`,
+    text: proxy?.summary || '',
+    tick: sim.tick || 0,
+    visibility: proxy?.cutoffBlocked ? 'blocked' : (proxy?.mode || 'summary'),
+  }];
+  const permissions = {
+    observer,
+    purpose,
+    canInspectAll: canAuthor,
+    canEditRule: canAuthor && target.kind !== 'event',
+    canEditRelation: canAuthor,
+    canApply: canAuthor,
+    cutoffBlocked: Boolean(proxy?.cutoffBlocked),
+  };
+  return {
+    ok: true,
+    schema: 'p1.world_resolve.v1',
+    providerId,
+    version,
+    simRev,
+    tick: sim.tick || 0,
+    ref: { kind: target.kind, id: target.id, label: target.label },
+    node: target,
+    facts,
+    rules,
+    inheritedRules,
+    relations: {
+      incoming: incoming.map((e) => ({ ...e, fromLabel: byId.get(e.from)?.label || e.from })),
+      outgoing: outgoing.map((e) => ({ ...e, toLabel: byId.get(e.to)?.label || e.to })),
+    },
+    stance: focus.ok ? focus.stance : '',
+    threatScore: focus.ok ? focus.threatScore : 0,
+    supportScore: focus.ok ? focus.supportScore : 0,
+    permissions,
+    sources: [
+      { type: 'world_sim', id: `world_sim_plus_state@${simRev}`, tick: sim.tick || 0, authorOwned: true },
+      ...(inheritedRules.length ? [...new Set(inheritedRules.map((r) => r.sourceId))].map((sid) => ({
+        type: 'institution_rule', id: sid, label: byId.get(sid)?.label || sid,
+      })) : []),
+    ],
+    operations: canAuthor ? ['inspect', 'preview_rule', 'preview_relation', 'commit_rule'] : ['inspect_pov'],
+  };
+}
+
+export function planWorldEdit(sim, edit = {}, {
+  expectedSimRev = null,
+  previewTicks = 2,
+  observer = 'author',
+  providerState = { enabled: true, version: WORLD_MODULE_VERSION, providerId: 'studio.world' },
+  at = null,
+  seed = 'world-plan-v1',
+} = {}) {
+  const providerId = providerState?.providerId || 'studio.world';
+  const version = providerState?.version || WORLD_MODULE_VERSION;
+  if (providerState?.enabled === false) {
+    return {
+      ok: false, code: 'PROVIDER_DISABLED', providerId, version,
+      affectedOperations: ['plan', 'apply'],
+      preservedDraft: edit,
+    };
+  }
+  const major = String(version).split('.')[0];
+  if (major !== WORLD_MODULE_VERSION.split('.')[0]) {
+    return {
+      ok: false, code: 'PROVIDER_VERSION_MISMATCH', providerId, version,
+      affectedOperations: ['plan', 'apply'],
+      preservedDraft: edit,
+    };
+  }
+  if (observer !== 'author') {
+    return { ok: false, code: 'FORBIDDEN_OBSERVER', observer, providerId, version };
+  }
+  const currentRev = worldSimRevision(sim);
+  if (expectedSimRev && expectedSimRev !== currentRev) {
+    return { ok: false, code: 'STALE_WORLD_REV', currentRev, expectedSimRev, preservedDraft: edit };
+  }
+  const mutated = wsApplyWorldMutation(sim, edit);
+  if (!mutated.ok) return { ok: false, code: mutated.code, currentRev, preservedDraft: edit };
+  const steps = Math.max(0, Math.min(8, Math.trunc(Number(previewTicks) || 0)));
+  const beforeRoll = steps > 0 ? stepWorldSim(sim, steps) : { sim, flashpoints: [] };
+  const afterRoll = steps > 0 ? stepWorldSim(mutated.sim, steps) : { sim: mutated.sim, flashpoints: [] };
+  const immediateDiff = wsSummarizeWorldDiff(sim, mutated.sim);
+  const forecastDiff = steps > 0 ? wsSummarizeWorldDiff(beforeRoll.sim, afterRoll.sim) : immediateDiff;
+  const flashpointDelta = afterRoll.flashpoints.filter(
+    (f) => !beforeRoll.flashpoints.some((b) => b.nodeId === f.nodeId && b.tick === f.tick),
+  );
+  const payload = {
+    schema: 'p1.world_plan.v1',
+    providerId,
+    version,
+    baseRev: currentRev,
+    targetRev: worldSimRevision(mutated.sim),
+    at: at === null ? (sim.tick || 0) : at,
+    seed: String(seed || 'world-plan-v1'),
+    edit,
+    previewTicks: steps,
+  };
+  const planId = createHash('sha256').update(wsStable(payload)).digest('hex').slice(0, 20);
+  return {
+    ok: true,
+    planId,
+    plan: { ...payload, planId },
+    writeOccurred: false,
+    currentRev,
+    nextRev: payload.targetRev,
+    consequences: {
+      immediate: immediateDiff,
+      forecast: forecastDiff,
+      previewTicks: steps,
+      newFlashpoints: flashpointDelta,
+      baselineFlashpoints: beforeRoll.flashpoints,
+      candidateFlashpoints: afterRoll.flashpoints,
+      summary: `影响 ${immediateDiff.nodeDiffs.length} 个节点 / ${immediateDiff.edgeDiffs.length} 条关系`
+        + (steps > 0 ? `；预演 ${steps} 拍后预计波及 ${forecastDiff.nodeDiffs.length} 个节点` : '')
+        + (flashpointDelta.length ? `，新增燃点 ${flashpointDelta.length} 处` : ''),
+    },
+    previewSim: mutated.sim,
+  };
+}
+
+export function applyWorldPlan(sim, {
+  plan = null,
+  commandId = '',
+  expectedSimRev = null,
+  authorization = null,
+  receipts = {},
+  providerState = { enabled: true, version: WORLD_MODULE_VERSION, providerId: 'studio.world' },
+} = {}) {
+  const providerId = providerState?.providerId || 'studio.world';
+  const version = providerState?.version || WORLD_MODULE_VERSION;
+  if (providerState?.enabled === false) {
+    return {
+      ok: false, code: 'PROVIDER_DISABLED', providerId, version, sim,
+      affectedOperations: ['apply'], preservedDraft: plan?.edit || null,
+    };
+  }
+  const major = String(version).split('.')[0];
+  if (major !== WORLD_MODULE_VERSION.split('.')[0]) {
+    return {
+      ok: false, code: 'PROVIDER_VERSION_MISMATCH', providerId, version, sim,
+      affectedOperations: ['apply'], preservedDraft: plan?.edit || null,
+    };
+  }
+  const cmdId = String(commandId || '').trim();
+  if (!cmdId || !/^[A-Za-z0-9_.:-]{1,96}$/.test(cmdId)) {
+    return { ok: false, code: 'INVALID_COMMAND_ID', sim };
+  }
+  if (!plan?.planId || !plan?.edit) {
+    return { ok: false, code: 'INVALID_PLAN', sim };
+  }
+  const prior = receipts && Object.hasOwn(receipts, cmdId) ? receipts[cmdId] : null;
+  if (prior) {
+    if (prior.planId === plan.planId) {
+      return { ok: true, replayed: true, sim, receipt: prior, receipts };
+    }
+    return { ok: false, code: 'COMMAND_CONFLICT', sim, priorReceipt: prior };
+  }
+  if (!authorization || authorization.observer !== 'author') {
+    return { ok: false, code: 'AUTHORIZATION_REQUIRED', sim };
+  }
+  const currentRev = worldSimRevision(sim);
+  const wantRev = expectedSimRev || plan.baseRev;
+  if (wantRev && wantRev !== currentRev) {
+    return { ok: false, code: 'STALE_WORLD_REV', currentRev, expectedSimRev: wantRev, sim, preservedDraft: plan.edit };
+  }
+  const mutated = wsApplyWorldMutation(sim, plan.edit);
+  if (!mutated.ok) return { ok: false, code: mutated.code, sim };
+  const afterRev = worldSimRevision(mutated.sim);
+  const diff = wsSummarizeWorldDiff(sim, mutated.sim);
+  const receipt = Object.freeze({
+    schema: 'p1.world_receipt.v1',
+    commandId: cmdId,
+    planId: plan.planId,
+    providerId,
+    version,
+    domain: 'world',
+    op: String(plan.edit.op || ''),
+    baseRev: currentRev,
+    afterRev,
+    tick: mutated.sim.tick || 0,
+    committed: true,
+    summary: `已提交 ${plan.edit.op}：节点变更 ${diff.nodeDiffs.length}，关系变更 ${diff.edgeDiffs.length}`,
+  });
+  const nextReceipts = { ...(receipts || {}), [cmdId]: receipt };
+  return { ok: true, replayed: false, sim: mutated.sim, receipt, receipts: nextReceipts, diff };
+}

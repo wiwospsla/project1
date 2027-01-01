@@ -27,10 +27,12 @@ import {testimony} from '../../core/testimony.mjs';
 import {opinionBeat} from '../../core/belief_disclosure.mjs';
 import {experienceView,experienceBeat,experienceTopics,planOptions} from '../../core/experience_view.mjs';
 import {lifeAction} from '../../core/life.mjs';
-import { storyStyle, chooseStyle } from './story_style.mjs';
+import { storyStyle, chooseStyle, resolveTurnPreferencePolicy } from './story_style.mjs';
+import { buildPreferencePromptBlock } from '../../core/author_preference.mjs';
 import { planScene, guardScene, renderLocal, privateAction } from '../../core/story_compass.mjs';
 
 import {checkTurn,persistReceipt,rotateEpoch,runEpoch,lookupReceipt} from './turn_receipts.mjs';
+import { evaluateModuleGate } from '../../core/module_runtime.mjs';
 const SAVE_SLOT_IDS = [0, 1, 2, 3];
 const runtimeKeys = {
   studio: 'unified_studio_state', story: 'story_process_state', oc: 'oc_mind_graph_state',
@@ -178,6 +180,11 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
   const scoped = request.headers?.['x-p1-project'];
   let body;
   if (method === 'POST') {
+    const rpSafeOps = new Set(['/api/rp/save-slot', '/api/rp/load-slot', '/api/rp/undo', '/api/rp/reset']);
+    if (!rpSafeOps.has(pathname)) {
+      const rpGate = evaluateModuleGate(getKv, 'rp', [pathname]);
+      if (!rpGate.ok) return sendJson(response, rpGate.status, rpGate);
+    }
     body = await readBody(request, pathname === '/api/rp/reset' || pathname === '/api/rp/undo');
     if (scoped !== undefined && scoped !== activeProject()) {
       return sendJson(response,409,{ok:false,code:'STALE_PROJECT'});
@@ -438,8 +445,24 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       actorId: companionId,
     });
     const view = companionView(audience);
-    const profile = storyStyle(ctx,cur);
-    const style = chooseStyle(body.storyStyle,profile);
+    const modernOverride = body?.requestPreferenceOverride && typeof body.requestPreferenceOverride === 'object'
+      ? body.requestPreferenceOverride
+      : null;
+    const prefPolicy = resolveTurnPreferencePolicy(ctx, audience, {
+      actorId: companionId,
+      workId: typeof body?.workId === 'string' ? body.workId.trim() : '',
+      sceneRef: typeof body?.sceneRef === 'string' ? body.sceneRef.trim() : (audience.scene || ''),
+      requestStyle: Object.hasOwn(body || {}, 'storyStyle') ? body.storyStyle : undefined,
+      requestPreferenceOverride: modernOverride,
+      requestDimensions: body?.styleDimensions,
+      requestExplanations: body?.styleExplanations,
+    });
+    const profile = storyStyle(ctx, audience, {
+      actorId: companionId,
+      workId: typeof body?.workId === 'string' ? body.workId.trim() : '',
+      sceneRef: typeof body?.sceneRef === 'string' ? body.sceneRef.trim() : (audience.scene || ''),
+    });
+    const style = chooseStyle(Object.hasOwn(body || {}, 'storyStyle') ? body.storyStyle : undefined, { ...profile, policy: prefPolicy });
     const plan = planScene({view,action:playerAction,style});
     const privateMove = privateAction(playerAction);
     const visibleAction = privateMove ? '玩家没有公开这次行动的细节。' : playerAction;
@@ -496,8 +519,9 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     const oc = getOcGraph()?.nodes?.filter(n => n.kind === 'oc' && n.id === companionId && n.label === audience.companion) || [];
     const ocDigest = oc.length === 1 ? `当前角色防御方式 ${oc[0].defense}` : '';
     const baseVersion = ctx.getRuntimeVersion();
+    const prefPromptBlock = buildPreferencePromptBlock(prefPolicy, { characterPhilosophy: speaker?.philosophy || '' });
     if (prompt[0]?.role === 'system') {
-      const extraParts = [role, ocDigest, studioSteer, plan.steering, ...(spCur.authorOverrides || [])].filter(Boolean);
+      const extraParts = [role, ocDigest, studioSteer, plan.steering, prefPromptBlock, ...(spCur.authorOverrides || [])].filter(Boolean);
       prompt[0] = { role: 'system', content: `${prompt[0].content}\n${extraParts.join('\n')}` };
     }
     const recent = companionView(audience).history.slice(-2).map(h => h.content);
@@ -610,6 +634,17 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       ok: true, mode, projectId:activeProject(), preset: isDsmp ? 'dsmp_s2' : 'windblume',
       receipt, llmError, turn: turnResult, state: nextState, phases: isDsmp ? DSMP_PHASES : [],
       storyPlan: { phase:plan.phase, reason:plan.reason, choices:plan.choices, selected:plan.selected },
+      preferencePolicy: {
+        status: prefPolicy.status,
+        preferredStyle: prefPolicy.preferredStyle,
+        activeScope: prefPolicy.activeScope,
+        effective: prefPolicy.effective,
+        whyEffective: prefPolicy.whyEffective,
+        shadowed: prefPolicy.shadowed,
+        isLegacyFallback: Boolean(prefPolicy.activeScope?.isLegacyFallback),
+        ephemeral: Boolean(prefPolicy.activeScope?.ephemeral),
+        personalityInference: false,
+      },
       inventoryDelta: lastHist?.inventoryDelta || [],
       activeLore, locations: locs, npcs,
       liveUi,

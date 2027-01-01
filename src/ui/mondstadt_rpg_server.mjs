@@ -58,14 +58,14 @@ import { createDefaultWorldSim } from '../core/world_sim_plus.mjs';
 import { handleOpsRoute } from './routes/ops_routes.mjs';
 import { handleWorldModelRoute } from './routes/world_model_routes.mjs';
 import { artHandler } from './routes/art_routes.mjs';
+import { createProductionController } from './routes/production_routes.mjs';
 import { handleBoard } from './routes/board_routes.mjs';
 import { createProjectRuntime } from '../infrastructure/project_runtime.mjs';
 import { activateRuntime } from './routes/project_activation.mjs';
 import { handleGallery } from './routes/gallery_routes.mjs';
-import { mediaKey } from '../core/subject_index.mjs';
-import { handleStyle } from './routes/story_style.mjs';
+import { mediaAt, mediaKey } from '../core/subject_index.mjs';
+import { handleStyle, handlePreferences } from './routes/story_style.mjs';
 import { handleSubjects } from './routes/subject_routes.mjs';
-import { mediaAt } from '../core/subject_index.mjs';
 import { handleAssetRoute } from './routes/asset_routes.mjs';
 import { handleStudioRoute } from './routes/studio_routes.mjs';
 import { createLifeController } from './routes/life_routes.mjs';
@@ -89,6 +89,18 @@ import { createDefaultOcGraph } from '../core/oc_mind_engine.mjs';
 import { createStoryProcessState } from '../core/story_process.mjs';
 import { createDiagnostics } from '../infrastructure/diagnostics.mjs';
 import { checkpointSqlite, listSqliteBackups, maybeAutoCheckpoint } from '../infrastructure/sqlite_ops.mjs';
+import { createFullBackupStore } from '../infrastructure/full_backup_store.mjs';
+import {
+  PROVIDER_KEYS,
+  PROVIDER_DEFAULTS,
+  LEGACY_DISABLED_KEYS,
+  getBackboneModuleSpec,
+  resolveModuleProviderState,
+  evaluateModuleGate,
+  buildNextProviderState,
+  buildBackboneRuntimeStatus,
+  hasAuthorAuthorization,
+} from '../core/module_runtime.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -117,28 +129,38 @@ const assets = new Map([
   ['/studio_shell.css', ['studio_shell.css', 'text/css']],
   ['/studio_shell.js', ['studio_shell.js', 'application/javascript']],
   ['/start', ['start_here.html','text/html']],
+  ['/rp', ['mondstadt_rpg.html', 'text/html']],
+  ['/workbench', ['mondstadt_rpg.html', 'text/html']],
   ['/start_here.js', ['start_here.js','application/javascript']],
   ['/start_here.css', ['start_here.css','text/css']],
   ['/art_assist.js', ['art_assist.js','application/javascript']],
   ['/art_assist.css', ['art_assist.css','text/css']],
+  ['/production_assistant.js', ['production_assistant.js','application/javascript']],
+  ['/production_assistant.css', ['production_assistant.css','text/css']],
   ['/awei.png', ['awei.png','image/png']],
   ['/director', ['director.html','text/html']],
   ['/director.css', ['director.css','text/css']],
   ['/director.js', ['director.js','application/javascript']],
   ['/core/direction.mjs', ['../../core/direction.mjs','application/javascript']],
+  ['/core/film_export.mjs', ['../../core/film_export.mjs','application/javascript']],
   ['/oc-gallery', ['oc_gallery.html','text/html']],
   ['/oc_gallery.css', ['oc_gallery.css','text/css']],
   ['/oc_gallery.js', ['oc_gallery.js','application/javascript']],
   ['/story_compass.js', ['story_compass.js', 'application/javascript']],
   ['/story_compass.css', ['story_compass.css', 'text/css']],
-  ['/subject_panel.js', ['subject_panel.js', 'application/javascript']],
-  ['/subject_panel.css', ['subject_panel.css', 'text/css']],
+  ['/subject_panel.js', ['subject_panel.js', 'application/javascript']], ['/subject_panel.css', ['subject_panel.css', 'text/css']],
+  ['/terra_atlas_panel.js', ['terra_atlas_panel.js', 'application/javascript']],
+  ['/terra_atlas_panel.css', ['terra_atlas_panel.css', 'text/css']],
   ['/life_panel.js', ['life_panel.js', 'application/javascript']],
   ['/life_panel.css', ['life_panel.css', 'text/css']],
   ['/studio_shell_panels.js', ['studio_shell_panels.js', 'application/javascript']],
   ['/panel_registry.js', ['panel_registry.js', 'application/javascript']],
   ['/core/keyframe_engine.mjs', ['../../core/keyframe_engine.mjs', 'application/javascript']],
-  ['/core/render_arbiter.mjs', ['../../core/render_arbiter.mjs', 'application/javascript']]
+  ['/core/render_arbiter.mjs', ['../../core/render_arbiter.mjs', 'application/javascript']],
+  ['/vendor/animejs/anime.umd.min.js', ['vendor/animejs/anime.umd.min.js', 'application/javascript']],
+  ['/vendor/animejs/LICENSE.md', ['vendor/animejs/LICENSE.md', 'text/plain']],
+  ['/vendor/vttjs/vtt.min.js', ['vendor/vttjs/vtt.min.js', 'application/javascript']],
+  ['/vendor/vttjs/LICENSE', ['vendor/vttjs/LICENSE', 'text/plain']]
 ]);
 
 const assetExtensions = new Map([
@@ -267,6 +289,7 @@ export function createMondstadtRpgServer({
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA wal_autocheckpoint = 200;');
+  db.exec('PRAGMA journal_size_limit = 8388608;');
   let autoCpRes = null;
   try {
     autoCpRes = maybeAutoCheckpoint(db, dbPath, { thresholdBytes: 1024 * 1024, mode: 'TRUNCATE' });
@@ -309,7 +332,8 @@ export function createMondstadtRpgServer({
 
   const rpDomains = new Set(['duel_state', 'last_settlement', 'festival_state', 'daily_rhythm_state',
     'rp_mainline_state', 'world_sim_plus_state', 'oc_mind_graph_state', 'story_process_state',
-    'unified_studio_state', 'emergence_state', 'director_state', 'director_trust', 'gear_bus_state', 'rp_projects_index']);
+    'unified_studio_state', 'emergence_state', 'director_state', 'director_trust', 'gear_bus_state',
+    'author_preferences_v1', 'rp_projects_index']);
   let runtimeVersion = 0;
   function setKv(key, obj) {
     upsertKv.run(key, JSON.stringify(obj));
@@ -518,6 +542,10 @@ export function createMondstadtRpgServer({
   }
 
   const backupDir = dbPath === ':memory:' ? resolve(ROOT, 'data', 'backups') : join(dirname(resolve(dbPath)), 'backups');
+  const getAppVersion = () => {
+    try { return JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')).version; } catch { return 'unknown'; }
+  };
+  const fullBackupStore = createFullBackupStore({ db, backupDir, assetRoot, getAppVersion });
   const startedAt = Date.now();
 
   function healthReport() {
@@ -558,8 +586,8 @@ export function createMondstadtRpgServer({
 
   const projectRuntime = createProjectRuntime(db,rpDomains);
   const routeCtx = {
-    inactiveReferences:projectRuntime.inactiveReferences,
-    db, backupDir, diag, healthReport, sendJson, readBody, getKv, setKv, transaction, getOcGraph,
+    inactiveReferences:projectRuntime.inactiveReferences, maxBodyBytes: MAX_BODY_BYTES,
+    db, backupDir, fullBackupStore, diag, healthReport, sendJson, readBody, getKv, setKv, transaction, getOcGraph,
     listAssets, assetRoot, allowedSlots, assetExtensions, insertAsset, deleteAssetRow, maxAssetBytes: MAX_ASSET_BYTES,
     getAssetSlots: () => assetSlots,
     setAssetSlots: (next) => { assetSlots = next; },
@@ -586,6 +614,12 @@ export function createMondstadtRpgServer({
   };
 
   const life = createLifeController(routeCtx, lifeTestInterval);
+  const production = createProductionController({
+    routeCtx,
+    adapterPath: process.env.P1_IMAGE_ADAPTER || '',
+    imageGenerator,
+  });
+  production.recoverOnBoot();
   function activateProject(idx, id, projects, seed) {
     const result=activateRuntime(routeCtx,projectRuntime,idx,id,projects,seed);
     runtimeVersion++;
@@ -613,17 +647,42 @@ export function createMondstadtRpgServer({
         return response.end();
       }
 
+      if (method === 'GET' && (pathname === '/story-map' || pathname === '/story_map' || pathname === '/story-graph' || pathname === '/storymap' || pathname === '/starmap')) {
+        const next = new URLSearchParams(parsedUrl.searchParams);
+        if (!next.get('studioCat')) next.set('studioCat', 'story_process');
+        const rawReturnTo = next.get('returnTo') || '';
+        const isSafeLocal = (value) => typeof value === 'string'
+          && value.startsWith('/')
+          && !value.startsWith('//')
+          && !value.startsWith('/\\')
+          && !/[\r\n]/.test(value);
+        if (rawReturnTo && !isSafeLocal(rawReturnTo)) {
+          next.delete('returnTo');
+        }
+        response.writeHead(302, { Location: `/?${next.toString()}` });
+        return response.end();
+      }
+
       if (method === 'GET' && assets.has(pathname)) {
-        const [filename, mime] = assets.get(pathname);
+        let [filename, mime] = assets.get(pathname);
+        if (pathname === '/') {
+          const sp = parsedUrl.searchParams;
+          const wantsWorkbench = sp.has('studioCat') || sp.has('mode') || sp.has('preset') || sp.has('actorId') || sp.has('workId') || sp.has('projectId') || sp.has('returnTo') || sp.has('view') || sp.has('tab') || sp.has('rp');
+          if (!wantsWorkbench) {
+            filename = 'start_here.html';
+          }
+        }
         const filePath = resolve(STATIC, filename);
         const content = filename === 'mondstadt_rpg.html'
           ? readFileSync(filePath, 'utf8').replace('<!-- P1_SUBJECT_PANEL -->',
             '<link rel="stylesheet" href="./subject_panel.css"><script type="module" src="./subject_panel.js"></script>' +
             '<link rel="stylesheet" href="./story_compass.css"><script type="module" src="./story_compass.js"></script>' +
             '<link rel="stylesheet" href="./art_assist.css"><script type="module" src="./art_assist.js"></script>' +
+            '<link rel="stylesheet" href="./production_assistant.css"><script type="module" src="./production_assistant.js"></script>' +
             '<link rel="stylesheet" href="./oc_gallery.css"><script type="module" src="./oc_gallery.js"></script>')
           : readFileSync(filePath);
-        response.writeHead(200, { 'Content-Type': mime.startsWith('image/') ? mime : `${mime}; charset=utf-8` });
+        const ctype = mime.startsWith('image/') ? mime : `${mime}; charset=utf-8`;
+        response.writeHead(200, { 'Content-Type': ctype });
         return response.end(content);
       }
 
@@ -936,7 +995,6 @@ export function createMondstadtRpgServer({
         });
       }
 
-
       if (method === 'GET' && pathname === '/api/database') {
         const saved = getKv('rp_mainline_state');
         const isDsmp = saved?.preset === 'dsmp_s2';
@@ -1079,12 +1137,16 @@ export function createMondstadtRpgServer({
       if (rpHandled) return;
 
       if (pathname === '/api/art/generate') return await generateArt(request,response,routeCtx);
+      const productionHandled = await production.handle({ method, pathname, request, response });
+      if (productionHandled) return;
       if (pathname === '/api/board' || pathname === '/api/works') {
         return await handleBoard({method,request,response,ctx:routeCtx,independent:pathname === '/api/works'});
       }
       if (pathname === '/api/gallery') return await handleGallery({method,request,response,ctx:routeCtx});
       if (pathname === '/api/story/style') return await handleStyle({method,request,response,ctx:routeCtx});
-      if (pathname === '/api/subjects' || pathname === '/api/subjects/media') {
+      const prefHandled = await handlePreferences({ method, pathname, request, response, ctx: routeCtx });
+      if (prefHandled) return;
+      if (pathname.startsWith('/api/subjects') || pathname.startsWith('/api/terra-atlas/')) {
         return await handleSubjects({ method, pathname, request, response, ctx: routeCtx });
       }
       const assetHandled = await handleAssetRoute({ method, pathname, request, response, ctx: routeCtx });
@@ -1097,7 +1159,6 @@ export function createMondstadtRpgServer({
       if (wmHandled) return;
       const ocStoryHandled = await handleOcStoryRoute({ method, pathname, request, response, ctx: routeCtx });
       if (ocStoryHandled) return;
-
 
       if (method === 'GET' && pathname === '/api/gear/flow') {
         const savedRp = getKv('rp_mainline_state');
@@ -1160,6 +1221,46 @@ export function createMondstadtRpgServer({
         return sendJson(response, 200, { ok: true, textMapping, duel: duelSnapshot() });
       }
 
+      if (method === 'GET' && pathname === '/api/backbone/status') {
+        return sendJson(response, 200, buildBackboneRuntimeStatus(getKv));
+      }
+
+      if (method === 'POST' && pathname === '/api/backbone/provider') {
+        const body = await readBody(request);
+        if (!hasAuthorAuthorization(body)) {
+          return sendJson(response, 403, {
+            ok: false,
+            code: 'AUTHORIZATION_REQUIRED',
+            reason: '需要作者授权（authorization.observer="author"）才能变更公共主干提供者状态。',
+          });
+        }
+        const moduleId = String(body?.moduleId || body?.id || '').trim();
+        const spec = getBackboneModuleSpec(moduleId);
+        if (!spec) {
+          return sendJson(response, 404, {
+            ok: false,
+            code: 'UNKNOWN_MODULE',
+            reason: `未找到公共主干模块「${moduleId}」。`,
+          });
+        }
+        const cur = resolveModuleProviderState(getKv, spec.id);
+        const next = buildNextProviderState(cur, body, PROVIDER_DEFAULTS[spec.id], `alt.${spec.id}`);
+        setKv(PROVIDER_KEYS[spec.id], next);
+        const legacyKey = LEGACY_DISABLED_KEYS[spec.id];
+        if (legacyKey && (body?.op === 'disable' || body?.op === 'enable' || body?.op === 'recover' || body?.op === 'reset')) {
+          setKv(legacyKey, !next.enabled);
+        }
+        const gate = evaluateModuleGate(getKv, spec.id, spec.affectedOps);
+        return sendJson(response, 200, {
+          ok: true,
+          moduleId: spec.id,
+          provider: next,
+          status: gate.ok ? 'active' : (gate.code === 'PROVIDER_VERSION_MISMATCH' ? 'version_mismatch' : 'disabled'),
+          gate,
+          runtime: buildBackboneRuntimeStatus(getKv),
+        });
+      }
+
       const opsHandled = await handleOpsRoute({ method, pathname, request, response, ctx: routeCtx });
       if (opsHandled) return;
 
@@ -1216,6 +1317,8 @@ export function createMondstadtRpgServer({
         }
 
         if (!server.listening) return finish();
+        server.closeIdleConnections?.();
+        server.closeAllConnections?.();
         server.close(finish);
       });
       return stopPromise;

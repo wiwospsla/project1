@@ -26,7 +26,11 @@ test('shared ferry locks a remote area through save/load; unlinking permits a lo
     const r=await fetch(`http://127.0.0.1:${port}/api/${path}`,body&&{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(body)});const v=await r.json();assert.equal(r.status,status,v.code);return v;
   }
-  await api('studio/action',{op:'launch_gamelet',type:'wits_duel',title:'等待'});
+  const st=await api('studio/state');
+  await api('studio/action', {
+    op: 'launch_gamelet', type: 'wits_duel', title: '等待',
+    projectId: st.projectId, epoch: st.epoch, expectedRev: st.studioRev, commandId: 'world-deps-launch-1',
+  });
   const id='windblume_plaza',peer='sc_1';
   const {studioRev:expectedRev,projectId,preset}=await api('subjects');
   const link={kind:'scene',id,expectedRev,projectId,preset,resourceLink:{peer,enabled:true,label:'渡船'}};

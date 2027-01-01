@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import {uploadAsset} from './asset_routes.mjs';
-import {editBoard} from '../../core/direction.mjs';
+import {editBoard, makeBoard, validateTimeline} from '../../core/direction.mjs';
+import {checkTurn, persistReceipt} from './turn_receipts.mjs';
+import {evaluateModuleGate} from '../../core/module_runtime.mjs';
 
 // Two storage shapes live here. `director_boards[preset]` is the legacy per-preset draft that
 // keeps its original GET/POST contract. Independent works are keyed by a server generated UUID:
@@ -57,10 +59,127 @@ function readTitle(value, fallback) {
 }
 
 function readSnapshot(board, text) {
+  if (isRecord(board) && board.timeline !== undefined) {
+    const check = validateTimeline(board.timeline, Array.isArray(board.shots) ? board.shots : []);
+    if (!check.ok) return null;
+  }
   const result = editBoard(board, {type: 'replay'});
   if (!result.ok || typeof text !== 'string' || text.length > MAX_TEXT) return null;
   if (result.board.shots.length > MAX_SHOTS) return null;
   return {board: result.board, text};
+}
+
+// Single-owner helper for Module 09+10 asset adoption into an independent director work.
+// Checks scope, rev, stable shotId/clipId, lock state, and writes board + index + receipt in one transaction.
+export function inspectWorkTarget(ctx, { workId, preset, projectId, shotId = null, clipId = null }) {
+  const found = findWork(ctx, workId, preset, projectId);
+  if (!found.ok) {
+    return {
+      exists: false, workExists: false, shotExists: false, clipExists: false,
+      locked: false, code: found.code, status: found.status,
+    };
+  }
+  const board = found.work.board;
+  const shots = Array.isArray(board?.shots) ? board.shots : [];
+  const shot = shotId ? shots.find(s => s && s.id === shotId) : null;
+  const tracks = Array.isArray(board?.timeline?.tracks) ? board.timeline.tracks : [];
+  const clips = Array.isArray(board?.timeline?.clips) ? board.timeline.clips : [];
+  let clip = null;
+  let clipTrack = null;
+  if (clipId) {
+    clip = clips.find(c => c && c.id === clipId) || null;
+    if (clip) clipTrack = tracks.find(t => t && t.id === clip.trackId) || null;
+  }
+  return {
+    exists: true,
+    workExists: true,
+    workId: found.workId,
+    title: found.entry.title || DEFAULT_TITLE,
+    workRev: found.entry.rev,
+    shotExists: shotId ? Boolean(shot) : true,
+    clipExists: clipId ? Boolean(clip) : true,
+    shot,
+    clip,
+    clipTrack,
+    shotGeneration: shot ? (shot.generation ?? `${shot.createdAt ?? ''}`) : null,
+    locked: Boolean(shot?.locked || clip?.locked || clipTrack?.locked),
+    projectId,
+    preset,
+  };
+}
+
+export function adoptAssetIntoWork(ctx, {
+  workId, preset, projectId, expectedRev, shotId = null, clipId = null,
+  field = 'sceneId', assetUrl, commandId, epoch, requestFingerprintPayload = null,
+}) {
+  if (!['actorId', 'sceneId', 'bgmId'].includes(field)) {
+    return { ok: false, status: 400, code: 'INVALID_TARGET_FIELD' };
+  }
+  if (typeof assetUrl !== 'string' || !assetUrl.startsWith('/assets/')) {
+    return { ok: false, status: 400, code: 'INVALID_ASSET_URL' };
+  }
+  if (typeof commandId !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(commandId)) {
+    return { ok: false, status: 400, code: 'INVALID_COMMAND_ID' };
+  }
+  if (typeof epoch !== 'string' || !epoch.trim()) {
+    return { ok: false, status: 400, code: 'INVALID_COMMAND' };
+  }
+  const found = findWork(ctx, workId, preset, projectId);
+  if (!found.ok) return { ok: false, status: found.status, code: found.code };
+
+  const cmdPayload = requestFingerprintPayload && typeof requestFingerprintPayload === 'object'
+    ? { ...requestFingerprintPayload, commandId, projectId, epoch }
+    : { op: 'adopt_work_asset', workId, shotId, clipId, field, assetUrl, expectedRev, commandId, projectId, epoch };
+  const command = checkTurn(ctx, projectId, cmdPayload, 'turn-receipt-v1');
+  if (command?.error) {
+    return { ok: false, status: command.error === 'INVALID_COMMAND_ID' ? 400 : 409, code: command.error };
+  }
+  if (command?.prior) {
+    const saved = ctx.getKv(JSON.stringify(['turn-receipt-v1', projectId, command.prior.commandId]), null);
+    const resp = saved?.response && typeof saved.response === 'object' ? saved.response : {};
+    return {
+      ok: true, status: 200, replayed: true, receipt: command.prior, workId,
+      rev: resp.rev ?? command.prior.turn, assetUrl: resp.assetUrl ?? assetUrl, ...resp,
+    };
+  }
+
+  if (found.entry.rev !== expectedRev) return { ok: false, status: 409, code: 'STALE_BOARD', currentRev: found.entry.rev };
+
+  const targetInfo = inspectWorkTarget(ctx, { workId, preset, projectId, shotId, clipId });
+  if (shotId && !targetInfo.shotExists) return { ok: false, status: 404, code: 'TARGET_SHOT_DELETED' };
+  if (clipId && !targetInfo.clipExists) return { ok: false, status: 404, code: 'TARGET_CLIP_DELETED' };
+  if (targetInfo.locked) return { ok: false, status: 409, code: 'TARGET_LOCKED' };
+
+  let nextBoard = found.work.board;
+  if (shotId) {
+    const edited = editBoard(nextBoard, { type: 'patch', id: shotId, patch: { [field]: assetUrl } });
+    if (!edited.ok) return { ok: false, status: 409, code: edited.code || 'SHOT_PATCH_FAILED' };
+    nextBoard = edited.board;
+  }
+  if (clipId && Array.isArray(nextBoard?.timeline?.clips)) {
+    const nextClips = nextBoard.timeline.clips.map(c => c && c.id === clipId ? { ...c, assetRef: assetUrl } : c);
+    nextBoard = { ...nextBoard, timeline: { ...nextBoard.timeline, clips: nextClips } };
+  }
+  const snapshot = readSnapshot(nextBoard, found.work.text);
+  if (!snapshot) return { ok: false, status: 400, code: 'INVALID_BOARD' };
+
+  const savedWork = {
+    board: snapshot.board,
+    text: snapshot.text,
+    ...(found.work.sourceRef ? { sourceRef: found.work.sourceRef } : {}),
+    ...(found.work.sourceSnapshot ? { sourceSnapshot: found.work.sourceSnapshot } : {}),
+    ...(found.work.storyDraftProvenance ? { storyDraftProvenance: found.work.storyDraftProvenance } : {}),
+  };
+  const refs = mergeAssetRefs(found.entry.assetRefs, [assetUrl, ...collectAssetRefs(snapshot.board, snapshot.text)]);
+  const nextEntry = { ...found.entry, rev: found.entry.rev + 1, assetRefs: refs, updatedAt: Date.now() };
+  const payload = workPayload(preset, projectId, found.workId, nextEntry, savedWork);
+  let receipt;
+  commit(ctx, () => {
+    ctx.setKv(workKey(found.workId), savedWork);
+    ctx.setKv(INDEX_KEY, { ...readIndex(ctx), [found.workId]: nextEntry });
+    if (command?.key) receipt = persistReceipt(ctx, command, nextEntry.rev, { response: { workId, rev: nextEntry.rev, assetUrl } });
+  });
+  return { ok: true, status: 200, replayed: false, ...payload, assetUrl, receipt };
 }
 
 function assetUrlsIn(value, into) {
@@ -105,12 +224,180 @@ function findWork(ctx, rawWorkId, preset, projectId) {
 }
 
 function workPayload(preset, projectId, workId, entry, work) {
-  return {
+  const payload = {
     ok: true, preset, projectId, workId,
     title: typeof entry.title === 'string' ? entry.title : DEFAULT_TITLE,
     board: work.board ?? null,
     text: typeof work.text === 'string' ? work.text : '',
     rev: entry.rev,
+  };
+  if (work.sourceRef) payload.sourceRef = work.sourceRef;
+  if (work.sourceSnapshot) payload.sourceSnapshot = work.sourceSnapshot;
+  if (work.storyDraftProvenance) payload.storyDraftProvenance = work.storyDraftProvenance;
+  return payload;
+}
+
+const FORBIDDEN_CLIENT_SOURCE_FIELDS = ['publicText', 'visibility', 'sourceSnapshot', 'sourceRef', 'approvedText'];
+
+function findGameletEvent(ctx, eventId, version, preset) {
+  const studio = ctx.getKv('unified_studio_state', null);
+  if (!studio || typeof studio !== 'object') return null;
+  const fromList = Array.isArray(studio.gameletEvents)
+    ? studio.gameletEvents.find(e => e && e.id === eventId && e.version === version)
+    : null;
+  let ev = fromList || null;
+  if (!ev && studio.actors && typeof studio.actors === 'object') {
+    for (const actor of Object.values(studio.actors)) {
+      const list = Array.isArray(actor?.life?.gameletResult)
+        ? actor.life.gameletResult
+        : (actor?.life?.gameletResult ? [actor.life.gameletResult] : []);
+      const hit = list.find(e => e && e.id === eventId && e.version === version);
+      if (hit) {
+        ev = hit;
+        break;
+      }
+    }
+  }
+  if (!ev) return { ok: false, status: 404, code: 'SOURCE_EVENT_NOT_FOUND' };
+  if (ev.preset !== preset) return { ok: false, status: 409, code: 'SOURCE_SCOPE_MISMATCH' };
+  const publicText = typeof ev.publicText === 'string' && ev.publicText.trim() ? ev.publicText.trim() : '';
+  const hasSecretField = (text) => {
+    if (typeof text !== 'string' || !text) return false;
+    return studio.actors && Object.values(studio.actors).some(a =>
+      a?.beliefs?.disclosure?.some(r => r && r.scope !== 'public' && r.text && text.includes(r.text))
+    );
+  };
+  if (publicText && hasSecretField(publicText)) {
+    return { ok: false, status: 403, code: 'SOURCE_CONTAINS_SECRET' };
+  }
+  if (ev.visibility !== 'public') return { ok: false, status: 403, code: 'SOURCE_NOT_PUBLIC' };
+  const scene = studio.scenes?.[ev.sceneId];
+  if (!scene || scene.visibility !== 'public') return { ok: false, status: 403, code: 'SOURCE_NOT_PUBLIC' };
+  if (!publicText) return { ok: false, status: 409, code: 'SOURCE_TEXT_EMPTY' };
+  if (!ev.sceneId || !ev.traceId) return { ok: false, status: 409, code: 'SOURCE_TRACE_MISSING' };
+  const traceExists = Array.isArray(scene?.traces) && scene.traces.some(t => t && t.id === ev.traceId);
+  if (!traceExists) return { ok: false, status: 409, code: 'SOURCE_TRACE_MISSING' };
+  return {
+    ok: true,
+    sourceRef: {
+      eventId: ev.id,
+      version: ev.version,
+      kind: ev.kind || 'gamelet_result',
+      instanceId: ev.instanceId || null,
+      actorId: ev.actorId || null,
+      witness: ev.witness || null,
+      sceneId: ev.sceneId,
+      traceId: ev.traceId,
+      preset: ev.preset,
+      tick: ev.tick,
+      visibility: 'public',
+    },
+    sourceSnapshot: {
+      eventId: ev.id,
+      version: ev.version,
+      publicText,
+      visibility: 'public',
+      summary: typeof ev.summary === 'string' ? ev.summary : publicText,
+      title: typeof ev.title === 'string' ? ev.title : '',
+      preset: ev.preset,
+      tick: ev.tick,
+    },
+  };
+}
+
+function resolveClientSource(ctx, body, preset) {
+  for (const field of FORBIDDEN_CLIENT_SOURCE_FIELDS) {
+    if (Object.hasOwn(body, field)) {
+      return { ok: false, status: 400, code: 'FORBIDDEN_CLIENT_SOURCE_FIELD' };
+    }
+  }
+  const hasEventId = Object.hasOwn(body, 'sourceEventId');
+  const hasVersion = Object.hasOwn(body, 'sourceVersion');
+  if (!hasEventId && !hasVersion) return { ok: true, sourceRef: null, sourceSnapshot: null };
+  if (
+    typeof body.sourceEventId !== 'string' || !body.sourceEventId.trim()
+    || !Number.isSafeInteger(body.sourceVersion) || body.sourceVersion < 1
+  ) {
+    return { ok: false, status: 400, code: 'INVALID_SOURCE_REF' };
+  }
+  const resolved = findGameletEvent(ctx, body.sourceEventId.trim(), body.sourceVersion, preset);
+  return resolved || { ok: false, status: 404, code: 'SOURCE_EVENT_NOT_FOUND' };
+}
+
+function sanitizeFactSources(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw.slice(0, 64)) {
+    if (!isRecord(item)) continue;
+    const factId = typeof item.factId === 'string' ? item.factId.trim().slice(0, 48) : '';
+    const src = isRecord(item.source) ? item.source : item;
+    const sourceType = typeof src.type === 'string'
+      ? src.type.trim().slice(0, 32)
+      : (typeof item.sourceType === 'string' ? item.sourceType.trim().slice(0, 32) : '');
+    const sourceId = typeof src.id === 'string'
+      ? src.id.trim().slice(0, 160)
+      : (typeof item.sourceId === 'string' ? item.sourceId.trim().slice(0, 160) : '');
+    const sourceLabel = typeof src.label === 'string'
+      ? src.label.trim().slice(0, 80)
+      : (typeof item.sourceLabel === 'string' ? item.sourceLabel.trim().slice(0, 80) : '');
+    if (!factId || !sourceType) continue;
+    const entry = { factId, sourceType, sourceId, sourceLabel };
+    const actorId = typeof src.actorId === 'string' ? src.actorId.trim().slice(0, 48)
+      : (typeof item.actorId === 'string' ? item.actorId.trim().slice(0, 48) : '');
+    if (actorId) entry.actorId = actorId;
+    const cardId = typeof src.cardId === 'string' ? src.cardId.trim().slice(0, 48)
+      : (typeof item.cardId === 'string' ? item.cardId.trim().slice(0, 48) : '');
+    if (cardId) entry.cardId = cardId;
+    const linkedOcId = typeof src.linkedOcId === 'string' ? src.linkedOcId.trim().slice(0, 48)
+      : (typeof item.linkedOcId === 'string' ? item.linkedOcId.trim().slice(0, 48) : '');
+    if (linkedOcId) entry.linkedOcId = linkedOcId;
+    const eventId = typeof src.eventId === 'string' ? src.eventId.trim().slice(0, 80)
+      : (typeof item.eventId === 'string' ? item.eventId.trim().slice(0, 80) : '');
+    if (eventId) entry.eventId = eventId;
+    const sourceRev = typeof src.sourceRev === 'string' ? src.sourceRev.trim().slice(0, 32)
+      : (typeof item.sourceRev === 'string' ? item.sourceRev.trim().slice(0, 32) : '');
+    if (sourceRev) entry.sourceRev = sourceRev;
+    const branch = typeof src.branch === 'string' ? src.branch.trim().slice(0, 48)
+      : (typeof item.branch === 'string' ? item.branch.trim().slice(0, 48) : '');
+    if (branch) entry.branch = branch;
+    if (Number.isFinite(Number(src.tick ?? item.tick))) entry.tick = Math.max(0, Math.round(Number(src.tick ?? item.tick)));
+    if (Number.isFinite(Number(src.lifeTick ?? item.lifeTick))) entry.lifeTick = Math.max(0, Math.round(Number(src.lifeTick ?? item.lifeTick)));
+    if (Number.isFinite(Number(src.worldTick ?? item.worldTick))) entry.worldTick = Math.max(0, Math.round(Number(src.worldTick ?? item.worldTick)));
+    const visibility = typeof src.visibility === 'string' ? src.visibility.trim().slice(0, 24)
+      : (typeof item.visibility === 'string' ? item.visibility.trim().slice(0, 24) : '');
+    if (visibility) entry.visibility = visibility;
+    out.push(entry);
+  }
+  return out;
+}
+
+function resolveStoryDraftProvenance(ctx, body, preset) {
+  if (!Object.hasOwn(body, 'storyDraftRef') || body.storyDraftRef === null || body.storyDraftRef === undefined) {
+    return { ok: true, provenance: null };
+  }
+  const ref = body.storyDraftRef;
+  if (!isRecord(ref) || typeof ref.storyRev !== 'string' || !ref.storyRev.trim()) {
+    return { ok: false, status: 400, code: 'INVALID_STORY_DRAFT_REF' };
+  }
+  const sp = ctx.getKv('story_process_state');
+  const factIds = Array.isArray(ref.factIds)
+    ? ref.factIds.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim().slice(0, 48)).slice(0, 64)
+    : [];
+  const factSources = sanitizeFactSources(ref.factSources);
+  const standalone = ref.standaloneMode === true || sp?.standaloneMode === true;
+  return {
+    ok: true,
+    provenance: {
+      kind: 'story_process_draft',
+      storyRev: ref.storyRev.trim().slice(0, 64),
+      rev: Number.isSafeInteger(ref.rev) ? ref.rev : (sp?.rev || 1),
+      syuzhetMode: typeof ref.syuzhetMode === 'string' ? ref.syuzhetMode.slice(0, 32) : (sp?.syuzhetMode || 'dramatic_irony'),
+      standaloneMode: standalone,
+      preset,
+      factIds,
+      ...(factSources.length > 0 ? { factSources } : {}),
+      authorEditable: true,
+    },
   };
 }
 
@@ -167,23 +454,77 @@ function workShotImage({ctx, body, response, found, send}) {
   return;
 }
 
+function matchesCanonicalBoard(actual, expected) {
+  if (Object.is(actual, expected)) return true;
+  if (actual === null || expected === null || typeof actual !== 'object' || typeof expected !== 'object') {
+    return false;
+  }
+  if (Array.isArray(actual) !== Array.isArray(expected)) return false;
+  if (Array.isArray(actual)) {
+    return actual.length === expected.length && actual.every((item, i) => matchesCanonicalBoard(item, expected[i]));
+  }
+  const actualKeys = Object.keys(actual);
+  const expectedKeys = Object.keys(expected);
+  if (actualKeys.length !== expectedKeys.length) return false;
+  return expectedKeys.every(key => Object.hasOwn(actual, key) && matchesCanonicalBoard(actual[key], expected[key]));
+}
+
+function buildVerifiedSourceSnapshot(publicText, body) {
+  const expectedBoard = makeBoard(publicText, {style: 'film'});
+  const snapshot = readSnapshot(expectedBoard, publicText);
+  if (!snapshot) return {ok: false, status: 409, code: 'SOURCE_TEXT_INVALID'};
+  if (body.text !== undefined) {
+    if (typeof body.text !== 'string' || body.text.trim() !== publicText) {
+      return {ok: false, status: 409, code: 'SOURCE_TEXT_MISMATCH'};
+    }
+  }
+  if (body.board !== undefined) {
+    const clientBoard = editBoard(body.board, {type: 'replay'});
+    if (!clientBoard.ok) return {ok: false, status: 400, code: 'INVALID_BOARD'};
+    if (!matchesCanonicalBoard(body.board, snapshot.board)) {
+      return {ok: false, status: 409, code: 'SOURCE_TEXT_MISMATCH'};
+    }
+  }
+  return {ok: true, snapshot};
+}
+
 function writeWork({ctx, body, response, preset, projectId, send}) {
   const found = findWork(ctx, body.workId, preset, projectId);
   if (!found.ok) return send(found.status, {ok: false, code: found.code});
   if (scopeMismatch(body, preset, projectId)) return send(409, {ok: false, code: 'WORK_SCOPE_MISMATCH'});
   if (body.expectedRev !== found.entry.rev) return send(409, {ok: false, code: 'STALE_BOARD'});
   if (body.op === 'shotImage') return workShotImage({ctx, body, response, found, send});
-  const snapshot = readSnapshot(body.board, body.text);
-  if (!snapshot) return send(400, {ok: false, code: 'INVALID_BOARD'});
+  for (const field of FORBIDDEN_CLIENT_SOURCE_FIELDS) {
+    if (Object.hasOwn(body, field)) return send(400, {ok: false, code: 'FORBIDDEN_CLIENT_SOURCE_FIELD'});
+  }
+  if (Object.hasOwn(body, 'sourceEventId') || Object.hasOwn(body, 'sourceVersion')) {
+    return send(409, {ok: false, code: 'SOURCE_REF_IMMUTABLE'});
+  }
+  let snapshot;
+  if (found.work.sourceSnapshot) {
+    const checked = buildVerifiedSourceSnapshot(found.work.sourceSnapshot.publicText, body);
+    if (!checked.ok) return send(checked.status, {ok: false, code: checked.code});
+    snapshot = checked.snapshot;
+  } else {
+    snapshot = readSnapshot(body.board, body.text);
+    if (!snapshot) return send(400, {ok: false, code: 'INVALID_BOARD'});
+  }
   const title = readTitle(body.title, found.entry.title);
   if (title === null) return send(400, {ok: false, code: 'INVALID_WORK_TITLE'});
+  const savedWork = {
+    board: snapshot.board,
+    text: snapshot.text,
+    ...(found.work.sourceRef ? {sourceRef: found.work.sourceRef} : {}),
+    ...(found.work.sourceSnapshot ? {sourceSnapshot: found.work.sourceSnapshot} : {}),
+    ...(found.work.storyDraftProvenance ? {storyDraftProvenance: found.work.storyDraftProvenance} : {}),
+  };
   const refs = mergeAssetRefs(found.entry.assetRefs, collectAssetRefs(snapshot.board, snapshot.text));
   const entry = {...found.entry, title, rev: found.entry.rev + 1, assetRefs: refs, updatedAt: Date.now()};
   commit(ctx, () => {
-    ctx.setKv(workKey(found.workId), {board: snapshot.board, text: snapshot.text});
+    ctx.setKv(workKey(found.workId), savedWork);
     ctx.setKv(INDEX_KEY, {...readIndex(ctx), [found.workId]: entry});
   });
-  return send(200, workPayload(preset, projectId, found.workId, entry, snapshot));
+  return send(200, workPayload(preset, projectId, found.workId, entry, savedWork));
 }
 
 // Copy makes a new identity from the current snapshot, including an unsaved conflict draft.
@@ -192,21 +533,64 @@ function writeWork({ctx, body, response, preset, projectId, send}) {
 // Any workId in the body is ignored; the server mints the identity and starts at rev 1.
 function copyWork({ctx, body, preset, projectId, send}) {
   if (scopeMismatch(body, preset, projectId)) return send(409, {ok: false, code: 'WORK_SCOPE_MISMATCH'});
-  const snapshot = readSnapshot(body.board, body.text);
-  if (!snapshot) return send(400, {ok: false, code: 'INVALID_BOARD'});
+  const hasCommandId = Object.hasOwn(body, 'commandId') && body.commandId !== undefined;
+  const hasRequestId = Object.hasOwn(body, 'requestId') && body.requestId !== undefined;
+  const hasCommand = hasCommandId || hasRequestId;
+  if (hasCommandId && hasRequestId && body.commandId !== body.requestId) {
+    return send(400, {ok: false, code: 'INVALID_COMMAND_ID'});
+  }
+  if (hasCommand && (typeof body.epoch !== 'string' || !body.epoch.trim())) {
+    return send(400, {ok: false, code: 'INVALID_COMMAND'});
+  }
+  const command = hasCommand ? checkTurn(ctx, projectId, body, 'work-copy-receipt-v1') : null;
+  if (command?.error) {
+    return send(command.error === 'INVALID_COMMAND_ID' ? 400 : 409, {ok: false, code: command.error});
+  }
+  if (command?.prior) {
+    const saved = ctx.getKv(JSON.stringify(['work-copy-receipt-v1', projectId, command.prior.commandId]), null);
+    if (!isRecord(saved?.response)) return send(409, {ok: false, code: 'COMMAND_CONFLICT'});
+    return send(200, {...saved.response, receipt: command.prior, replayed: true});
+  }
+  const source = resolveClientSource(ctx, body, preset);
+  if (!source.ok) return send(source.status, {ok: false, code: source.code});
+  const storyProv = resolveStoryDraftProvenance(ctx, body, preset);
+  if (!storyProv.ok) return send(storyProv.status, {ok: false, code: storyProv.code});
+  if (source.sourceRef && storyProv.provenance) {
+    return send(400, {ok: false, code: 'CONFLICTING_SOURCE_REFS'});
+  }
+  let snapshot;
+  if (source.sourceSnapshot) {
+    const checked = buildVerifiedSourceSnapshot(source.sourceSnapshot.publicText, body);
+    if (!checked.ok) return send(checked.status, {ok: false, code: checked.code});
+    snapshot = checked.snapshot;
+  } else {
+    snapshot = readSnapshot(body.board, body.text);
+    if (!snapshot) return send(400, {ok: false, code: 'INVALID_BOARD'});
+  }
   const title = readTitle(body.title, DEFAULT_TITLE);
   if (title === null) return send(400, {ok: false, code: 'INVALID_WORK_TITLE'});
+  const savedWork = {
+    board: snapshot.board,
+    text: snapshot.text,
+    ...(source.sourceRef ? {sourceRef: source.sourceRef, sourceSnapshot: source.sourceSnapshot} : {}),
+    ...(storyProv.provenance ? {storyDraftProvenance: storyProv.provenance} : {}),
+  };
   const workId = crypto.randomUUID();
   const now = Date.now();
   const entry = {
     workId, projectId, preset, title, rev: 1,
     createdAt: now, updatedAt: now, assetRefs: collectAssetRefs(snapshot.board, snapshot.text),
+    ...(source.sourceRef ? {sourceRef: source.sourceRef} : {}),
+    ...(storyProv.provenance ? {storyDraftProvenance: storyProv.provenance} : {}),
   };
+  const payload = workPayload(preset, projectId, workId, entry, savedWork);
+  let receipt;
   commit(ctx, () => {
-    ctx.setKv(workKey(workId), {board: snapshot.board, text: snapshot.text});
+    ctx.setKv(workKey(workId), savedWork);
     ctx.setKv(INDEX_KEY, {...readIndex(ctx), [workId]: entry});
+    if (command?.key) receipt = persistReceipt(ctx, command, entry.rev, {response: payload});
   });
-  return send(200, workPayload(preset, projectId, workId, entry, snapshot));
+  return send(200, receipt ? {...payload, receipt, replayed: false} : payload);
 }
 
 export async function handleBoard({method, request, response, ctx, independent = false}) {
@@ -218,6 +602,8 @@ export async function handleBoard({method, request, response, ctx, independent =
     return readBoard({request, ctx, send});
   }
   if (!body) return send(405, {ok: false, code: 'METHOD_NOT_ALLOWED'});
+  const directorGate = evaluateModuleGate(ctx.getKv, 'director', [body.op || (Object.hasOwn(body, 'workId') ? 'work_write' : 'board_save')]);
+  if (!directorGate.ok) return send(directorGate.status, { ...directorGate, readOnly: true });
   const preset = currentPreset(ctx);
   const projectId = activeProjectId(ctx);
   if (independent !== (body.op === 'copy' || Object.hasOwn(body,'workId'))) return send(400,{ok:false,code:'INVALID_SCOPE'});
@@ -238,6 +624,12 @@ export async function handleBoard({method, request, response, ctx, independent =
     });
     if (asset) return send(200, {ok: true, url: asset.url});
     return;
+  }
+  if (isRecord(body.board) && body.board.timeline !== undefined) {
+    const tlCheck = validateTimeline(body.board.timeline, Array.isArray(body.board.shots) ? body.board.shots : []);
+    if (!tlCheck.ok) {
+      return send(400, {ok: false, code: tlCheck.code, reason: tlCheck.reason});
+    }
   }
   const result = editBoard(body.board, {type: 'replay'});
   if (!result.ok || typeof body.text !== 'string' || body.text.length > MAX_TEXT || result.board.shots.length > MAX_SHOTS) {

@@ -56,7 +56,11 @@ test('local progress survives a save, rejects stale input and does not change pl
     if(path==='life' && r.ok)result.studioRev=Number(r.headers.get('X-P1-Life-Revision'));
     return result;
   }
-  await api('studio/action',{op:'launch_gamelet',type:'wits_duel',title:'待决'});
+  const st=await api('studio/state');
+  await api('studio/action', {
+    op: 'launch_gamelet', type: 'wits_duel', title: '待决',
+    projectId: st.projectId, epoch: st.epoch, expectedRev: st.studioRev, commandId: 'local-time-launch-1',
+  });
   const {studioRev,projectId,preset}=await api('life',{op:'plan',actorId,action:'train'});
   const cmd={...move,expectedRev:studioRev,projectId,preset};
   const step=await api('life',cmd);

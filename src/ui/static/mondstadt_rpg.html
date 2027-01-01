@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="./mondstadt_rpg.css">
 <link rel="stylesheet" href="./oc_lab.css">
 <link rel="stylesheet" href="./studio_shell.css">
+<link rel="stylesheet" href="./terra_atlas_panel.css">
 <script type="module" src="./mondstadt_rpg.js"></script>
 <script type="module" src="./oc_lab.js"></script>
 <!-- P1_SUBJECT_PANEL -->
@@ -29,7 +30,7 @@
 <h1 class="hero-title">风花之刻</h1>
 <p class="hero-subtitle">流感知 → 事件分配 → 作用落印 → 主体唤醒。每一次许诺、改约与沉默，都在星图上留下不可逆的引力线。</p>
 <div class="hero-actions">
-<button type="button" id="btn-enter-stage" class="btn-primary-hero">进入 RP 主线（立即开玩）</button>
+<button type="button" id="btn-enter-stage" class="btn-primary-hero">进入人物互动（立即开玩）</button>
 <button type="button" id="btn-enter-director" class="btn-ghost-hero">星图与导演台</button>
 </div>
 </div>
@@ -50,14 +51,14 @@
 <button type="button" id="btn-p1-menu" aria-controls="p1-view-switcher" aria-expanded="false">☰ 菜单</button>
 </nav>
 </header>
-<nav id="p1-view-switcher" role="tablist" aria-label="P1 全景融合视角切换" hidden style="display:flex;flex-wrap:wrap;gap:6px;padding:8px 0;margin-bottom:8px;border-bottom:1px solid rgba(255,255,255,0.09)">
+<nav id="p1-view-switcher" role="tablist" aria-label="P1 全景融合视角切换" hidden>
 <button type="button" id="p1-tab-orange" aria-pressed="true" data-p1-view="orange">回到主窗口</button>
 <button type="button" id="p1-tab-all" aria-pressed="false" data-p1-view="all">全景融合（全保留）</button>
 <button type="button" id="p1-tab-stage" aria-pressed="false" data-p1-view="stage">经典星图与舞台</button>
 <button type="button" id="p1-tab-sim" aria-pressed="false" data-p1-view="sim">上帝视角沙盘</button>
 <button type="button" id="p1-tab-rp" aria-pressed="false" data-p1-view="rp">开放世界 RP 与卡牌</button>
 <button type="button" id="p1-tab-dir" aria-pressed="false" data-p1-view="dir">导演台 / RPGMakerPlus</button>
-<button type="button" id="p1-tab-story" aria-pressed="false" data-p1-view="story">讲故事逻辑台（哲学/体制/BDI）</button>
+<button type="button" id="p1-tab-story" aria-pressed="false" data-p1-view="story">故事过程与动机</button>
 <button type="button" id="btn-open-db">F9 数据库</button>
 <button type="button" id="btn-open-projects">＋ 新建/导入游戏</button>
 </nav>
@@ -115,7 +116,7 @@
 <button type="button" class="rm-nav-btn" data-studio-view="sim">上帝沙盘</button>
 <button type="button" class="rm-nav-btn" data-studio-view="rp">开放 RP</button>
 <button type="button" class="rm-nav-btn" data-studio-view="dir">导演 / DSL</button>
-<button type="button" class="rm-nav-btn" data-studio-view="story">故事理论台</button>
+<button type="button" class="rm-nav-btn" data-studio-view="story">故事过程与动机</button>
 </div>
 <div class="rm-dock-section">
 <div class="rm-dock-label">③ 快捷工具</div>
@@ -228,7 +229,7 @@
 </div>
 <div id="orange-choices" class="vn-choices"></div>
 <div class="vn-input-row">
-<input id="orange-input" type="text" placeholder="输入自由行动/台词（Enter 发送 · 1/2/3 选分支 · 拖名牌可移窗）">
+<input id="orange-input" type="text" placeholder="输入行动，或按 1/2/3 选分支">
 <button type="button" id="btn-orange-send">发送 / 继续</button>
 <button type="button" id="btn-orange-loc-next">切地点</button>
 </div>
@@ -281,14 +282,18 @@
 <span id="studio-sb-mode">模式: —</span>
 </footer>
 <section id="oc-lab-root" class="oc-lab-shell" aria-label="OC 心理与关系传播推演画布"></section>
-<section id="story-process-panel" class="quick-play-strip" aria-label="讲故事过程外置工作台">
-<div class="quick-card" style="grid-column: 1 / -1; border: 1px solid rgba(240,207,110,0.55); background: #10151f">
-<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
-<span class="section-eyebrow" style="margin:0;color:#f0cf6e">STORYTELLING PROCESS · 讲故事过程外置台（故事逻辑 Fabula/Syuzhet × 游戏代价矩阵 × 角色 BDI/盲区 × 康德/尼采/诺思/斯科特/赫希曼）</span>
-<span id="sp-audit-bar" style="font-size:0.82rem;color:#57c5b6">待加载讲故事台账…</span>
+<section id="story-process-panel" class="quick-play-strip" aria-label="故事过程与动机工作台">
+<div class="quick-card author-panel-card author-panel-card--gold">
+<div class="author-panel-head sp-panel-head">
+<div class="sp-title-group">
+<h2 class="sp-task-title">故事过程与动机</h2>
+<p class="sp-task-subtitle">查看角色当前信念与盲区、未收伏笔和制度摩擦，先确认视角与编排，再钉入作者纠偏红线。</p>
 </div>
-<div class="quick-actions" style="align-items:center;margin-bottom:8px">
-<label for="sp-syuzhet" style="font-size:0.82rem">叙事编排：</label>
+<span id="sp-audit-bar" class="author-panel-meta sp-audit-summary">待加载故事台账…</span>
+</div>
+<div class="sp-controls-row" style="margin-bottom:8px">
+<div class="sp-control-field">
+<label for="sp-syuzhet">叙事编排：</label>
 <select id="sp-syuzhet">
 <option value="dramatic_irony">戏剧反讽（观众知底牌）</option>
 <option value="mystery">悬疑推理（层层揭开）</option>
@@ -296,32 +301,48 @@
 <option value="rashomon">罗生门（多视角冲突）</option>
 </select>
 <button type="button" id="btn-sp-syuzhet">切换编排</button>
-<label for="sp-actor" style="font-size:0.82rem">审视角色：</label>
+</div>
+<div class="sp-control-field">
+<label for="sp-actor">审视角色：</label>
 <select id="sp-actor">
-<option value="jean">琴（康德×韦伯）</option>
-<option value="diluc">迪卢克（尼采×赫希曼）</option>
-<option value="venti">温迪（萨特×巴赫金）</option>
-<option value="flora">芙萝拉（奥斯特罗姆）</option>
+<option value="jean">琴（守住约定）</option>
+<option value="diluc">迪卢克（另寻办法）</option>
+<option value="venti">温迪（当面协商）</option>
+<option value="flora">芙萝拉（街坊互助）</option>
 </select>
 <button type="button" id="btn-sp-load">刷新台账</button>
 </div>
-<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:8px;margin-bottom:8px;font-size:0.83rem">
-<div id="sp-bdi-box" style="padding:8px;border:1px solid #2b384a;border-radius:6px;background:#141b27;line-height:1.6">角色 BDI 加载中…</div>
-<div id="sp-gun-box" style="padding:8px;border:1px solid #2b384a;border-radius:6px;background:#141b27;line-height:1.6">伏笔账本加载中…</div>
-<div id="sp-inst-box" style="padding:8px;border:1px solid #2b384a;border-radius:6px;background:#141b27;line-height:1.6">现实体制摩擦加载中…</div>
 </div>
-<div class="quick-actions" style="align-items:center">
-<input id="sp-override-input" type="text" placeholder="写一条作者纠偏红线（如：禁止让琴无故全知或放弃秩序原则）" style="flex:1 1 300px;padding:7px 10px">
+<div class="author-panel-grid sp-summary-grid">
+<div id="sp-bdi-box" class="author-subcard sp-summary-card">角色动机加载中…</div>
+<div id="sp-gun-box" class="author-subcard sp-summary-card">伏笔账本加载中…</div>
+<div id="sp-inst-box" class="author-subcard sp-summary-card">现实体制摩擦加载中…</div>
+</div>
+<div class="quick-actions sp-override-row" style="align-items:center">
+<input id="sp-override-input" type="text" placeholder="写一条作者纠偏红线（如：禁止让琴无故全知或放弃秩序原则）" style="flex:1 1 260px;padding:7px 10px">
 <button type="button" id="btn-sp-override">钉入纠偏红线</button>
 </div>
-<pre id="sp-steer-out" style="margin:8px 0 0;padding:8px;max-height:120px;overflow-y:auto;font-size:0.78rem;background:#0a0f17;border:1px solid #242e3e;border-radius:6px;color:#cfd9e8"></pre>
+<details class="author-details sp-steer-details">
+<summary>当前写作约束原文（引擎注入提示）</summary>
+<pre id="sp-steer-out" class="author-log-box"></pre>
+</details>
+<details class="author-details sp-terms-details" id="sp-terms-details">
+<summary>术语与引擎</summary>
+<dl class="sp-terms-list">
+<div><dt>STORYTELLING PROCESS</dt><dd>讲故事过程外置台：把事实、叙述顺序、角色动机与伏笔约束显式展示给作者审阅和纠偏。</dd></div>
+<div><dt>Fabula / Syuzhet</dt><dd>故事事实层（Fabula，按真实时间发生）与叙事编排层（Syuzhet，给观众揭示的顺序）分离。</dd></div>
+<div><dt>BDI / 认知盲区</dt><dd>Belief（信念）/ Desire（欲望）/ Intention（意图）与角色不知道的盲区，防止角色无故全知。</dd></div>
+<div><dt>游戏代价矩阵 &amp; 体制模型</dt><dd>结合康德 / 尼采 / 诺思 / 斯科特 / 赫希曼 / 奥斯特罗姆等理论，提示正式规则与民间潜规则的摩擦。</dd></div>
+<div><dt>权威源与编排键</dt><dd><code>story_process_state</code> · 编排键 <code>dramatic_irony</code> / <code>mystery</code> / <code>chronological</code> / <code>rashomon</code></dd></div>
+</dl>
+</details>
 </div>
 </section>
 <section id="world-sim-plus-panel" class="quick-play-strip" aria-label="上帝视角多节点涌现沙盘">
-<div class="quick-card" style="grid-column: 1 / -1; border: 1px solid rgba(87,197,182,0.55); background: #0c121a">
-<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
-<span class="section-eyebrow" style="margin:0;color:#57c5b6">GOD'S-EYE WORLD SIMULATOR PLUS · 上帝视角多节点涌现沙盘（人 / 事件 / 制度同构 · 零算力推演 + 按需单点叙述）</span>
-<span id="sim-tick-bar" style="font-size:0.82rem;color:#d4b272">第 0 拍 · 节点加载中…</span>
+<div class="quick-card author-panel-card author-panel-card--pine">
+<div class="author-panel-head">
+<span class="section-eyebrow author-panel-eyebrow--pine">GOD'S-EYE WORLD SIMULATOR PLUS · 上帝视角多节点涌现沙盘（人 / 事件 / 制度同构 · 零算力推演 + 按需单点叙述）</span>
+<span id="sim-tick-bar" class="author-panel-meta--gold">第 0 拍 · 节点加载中…</span>
 </div>
 <div class="quick-actions" style="align-items:center;margin-bottom:8px">
 <input id="sim-inject-input" type="text" placeholder="一句话改变世界（如：长老院颁布全面禁酒令导致迪卢克抗议 / 神秘刺客潜入花市触发危机）" style="flex:1 1 320px;padding:7px 10px">
@@ -330,41 +351,41 @@
 <button type="button" id="btn-sim-step5">推演 +5 拍</button>
 <button type="button" id="btn-sim-reset">重置沙盘</button>
 </div>
-<div id="sim-nodes-grid" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px"></div>
-<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px">
-<div id="sim-focus-card" style="padding:10px;border:1px solid #2b384a;border-radius:6px;background:#111926;font-size:0.86rem;line-height:1.65">点击上方任意「制度 / 人物 / 事件」节点，切换上帝焦点视角观测因果流与博弈张力。</div>
-<div style="padding:10px;border:1px solid #2b384a;border-radius:6px;background:#111926;font-size:0.86rem;line-height:1.65">
-<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px">
-<strong style="color:#f0cf6e">按需单点叙述（省算力）</strong>
+<div id="sim-nodes-grid" class="author-node-grid"></div>
+<div class="author-panel-grid">
+<div id="sim-focus-card" class="author-subcard" style="padding:10px;font-size:0.86rem;line-height:1.65">点击上方任意「制度 / 人物 / 事件」节点，切换上帝焦点视角观测因果流与博弈张力。</div>
+<div class="author-subcard" style="padding:10px;font-size:0.86rem;line-height:1.65">
+<div class="author-subcard-head">
+<strong class="author-heading" style="margin:0">按需单点叙述（省算力）</strong>
 <button type="button" id="btn-sim-narrate">仅渲染当前焦点</button>
 </div>
-<div id="sim-narrate-out" style="white-space:pre-wrap;color:#cfd9e8">只有点这里才会生成该节点的小说级叙述；日常推演 100 拍也耗费 0 token。</div>
+<div id="sim-narrate-out" style="white-space:pre-wrap">只有点这里才会生成该节点的小说级叙述；日常推演 100 拍也耗费 0 token。</div>
 </div>
 </div>
-<pre id="sim-log-out" style="margin:8px 0 0;padding:8px;max-height:110px;overflow-y:auto;font-size:0.78rem;background:#090d14;border:1px solid #222c3c;border-radius:6px;color:#9fb0c8">沙盘演化日志加载中…</pre>
+<pre id="sim-log-out" class="author-log-box" style="max-height:110px">沙盘演化日志加载中…</pre>
 </div>
 </section>
 <section id="rp-mainline-panel" class="quick-play-strip" aria-label="开放世界 RP 模拟器">
-<div class="quick-card" style="grid-column: 1 / -1; border: 1px solid rgba(212,178,114,0.55); background: #0e131d">
-<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
-<span class="section-eyebrow" style="margin:0">OPEN-WORLD RP SIMULATOR · RPG Maker Plus 机制外置 × LLM 无限自由度（不限选项，随意输入）</span>
-<span id="rp-vars-bar" class="rm-chips" style="font-size:0.82rem;color:#d4b272">第 0 回合 · 信任 50 · 张力 20 · 待启动</span>
+<div class="quick-card author-panel-card author-panel-card--gold">
+<div class="author-panel-head">
+<span class="section-eyebrow author-panel-eyebrow">OPEN-WORLD RP SIMULATOR · RPG Maker Plus 机制外置 × LLM 无限自由度（不限选项，随意输入）</span>
+<span id="rp-vars-bar" class="rm-chips author-panel-meta--gold">第 0 回合 · 信任 50 · 张力 20 · 待启动</span>
 </div>
-<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;font-size:0.82rem">
-<span style="color:#8fa3bf">快捷地点：</span>
+<div class="author-loc-row">
+<span class="author-muted">快捷地点：</span>
 <button type="button" id="rp-loc-plaza" data-rp-act="前往风花广场看看喷泉和人群">风花广场</button>
 <button type="button" id="rp-loc-flower" data-rp-act="前往花语花店找芙萝拉">花语花店</button>
 <button type="button" id="rp-loc-tavern" data-rp-act="前往天使的馈赠酒馆找迪卢克听传闻">天使的馈赠</button>
 <button type="button" id="rp-loc-church" data-rp-act="前往西风大教堂台阶找琴">大教堂台阶</button>
 <button type="button" id="rp-loc-lake" data-rp-act="前往果酒湖栈桥看灯火倒影">果酒湖栈桥</button>
 </div>
-<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin-bottom:10px;font-size:0.82rem">
-<div id="rp-inv-box" style="padding:6px 8px;border:1px solid #2b3446;border-radius:6px;background:#121824">背包：加载中…</div>
-<div id="rp-quest-box" style="padding:6px 8px;border:1px solid #2b3446;border-radius:6px;background:#121824">任务：加载中…</div>
-<div id="rp-rel-box" style="padding:6px 8px;border:1px solid #2b3446;border-radius:6px;background:#121824">关系网：加载中…</div>
+<div class="author-panel-grid--compact">
+<div id="rp-inv-box" class="author-subcard" style="padding:6px 8px">背包：加载中…</div>
+<div id="rp-quest-box" class="author-subcard" style="padding:6px 8px">任务：加载中…</div>
+<div id="rp-rel-box" class="author-subcard" style="padding:6px 8px">关系网：加载中…</div>
 </div>
-<strong id="rp-speaker" style="color:#f0cf6e;display:block;margin-bottom:4px">风花之刻 · 开放世界主线</strong>
-<div id="rp-log" style="max-height:240px;overflow-y:auto;padding:8px;border:1px solid #242d3e;border-radius:6px;background:#0a0f17;margin-bottom:8px;line-height:1.7">
+<strong id="rp-speaker" class="author-heading">风花之刻 · 开放世界主线</strong>
+<div id="rp-log" class="author-log-box author-log-box--tall">
 <p id="rp-narration" style="margin:0;white-space:pre-wrap">点击下方「开启 / 继续主线」，或直接输入任何自由行动（移动、捡物品、套话、许诺、切角色、改剧情）——后端锁定全部世界状态，不把你阉割在固定选项里。</p>
 </div>
 <div class="quick-actions" style="align-items:center;margin-bottom:8px">
@@ -372,11 +393,11 @@
 <button type="button" id="btn-rp-send">开启 / 发送自由行动</button>
 <button type="button" id="btn-rp-reset">重开存档</button>
 </div>
-<div style="font-size:0.78rem;color:#8fa3bf;margin-bottom:4px">灵感建议（可点可无视，随时用上方输入框自由发挥）：</div>
+<div class="author-muted-sm" style="margin-bottom:4px">灵感建议（可点可无视，随时用上方输入框自由发挥）：</div>
 <div id="rp-choices" class="quick-actions" style="margin-bottom:8px"></div>
-<p id="rp-mem-bar" style="margin:6px 0 0;color:#8fa3bf;font-size:0.8rem">长期记忆锚点：加载中…</p>
-<details style="margin-top:8px;font-size:0.82rem">
-<summary style="cursor:pointer;color:#9cc2ff">世界书（Lorebook 关键词自动触发）/ 接入 LLM（可直连 NewType v3 代理）</summary>
+<p id="rp-mem-bar" class="author-muted" style="margin:6px 0 0;font-size:0.8rem">长期记忆锚点：加载中…</p>
+<details class="author-details">
+<summary>世界书（Lorebook 关键词自动触发）/ 接入 LLM（可直连 NewType v3 代理）</summary>
 <div id="rp-lore-editor" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
 <input id="rp-lore-keys" type="text" placeholder="触发词，逗号分隔（如：风车菊,旧信）" style="flex:1 1 180px">
 <input id="rp-lore-text" type="text" placeholder="命中时注入 LLM 的世界观设定" style="flex:2 1 260px">
@@ -393,7 +414,7 @@
 <input id="rp-llm-model" type="text" value="" placeholder="跟随服务端 · gemini-helium" style="width:170px">
 <input id="rp-llm-key" type="password" placeholder="临时 Bearer Key（仅内存发送，绝不落盘）" style="flex:1 1 220px">
 </div>
-<output id="rp-lore-status" aria-live="polite" style="display:block;margin-top:4px;color:#57c5b6"></output>
+<output id="rp-lore-status" aria-live="polite" class="author-status-ok" style="display:block;margin-top:4px"></output>
 </details>
 </div>
 </section>
@@ -483,11 +504,11 @@ src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
 <button type="button" id="btn-mode-deck" aria-pressed="true">卡牌翻页抉择</button>
 <button type="button" id="btn-mode-branch" aria-pressed="false">展开全部因果分支</button>
 </div>
-<div id="deck-card-box" style="border:1px solid #3c4a66;border-radius:8px;padding:12px;background:#12151e">
-<strong id="deck-title" style="color:#f0cf6e;display:block;margin-bottom:4px">风花夜 · 抉择卡 1/3</strong>
+<div id="deck-card-box" class="author-deck-box">
+<strong id="deck-title" class="author-heading">风花夜 · 抉择卡 1/3</strong>
 <p id="deck-desc" style="margin:0 0 8px">广场花灯将熄，温迪递来一张未署名的诗签；同时花店老板挥手叫住你帮忙送最后一束风之花。</p>
 <div id="deck-choices" class="quick-actions"></div>
-<p id="deck-echo" style="margin:8px 0 0;color:#8cc8ff;font-size:13px">选择一张卡牌，立刻查看隐藏代价与后续支线伏笔。</p>
+<p id="deck-echo" class="author-deck-echo">选择一张卡牌，立刻查看隐藏代价与后续支线伏笔。</p>
 </div>
 </div>
 </section>
@@ -529,7 +550,10 @@ src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
 <header class="director-header">
 <h2 id="director-title">导演 / 素材 / 调参模式</h2>
 <p>管理本地素材、配置主体哲学、调整文本映射，或检查叠置特征。再次点击导演按钮可收起此面板。</p>
+<details id="director-tech-details" class="director-tech-details">
+<summary>技术状态（世界哈希）</summary>
 <output id="world-hash-badge" class="badge">Tick 0 · Hash —</output>
+</details>
 </header>
 <section id="asset-upload-panel" class="director-panel" aria-labelledby="asset-upload-title">
 <h3 id="asset-upload-title">本地素材上传与槽位绑定</h3>
@@ -730,7 +754,7 @@ value="自由表达优先，追求诗歌灵感，敢于改约" maxlength="140">
 <div class="rm-db-form-pane">
 <div id="rm-db-form" class="rm-db-form">选择左侧条目即可直观编辑。</div>
 <div class="rm-asset-upload-box" aria-label="自定义立绘与背景上传">
-<strong style="color:#d9b872;font-size:0.8rem">◆ 替换角色立绘 / 场景背景（本地 PNG / JPG / WebP / GIF，离线保存）</strong>
+<strong class="author-asset-heading">◆ 替换角色立绘 / 场景背景（本地 PNG / JPG / WebP / GIF，离线保存）</strong>
 <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px">
 <select id="rm-asset-slot" style="padding:4px 8px">
 <option value="actor_diluc">立绘：迪卢克 (actor_diluc)</option>

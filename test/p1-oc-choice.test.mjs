@@ -23,7 +23,28 @@ test('HTTP: same opening, two risk settings, undo and replay after load', async 
     assert.ok(res.ok, data.code);
     return data;
   };
-  const op = (op, body = {}) => post('studio/action', { op, ...body });
+  const get = async (route) => {
+    const res = await fetch(`http://127.0.0.1:${port}/api/${route}`);
+    const data = await res.json();
+    assert.ok(res.ok, data.code);
+    return data;
+  };
+  let seq = 0;
+  const op = async (opName, body = {}) => {
+    if (['launch_gamelet', 'step_gamelet', 'resume_gamelet'].includes(opName)) {
+      const s = await get('studio/state');
+      return post('studio/action', {
+        op: opName,
+        projectId: s.projectId,
+        epoch: s.epoch,
+        expectedRev: s.studioRev,
+        commandId: `choice-${++seq}`,
+        ...(opName === 'step_gamelet' ? { instanceId: s.activeGamelet?.instanceId ?? null } : {}),
+        ...body,
+      });
+    }
+    return post('studio/action', { op: opName, ...body });
+  };
   await op('link_actor_oc', { actorId: 'oc_1', ocId: 'jean' });
   const start = await op('launch_gamelet', { type: 'wits_duel' });
   const edit = (snap, selfProtect) => post('oc-sim/edit', { op: 'update_node', nodeId: 'jean', linkedActorId: 'oc_1',

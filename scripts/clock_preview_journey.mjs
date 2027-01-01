@@ -1,6 +1,8 @@
 export async function verifyClockPreview({api,ev,click,send,waitFor,base,openView,dismissSplash}){
   await api('POST','/api/projects/import',{id:'clock_preview',name:'雨季修堤'});
-  await api('POST','/api/studio/action',{op:'launch_gamelet',type:'progress_clocks',title:'雨季修堤'});
+  const st=await api('GET','/api/studio/state');
+  await api('POST','/api/studio/action',{op:'launch_gamelet',type:'progress_clocks',title:'雨季修堤',
+    projectId:st.projectId,epoch:st.epoch,expectedRev:st.studioRev,commandId:'clock-preview-launch-1'});
   await send('Page.navigate',{url:`${base}/`});
   await waitFor(`document.querySelector('#btn-enter-stage')`,'stage');
   await dismissSplash();await waitFor(`document.querySelector('.ss-tree-item')`,'shell');await openView('gamelet');

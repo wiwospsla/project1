@@ -7,6 +7,17 @@
     return node;
   };
   const names = new Map([['windblume','风花之刻'], ['dsmp_s2','DSMP · 第二季']]);
+  const RAW_NAME_FALLBACKS = new Map([
+    ['windblume', '风花之刻'],
+    ['unnamed', '未填写姓名档案'],
+    ['未命名角色', '未填写姓名档案'],
+    ['温', '温迪（简称：温）'],
+  ]);
+  function displayName(raw) {
+    const s = String(raw ?? '').trim();
+    if (!s) return '未填写姓名档案';
+    return RAW_NAME_FALLBACKS.get(s.toLowerCase()) || RAW_NAME_FALLBACKS.get(s) || s;
+  }
   const slots = new Map([['morning','清晨'], ['afternoon','午后'], ['dusk','黄昏'], ['night','夜晚']]);
   let actors = new Map(), stars = new Set(), recent = [], mode = 'all', limit = 12;
   let key, current, ready = false;
@@ -55,12 +66,13 @@
   }
 
   function card(actor) {
-    const {id,name,summary} = actor;
+    const {id,summary} = actor;
+    const shownName = displayName(actor.name);
     const row = element('article'), link = element('a'), info = element('span');
     row.className = 'person';
     link.href = '/oc-gallery?actorId=' + encodeURIComponent(id);
-    info.append(element('strong', name), element('small', (id === current ? '同行中 · ' : '') + (summary || '查看人物资料')));
-    link.append(avatar(actor), info);
+    info.append(element('strong', shownName), element('small', (id === current ? '同行中 · ' : '') + (summary || '查看人物资料')));
+    link.append(avatar({ ...actor, name: shownName }), info);
     function visit() {
       recent = [id, ...recent.filter(value => value !== id)].slice(0,24);
       save();
@@ -68,7 +80,7 @@
     link.onclick = visit;
     link.onauxclick = event => { if (event.button === 1) visit(); };
     const star = element('button');
-    star.setAttribute('aria-label','收藏角色 ' + name);
+    star.setAttribute('aria-label','收藏角色 ' + shownName);
     function updateStar() {
       star.textContent = stars.has(id) ? '★' : '☆';
       star.setAttribute('aria-pressed', String(stars.has(id)));
@@ -119,6 +131,18 @@
     $('work').textContent = first || (count ? '未命名分镜' : '写下第一段戏');
     $('shots').textContent = first || count ? `${count} 个镜头 · 版本 ${rev} · 继续编辑` : '暂无已保存作品，打开分镜台开始创作';
   }).catch(() => { $('shots').textContent = '暂时无法读取作品，前往分镜台查看'; });
+
+  get('/api/ops/full-backups').then(({ backups, recoveries }) => {
+    const n = Array.isArray(backups) ? backups.length : 0;
+    const r = Array.isArray(recoveries) ? recoveries.length : 0;
+    const el = $('backup-status');
+    if (el) el.textContent = n
+      ? `本机已有 ${n} 份私有全量备份 · ${r} 个隔离恢复副本（仅本机保存，与公开分享导出分离）`
+      : '尚无私有全量备份 · 建议定期在工作台创建（仅本机保存，不含应用设置与外部日志）';
+  }).catch(() => {
+    const el = $('backup-status');
+    if (el) el.textContent = '暂时无法读取本机备份状态，请进入工作台查看';
+  });
 
   Promise.allSettled([get('/api/rp/state'),get('/api/subjects')]).then(([rp, index]) => {
     const world = rp.value, subjects = index.value?.subjects, here = index.value?.current;

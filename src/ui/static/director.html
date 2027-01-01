@@ -5,17 +5,42 @@
 <title>演出制作</title>
 <link rel="stylesheet" href="/director.css">
 <link rel="stylesheet" href="/art_assist.css">
+<link rel="stylesheet" href="/production_assistant.css">
 <script type="module" src="/art_assist.js"></script>
+<script type="module" src="/production_assistant.js"></script>
 <script type="module" src="/director.js"></script>
 </head>
 <body>
 <header><a href="/start" style="color:inherit">首页</a><h1>演出制作</h1><span id="status" role="status">读取中…</span>
-<nav><button id="import">导入 JSON</button><input type="file" id="file" accept=".json,application/json" hidden>
-<button id="export">导出 JSON</button><button id="share">分享成品</button><button id="save" class="primary" disabled>保存作品</button></nav></header>
+<nav><button id="open-assets" type="button">素材库 / 助手</button><button id="import" type="button">导入 JSON</button><input type="file" id="file" accept=".json,application/json" aria-label="导入 JSON 工程文件" hidden>
+<button id="export" type="button">导出 JSON</button><button id="share" type="button" aria-describedby="share-reason" title="导出可离线播放的独立 HTML 影像作品">发布离线作品</button><button id="save" type="button" class="primary" disabled>保存作品</button><span id="share-reason" class="nav-reason" role="status" hidden></span></nav></header>
 <div id="works" hidden>
   <label for="work-list">切换作品</label><select id="work-list"></select>
   <button id="copy-work">另存为独立作品</button>
+  <a id="return-studio" href="/" hidden>返回原上下文</a>
 </div>
+<div id="source-banner" class="is-unbound" role="status"><strong>来源：未绑定来源</strong><small>正在读取作品来源信息…</small></div>
+<section id="timeline-cta" class="timeline-cta" aria-labelledby="timeline-cta-heading" hidden>
+  <div class="timeline-cta-copy">
+    <h2 id="timeline-cta-heading">下一步：从这些镜头生成可编辑多轨</h2>
+    <p id="timeline-cta-desc"></p>
+  </div>
+  <div class="timeline-cta-actions">
+    <button id="timeline-cta-create" type="button" class="primary">从这些镜头生成可编辑多轨</button>
+    <button id="timeline-cta-later" type="button">暂不创建</button>
+  </div>
+</section>
+<dialog id="timeline-cta-dialog" aria-labelledby="timeline-cta-dialog-heading">
+  <form method="dialog" id="timeline-cta-form">
+    <h2 id="timeline-cta-dialog-heading">确认生成可编辑多轨？</h2>
+    <p id="timeline-cta-dialog-body"></p>
+    <p class="timeline-cta-note">说明：生成只创建本地可编辑的多轨草稿（支持撤销/重做），不会修改原镜头顺序、台词或来源出处；取消不会写入服务器，点击「保存作品」后才会持久化。</p>
+    <div class="row">
+      <button type="button" id="timeline-cta-cancel">取消</button>
+      <button type="submit" id="timeline-cta-confirm" class="primary">确认生成多轨</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="copy-dialog" aria-labelledby="copy-heading">
   <form id="copy-form">
     <h2 id="copy-heading">另存为独立作品</h2>
@@ -24,10 +49,52 @@
     <div class="row"><button type="button" id="copy-cancel">取消</button><button class="primary" type="submit">创建并打开</button></div>
   </form>
 </dialog>
+<dialog id="publish-dialog" aria-labelledby="publish-heading">
+  <form id="publish-form">
+    <div class="row">
+      <h2 id="publish-heading">发布 / 导出离线影像成品</h2>
+      <span class="publish-format-pill" id="publish-format-pill">独立离线 HTML 影像作品</span>
+    </div>
+    <p class="publish-honest-note" id="publish-format-note">编辑器内为<strong>实时预览</strong>；导出后生成接收方可双击<strong>完全离线播放的独立 HTML 影像作品</strong>（零外链、不依赖编码器）。导出不会修改原作品、来源快照或锁定状态。</p>
+    <div class="publish-grid">
+      <label>作品标题<input id="publish-title" maxlength="80" placeholder="输入公开展示标题" autocomplete="off"></label>
+      <label>画幅与分辨率<select id="publish-aspect"></select></label>
+      <label>片尾署名（可选）<input id="publish-credit" maxlength="120" placeholder="例如：作者署名 / 仅供展示" autocomplete="off"></label>
+      <label>片尾文字<input id="publish-end-text" maxlength="40" value="完" autocomplete="off"></label>
+    </div>
+    <div class="publish-checks">
+      <label class="check"><input id="publish-title-card" type="checkbox" checked>包含片头（2.0 秒）</label>
+      <label class="check"><input id="publish-end-card" type="checkbox" checked>包含片尾（2.5 秒）</label>
+      <label class="check"><input id="publish-confirm-rights" type="checkbox">我确认所用台词、图片与已选本地配乐均为自有或获授权素材</label>
+    </div>
+    <div id="publish-preflight" class="publish-preflight" role="status">
+      <div class="publish-stats" id="publish-stats"></div>
+      <div id="publish-audio-policy" class="publish-policy"></div>
+      <div id="publish-privacy-policy" class="publish-policy"></div>
+      <div id="publish-issues" class="publish-issues" hidden></div>
+    </div>
+    <div id="publish-progress" class="publish-progress" hidden>
+      <div class="row"><strong id="publish-stage-label">准备中…</strong><button type="button" id="publish-abort">取消导出</button></div>
+      <progress id="publish-bar" max="100" value="0"></progress>
+    </div>
+    <div id="publish-result" class="publish-result" hidden>
+      <p id="publish-result-text"></p>
+      <div class="row publish-result-actions">
+        <button type="button" id="publish-download-again" class="primary">再次下载成品</button>
+        <button type="button" id="publish-preview-open">新窗口预览成品</button>
+        <button type="button" id="publish-return-edit">返回继续编辑</button>
+      </div>
+    </div>
+    <div class="row publish-footer">
+      <button type="button" id="publish-cancel">关闭</button>
+      <button type="submit" id="publish-submit" class="primary" disabled>导出离线成品</button>
+    </div>
+  </form>
+</dialog>
 <div id="notice" role="alert" hidden></div>
 <div id="conflict" hidden>服务器版本有变化。请先导出本地作品，再读取新版。 <button id="reload">读取新版</button></div>
 <main inert>
-<section class="script"><div class="row"><h2>剧本</h2><button id="example">填入示例</button><button id="map-open">✧ 故事星图</button></div>
+<section class="script"><div class="row"><h2>剧本</h2><button id="example">填入示例</button><button id="map-open">✧ 故事星图</button><a id="story-graph-link" href="/story-map?returnTo=%2Fdirector" class="btn-link">可编辑故事图 ↗</a></div>
 <dialog id="story-map" aria-label="故事星图">
 <div class="row"><h2>故事星图</h2><button id="map-home">回到起点</button><button id="map-undo">撤销连线</button><button id="map-close">返回分镜</button></div>
 <p>选中一镜查看上下游。连线只用于剧本试走，成片沿用分镜顺序。返回后点「保存作品」保存连线。</p>
@@ -35,6 +102,7 @@
 <div class="row"><select id="map-target" aria-label="选择连接镜头"></select><button id="map-add">添加去向</button><button id="map-in">添加来路</button><button id="map-jump">编辑此镜</button></div>
 <p id="map-msg" role="status"></p></dialog>
 <textarea id="text" maxlength="100000" rows="6" aria-label="剧本文本" placeholder="每行写一句，例如：&#10;舟（挥手）：明天见！[等待]"></textarea>
+<p id="script-source-note" class="context-reason" role="status" hidden></p>
 <small>按标点拆镜，句末加 [等待] 可停住。重新生成会替换整份分镜。</small>
 <div id="styles" aria-label="演出风格"><button data-style="vn">视觉小说</button><button data-style="film">电影</button><button data-style="comic">漫画</button></div>
 <button id="generate" class="primary">生成镜头卡</button>
@@ -45,18 +113,78 @@
 <div class="row controls"><button id="replay">回放</button><button id="play" class="primary">播放</button><button id="resume" hidden class="primary">继续</button><output id="clock"></output></div>
 <input id="seek" aria-label="定位播放时间" type="range" min="0" step="any" value="0">
 <div class="row"><h2>镜头卡</h2><small id="count"></small></div><div id="cards"></div></section>
-<section class="inspector"><div class="row"><h2 id="selected">镜头设置</h2><button id="lock">锁定</button></div>
-<fieldset id="fields" disabled>
+<section class="inspector"><div class="row"><h2 id="selected">镜头设置</h2><button id="lock" aria-describedby="inspector-reason">锁定</button></div>
+<p id="inspector-reason" class="context-reason" role="status" hidden></p>
+<fieldset id="fields" aria-describedby="inspector-reason" disabled>
 <label>说话人<input id="speaker" placeholder="旁白"></label>
 <label>台词<textarea rows="3" id="dialogue"></textarea></label>
 <details id="turn-lines"><summary>从当前工程的舞台记录选台词</summary><button type="button" id="read-lines">读取最近对话</button><div id="line-options"></div></details>
 <div class="pair"><label>时长（秒）<input id="duration" type="number" min="0.01" step="any"></label><label>景别<select id="camera"></select></label></div>
+<div class="pair"><label>转场<select id="transition"></select></label><label>画面运动<select id="motion"></select></label></div>
+<label>字幕入场<select id="subtitleMode"></select></label>
 <label>背景<select id="sceneId"></select></label><label>人物<select id="actorId"></select></label><label>我的配乐<select id="sound"></select></label>
 <small id="mediaHint">从地点与人物画廊中读取素材。</small>
 <label class="check"><input type="checkbox" id="wait">镜头结束后等待继续</label>
 <div class="pair"><button id="prev">前移一镜</button><button id="next">后移一镜</button></div>
 </fieldset><div id="shot-art"></div></section>
-<section class="timeline"><div class="row"><h2>多轨时间轴</h2><small>点击片段定位并编辑</small></div>
-<div class="tracks"><div id="labels"><span>镜头</span><span>背景</span><span>人物</span><span>台词</span><span>配乐</span></div><div id="scroll"><div id="tracks"></div></div></div></section>
+<section class="timeline"><div class="row"><h2>多轨时间轴</h2>
+<div class="tl-mode-tabs" role="tablist" aria-label="时间轴模式">
+  <button id="tl-mode-shots" type="button" role="tab" aria-selected="true">顺序镜头</button>
+  <button id="tl-mode-multi" type="button" role="tab" aria-selected="false">独立多轨</button>
+</div>
+<small id="tl-hint">点击片段定位并编辑 · 仅预览不推进世界</small></div>
+<div id="tl-shots-view">
+  <div class="tracks"><div id="labels"><span>镜头</span><span>背景</span><span>人物</span><span>台词</span><span>配乐</span></div><div id="scroll"><div id="tracks"></div></div></div>
+</div>
+<div id="tl-multi-view" hidden>
+  <div class="tl-toolbar" role="toolbar" aria-label="多轨编辑工具">
+    <button id="tl-build" type="button">从镜头生成多轨</button>
+    <select id="tl-add-shot" aria-label="选择要添加的镜头"></select>
+    <select id="tl-add-track" aria-label="选择目标轨道"></select>
+    <button id="tl-add-clip" type="button">添加片段</button>
+    <label class="check"><input id="tl-snap" type="checkbox" checked>吸附</label>
+    <button id="tl-undo" type="button" disabled>撤销</button>
+    <button id="tl-redo" type="button" disabled>重做</button>
+    <span id="tl-overlap-badge" role="status" hidden></span>
+  </div>
+  <div class="tl-multi-wrap">
+    <div id="tl-track-headers"></div>
+    <div id="tl-multi-scroll" tabindex="0" aria-label="独立多轨画布">
+      <div id="tl-ruler"></div>
+      <div id="tl-lanes"></div>
+      <i id="tl-playhead" hidden></i>
+    </div>
+  </div>
+  <div id="tl-clip-inspector" class="tl-inspector" hidden>
+    <div class="row"><strong id="tl-clip-title">片段设置</strong>
+      <div class="tl-clip-actions">
+        <button id="tl-clip-lock" type="button">锁定片段</button>
+        <button id="tl-clip-front" type="button">置于顶层</button>
+        <button id="tl-clip-remove" type="button">移除片段</button>
+      </div>
+    </div>
+    <fieldset id="tl-clip-fields">
+      <label>起点（秒）<input id="tl-clip-start" type="number" min="0" step="0.1"></label>
+      <label>入点偏移（秒）<input id="tl-clip-offset" type="number" min="0" step="0.1"></label>
+      <label>时长（秒）<input id="tl-clip-duration" type="number" min="0.1" step="0.1"></label>
+      <label>素材/引用<select id="tl-clip-asset"></select></label>
+      <label id="tl-clip-transition-wrap">转场<select id="tl-clip-transition"></select></label>
+      <label id="tl-clip-motion-wrap">画面运动<select id="tl-clip-motion"></select></label>
+      <label id="tl-clip-subtitle-mode-wrap">字幕入场<select id="tl-clip-subtitle-mode"></select></label>
+      <label id="tl-clip-speaker-wrap">说话人<input id="tl-clip-speaker" placeholder="旁白"></label>
+      <label id="tl-clip-text-wrap">字幕<input id="tl-clip-text" placeholder="字幕内容"></label>
+    </fieldset>
+    <div class="row tl-nudge-row">
+      <button id="tl-move-left" type="button">左移 0.5 秒</button>
+      <button id="tl-move-right" type="button">右移 0.5 秒</button>
+      <button id="tl-trim-left-in" type="button">左裁入 +0.5</button>
+      <button id="tl-trim-left-out" type="button">左延出 -0.5</button>
+      <button id="tl-trim-right-in" type="button">右裁短 -0.5</button>
+      <button id="tl-trim-right-out" type="button">右延长 +0.5</button>
+    </div>
+  </div>
+  <p id="tl-status" role="status"></p>
+</div>
+</section>
 </main>
 </body></html>

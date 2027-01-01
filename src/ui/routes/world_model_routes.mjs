@@ -5,6 +5,11 @@ import {
   parseTextToCausalPatch,
   encodeHierarchy,
   projectFunctionalProxy,
+  WORLD_MODULE_VERSION,
+  worldSimRevision,
+  resolveWorldSubject,
+  planWorldEdit,
+  applyWorldPlan,
 } from '../../core/world_sim_plus.mjs';
 import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { predictHierarchy } from '../../core/timescale_engine.mjs';
@@ -18,6 +23,14 @@ import { applyMacroConstraints } from '../../core/oc_mind_engine.mjs';
 import { routeResidualToWake } from '../../core/emergence_engine.mjs';
 import { redactSecrets } from '../../infrastructure/security_guards.mjs';
 import { callStructuredLlm } from '../../infrastructure/llm_gateway.mjs';
+import {
+  PROVIDER_KEYS,
+  LEGACY_DISABLED_KEYS,
+  resolveCanonicalProviderState,
+  evaluateProviderGate,
+  buildNextProviderState,
+  hasAuthorAuthorization,
+} from '../../core/module_runtime.mjs';
 
 // ---- Phase C world-model helpers (pure; they read existing KV state only and never allocate a new ledger). ----
 const WM_POV_KINDS = new Set(['macro', 'ally', 'rival']);
@@ -197,11 +210,156 @@ function wmDecodePrompt(sim, proxy, pov) {
 
 // World-model routes. ctx: { getKv, setKv, transaction, getOcGraph, getEmergence, setEmergence, nextTraceId,
 // diag, sendJson, readBody }. Returns true when handled, false so the caller can continue routing.
+const WM_PROVIDER_KEY = PROVIDER_KEYS.world;
+const WM_RECEIPTS_KEY = 'world_module_receipts';
+const WM_DEFAULT_PROVIDER = { enabled: true, version: WORLD_MODULE_VERSION, providerId: 'studio.world', label: '内置世界沙盘引擎' };
+const wmProviderState = (getKv) => resolveCanonicalProviderState({
+  canonical: getKv(WM_PROVIDER_KEY),
+  legacyDisabled: getKv(LEGACY_DISABLED_KEYS.world),
+  defaults: WM_DEFAULT_PROVIDER,
+});
+const wmReceipts = (getKv) => ({ ...(getKv(WM_RECEIPTS_KEY) || {}) });
+
 export async function handleWorldModelRoute({ method, pathname, request, response, ctx }) {
   if (!pathname.startsWith('/api/world-model/')) return false;
   const {
     getKv, setKv, transaction, getOcGraph, getEmergence, setEmergence, nextTraceId, diag, sendJson, readBody,
   } = ctx;
+
+  if (method === 'GET' && pathname === '/api/world-model/provider') {
+    const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
+    const provider = wmProviderState(getKv);
+    const gate = evaluateProviderGate(
+      provider, WORLD_MODULE_VERSION, ['resolve', 'plan', 'apply', 'predict', 'commit', 'step', 'inject', 'reset'],
+    );
+    const receipts = wmReceipts(getKv);
+    sendJson(response, 200, {
+      ok: true,
+      provider,
+      status: gate.ok ? 'active' : (gate.code === 'PROVIDER_VERSION_MISMATCH' ? 'version_mismatch' : 'disabled'),
+      compatible: gate.code !== 'PROVIDER_VERSION_MISMATCH',
+      reason: gate.reason,
+      expectedVersion: WORLD_MODULE_VERSION,
+      simRev: worldSimRevision(simCur),
+      tick: simCur.tick || 0,
+      receiptCount: Object.keys(receipts).length,
+      recentReceipts: Object.values(receipts).slice(-5).reverse(),
+    });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/world-model/provider') {
+    const body = await readBody(request);
+    const cur = wmProviderState(getKv);
+    const next = buildNextProviderState(cur, body, WM_DEFAULT_PROVIDER, 'studio.world.alt');
+    const persist = () => {
+      setKv(WM_PROVIDER_KEY, next);
+      setKv(LEGACY_DISABLED_KEYS.world, !next.enabled);
+    };
+    if (typeof transaction === 'function') transaction(persist);
+    else persist();
+    const gate = evaluateProviderGate(
+      next, WORLD_MODULE_VERSION, ['resolve', 'plan', 'apply', 'predict', 'commit', 'step', 'inject', 'reset'],
+    );
+    sendJson(response, 200, {
+      ok: true,
+      provider: next,
+      status: gate.ok ? 'active' : (gate.code === 'PROVIDER_VERSION_MISMATCH' ? 'version_mismatch' : 'disabled'),
+      compatible: gate.code !== 'PROVIDER_VERSION_MISMATCH',
+      reason: gate.reason,
+      expectedVersion: WORLD_MODULE_VERSION,
+    });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/world-model/resolve') {
+    const body = await readBody(request);
+    const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
+    const provider = wmProviderState(getKv);
+    const rawCutoff = body?.knowledgeCutoff;
+    const knowledgeCutoff = rawCutoff === undefined || rawCutoff === null ? Infinity : Number(rawCutoff);
+    const res = resolveWorldSubject(simCur, {
+      nodeId: String(body?.nodeId || ''),
+      observer: String(body?.observer || 'author'),
+      purpose: String(body?.purpose || 'inspect'),
+      providerState: provider,
+      knowledgeCutoff,
+      perceivedIds: Array.isArray(body?.perceivedIds) ? body.perceivedIds : [],
+    });
+    const status = res.ok ? 200
+      : (res.code === 'UNKNOWN_NODE' ? 404
+        : (res.code === 'PROVIDER_DISABLED' ? 503
+          : (res.code === 'PROVIDER_VERSION_MISMATCH' ? 409 : 400)));
+    sendJson(response, status, res);
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/world-model/plan') {
+    const body = await readBody(request);
+    const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
+    const provider = wmProviderState(getKv);
+    const res = planWorldEdit(simCur, body?.edit || {}, {
+      expectedSimRev: body?.expectedSimRev || null,
+      previewTicks: body?.previewTicks ?? 2,
+      observer: String(body?.observer || 'author'),
+      providerState: provider,
+      seed: String(body?.seed || 'world-plan-v1'),
+    });
+    const status = res.ok ? 200
+      : (res.code === 'PROVIDER_DISABLED' ? 503
+        : (res.code === 'STALE_WORLD_REV' || res.code === 'PROVIDER_VERSION_MISMATCH' ? 409
+          : (res.code === 'FORBIDDEN_OBSERVER' ? 403 : 400)));
+    sendJson(response, status, res);
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/world-model/apply') {
+    const body = await readBody(request);
+    const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();
+    const provider = wmProviderState(getKv);
+    const receipts = wmReceipts(getKv);
+    // Fail closed: require explicit author authorization consistently with /api/story-process/apply.
+    if (!hasAuthorAuthorization(body)) {
+      sendJson(response, 403, {
+        ok: false,
+        code: 'AUTHORIZATION_REQUIRED',
+        simRev: worldSimRevision(simCur),
+      });
+      return true;
+    }
+    const res = applyWorldPlan(simCur, {
+      plan: body?.plan || null,
+      commandId: String(body?.commandId || ''),
+      expectedSimRev: body?.expectedSimRev || null,
+      authorization: body.authorization,
+      receipts,
+      providerState: provider,
+    });
+    if (res.ok && !res.replayed) {
+      transaction(() => {
+        setKv('world_sim_plus_state', res.sim);
+        setKv(WM_RECEIPTS_KEY, res.receipts);
+      });
+      diag.record({
+        level: 'info', scope: 'world-model', traceId: nextTraceId(), code: 'APPLY_OK',
+        message: `apply cmd=${res.receipt.commandId} op=${res.receipt.op}`,
+      });
+    }
+    const status = res.ok ? 200
+      : (res.code === 'PROVIDER_DISABLED' ? 503
+        : (['STALE_WORLD_REV', 'COMMAND_CONFLICT', 'PROVIDER_VERSION_MISMATCH'].includes(res.code) ? 409
+          : (res.code === 'AUTHORIZATION_REQUIRED' ? 403 : 400)));
+    const reason = !res.ok && (res.code === 'PROVIDER_DISABLED' || res.code === 'PROVIDER_VERSION_MISMATCH')
+      ? evaluateProviderGate(provider, WORLD_MODULE_VERSION, ['apply']).reason
+      : res.reason;
+    sendJson(response, status, {
+      ...res,
+      ...(reason ? { reason } : {}),
+      simRev: worldSimRevision(res.sim || simCur),
+      receipts: undefined,
+    });
+    return true;
+  }
 
   if (method === 'GET' && pathname === '/api/world-model/hierarchy') {
     const simCur = getKv('world_sim_plus_state') || createDefaultWorldSim();

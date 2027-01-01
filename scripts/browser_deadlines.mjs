@@ -24,7 +24,7 @@ export function waitSocket(ws, timeout = 10000) {
   });
 }
 
-export function sendCdp(ws, pending, id, method, params, timeout = 15000) {
+export function sendCdp(ws, pending, id, method, params, timeout = 30000) {
   return new Promise((resolve, reject) => {
     const finish = fn => value => { clearTimeout(timer); pending.delete(id); fn(value); };
     const timer = setTimeout(() => finish(reject)(new Error(`CDP command timeout: ${method}`)), timeout);

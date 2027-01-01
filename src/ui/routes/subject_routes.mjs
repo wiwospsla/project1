@@ -1,16 +1,153 @@
 import {randomUUID} from 'node:crypto';
 import {dispatchSignal} from '../../core/scene_signals.mjs';
-import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
+import { createEmptyStudioState, projectGameletEvents } from '../../core/unified_studio_store.mjs';
 import { createRpWorldState } from '../../core/rp_engine.mjs';
 import { indexSubjects, mediaKey, timeSlots } from '../../core/subject_index.mjs';
+import { resolveAtlasSnapshot, resolveAtlasDetail } from '../../core/terra_atlas.mjs';
+import { ensureStoryWorkbenchState } from '../../core/story_process.mjs';
 import { normalizeHistory, recordHistoryStep } from '../../core/sharded_history.mjs';
 import { INFLUENCE_TEMPLATES, previewInfluence } from '../../core/world_influence.mjs';
 import { lifeWorld } from '../../core/life.mjs';
 import { simulateLife } from './life_routes.mjs';
 import { createSceneCard } from '../../core/entity_cards.mjs';
 import { uploadAsset } from './asset_routes.mjs';
+import { runEpoch } from './turn_receipts.mjs';
+import { evaluateModuleGate } from '../../core/module_runtime.mjs';
+
+function readTerraAtlasSources(ctx) {
+  const st = ctx.getKv('unified_studio_state') || createEmptyStudioState();
+  const rp = ctx.getKv('rp_mainline_state') || createRpWorldState();
+  const preset = rp.preset || 'windblume';
+  const projectId = ctx.getKv('rp_projects_index')?.activeId || 'default';
+  const epoch = runEpoch(ctx);
+  const worldSim = ctx.getKv('world_sim_plus_state') || null;
+  const rawStory = ctx.getKv('story_process_state') || null;
+  const storyPreset = preset === 'dsmp_s2' ? 'dsmp_s2' : 'windblume';
+  const storyProcess = rawStory
+    ? ensureStoryWorkbenchState(rawStory, storyPreset)
+    : ensureStoryWorkbenchState(null, storyPreset);
+  const rawWorkIndex = ctx.getKv('director_work_index') || {};
+  const works = [];
+  for (const [workId, entry] of Object.entries(rawWorkIndex)) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (entry.projectId !== projectId || entry.preset !== preset) continue;
+    works.push({
+      workId,
+      title: typeof entry.title === 'string' ? entry.title : workId,
+      preset: entry.preset,
+      rev: entry.rev,
+      sourceEventId: entry.sourceEventId || '',
+      sourceVersion: entry.sourceVersion ?? null,
+    });
+  }
+  const subjectIndex = indexSubjects(st, rp, ctx.getAssetSlots(), ctx.portraitSlotFor);
+  const gameletEvents = projectGameletEvents(st);
+  return {
+    projectId,
+    preset,
+    branch: preset,
+    epoch,
+    studioRev: st.studioRev || 0,
+    studio: st,
+    rp,
+    subjectIndex,
+    worldSim,
+    storyProcess,
+    gameletEvents,
+    works,
+  };
+}
+
+export async function handleTerraAtlasResolve({method,request,response,ctx}) {
+  const send = (status, payload) => ctx.sendJson(response,status,payload);
+  if (method !== 'GET') return send(405,{ok:false,code:'METHOD_NOT_ALLOWED'});
+  const atlasGate = evaluateModuleGate(ctx.getKv, 'terra_atlas', ['terra_atlas_resolve']);
+  if (!atlasGate.ok) {
+    return send(atlasGate.status, {
+      ...atlasGate,
+      unavailable: true,
+      readOnly: true,
+      degradationNote: '时间·地点·人物沙盘为纯只读聚合视图；停用或版本不兼容时显式返回不可用，原权威库不变。',
+    });
+  }
+  const url = new URL(request.url || '/api/terra-atlas/resolve', 'http://127.0.0.1');
+  const params = url.searchParams;
+  const rawQuery = {
+    projectId: params.get('projectId') || '',
+    preset: params.get('preset') || '',
+    branch: params.get('branch') || '',
+    epoch: params.get('epoch') || '',
+    observer: params.get('observer') || 'author',
+    observerActorId: params.get('observerActorId') || '',
+    sceneId: params.get('sceneId') || '',
+    actorId: params.get('actorId') || '',
+    eventId: params.get('eventId') || '',
+    factId: params.get('factId') || '',
+    visibility: params.get('visibility') || '',
+    timeFrom: params.get('timeFrom'),
+    timeTo: params.get('timeTo'),
+    includeUnknownTime: params.has('includeUnknownTime') ? params.get('includeUnknownTime') : undefined,
+    timeSource: params.get('timeSource') || 'any',
+    tags: params.get('tags') || '',
+    q: params.get('q') || '',
+    causalKind: params.get('causalKind') || '',
+    limit: params.get('limit') || undefined,
+  };
+  const snap = resolveAtlasSnapshot(readTerraAtlasSources(ctx), rawQuery);
+  if (!snap.ok) {
+    return send(409, snap);
+  }
+  return send(200, snap);
+}
+
+export async function handleTerraAtlasDetail({method,request,response,ctx}) {
+  const send = (status, payload) => ctx.sendJson(response,status,payload);
+  if (method !== 'GET') return send(405,{ok:false,code:'METHOD_NOT_ALLOWED'});
+  const atlasGate = evaluateModuleGate(ctx.getKv, 'terra_atlas', ['terra_atlas_detail']);
+  if (!atlasGate.ok) {
+    return send(atlasGate.status, {
+      ...atlasGate,
+      unavailable: true,
+      readOnly: true,
+      degradationNote: '时间·地点·人物沙盘为纯只读聚合视图；停用或版本不兼容时显式返回不可用，原权威库不变。',
+    });
+  }
+  const url = new URL(request.url || '/api/terra-atlas/detail', 'http://127.0.0.1');
+  const params = url.searchParams;
+  const detail = resolveAtlasDetail(readTerraAtlasSources(ctx), {
+    projectId: params.get('projectId') || '',
+    preset: params.get('preset') || '',
+    branch: params.get('branch') || '',
+    epoch: params.get('epoch') || '',
+    observer: params.get('observer') || 'author',
+    observerActorId: params.get('observerActorId') || '',
+    kind: params.get('kind') || params.get('selectedKind') || '',
+    id: params.get('id') || params.get('selectedId') || '',
+    sceneId: params.get('sceneId') || '',
+    actorId: params.get('actorId') || '',
+    timeFrom: params.get('timeFrom'),
+    timeTo: params.get('timeTo'),
+    includeUnknownTime: params.has('includeUnknownTime') ? params.get('includeUnknownTime') : undefined,
+    timeSource: params.get('timeSource') || 'any',
+    tags: params.get('tags') || '',
+    q: params.get('q') || '',
+  });
+  if (!detail.ok) {
+    return send(detail.status || 400, detail);
+  }
+  return send(200, detail);
+}
 
 export async function handleSubjects({method,pathname,request,response,ctx}) {
+  if (pathname === '/api/terra-atlas/resolve') {
+    return handleTerraAtlasResolve({method,request,response,ctx});
+  }
+  if (pathname === '/api/terra-atlas/detail') {
+    return handleTerraAtlasDetail({method,request,response,ctx});
+  }
+  if (pathname !== '/api/subjects' && pathname !== '/api/subjects/media') {
+    return ctx.sendJson(response, 404, { ok: false, code: 'NOT_FOUND' });
+  }
   const send = (status, payload) => ctx.sendJson(response,status,payload);
   const edit = pathname === '/api/subjects/media';
   if (method !== (edit ? 'POST' : 'GET')) return send(405,{ok:false,code:'METHOD_NOT_ALLOWED'});

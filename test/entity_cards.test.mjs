@@ -5,6 +5,7 @@ import {
   createActorCard,
   createSceneCard,
   tickSceneBackground,
+  triggerActorMemories,
   interactWithActor,
   projectActorPov,
   exportCoreCapsule,
@@ -95,4 +96,72 @@ test('M2-3 Cross-AU Core Capsule exports soul only and re-mounts cleanly', () =>
   assert.equal(auActor.id, 'oc_au_school');
   assert.equal(auActor.dynamics.stocks['oc_au_school.autonomy'].value, 88);
   assert.deepEqual(auActor.beliefs.knows, ['校园公告']);
+});
+
+test('M2-4 visibility filtering in triggerActorMemories and projectActorPov preserves legacy public & author inspect', () => {
+  const owner = createActorCard({ id: 'oc_owner', name: '当事人' });
+  const witness = createActorCard({ id: 'oc_witness', name: '见证人' });
+  const bystander = createActorCard({ id: 'oc_bystander', name: '旁观者' });
+  const scene = createSceneCard({
+    id: 'sc_mixed',
+    name: '混合大厅',
+    occupants: ['oc_owner', 'oc_witness', 'oc_bystander'],
+    traces: [
+      { id: 'tr_legacy', kind: 'clue', text: '旧公开脚印', keywords: ['脚印'], freshness: 80, discoverThreshold: 20 },
+      { id: 'tr_priv', kind: 'secret', text: '私密暗号纸条', keywords: ['暗号'], freshness: 90, discoverThreshold: 20,
+        linkedActorId: 'oc_owner', visibility: 'actor-private' },
+      { id: 'tr_wit', kind: 'witness', text: '仅见证人见过的封口蜡', keywords: ['封口蜡'], freshness: 90, discoverThreshold: 20,
+        linkedActorId: 'oc_owner', visibility: 'witness-only', witnessIds: ['oc_witness'] },
+    ],
+  });
+
+  // Legacy trace without visibility defaults to public for all actors.
+  assert.equal(projectActorPov(bystander, scene).visibleSceneTraces.some((t) => t.id === 'tr_legacy'), true);
+  assert.equal(triggerActorMemories(bystander, '看到脚印', scene).hits.some((h) => h.traceId === 'tr_legacy'), true);
+
+  // Private & witness-only traces MUST NOT leak or pulse unrelated bystanders even though in same scene occupants.
+  const bPov = projectActorPov(bystander, scene);
+  assert.equal(bPov.visibleSceneTraces.some((t) => t.id === 'tr_priv'), false);
+  assert.equal(bPov.visibleSceneTraces.some((t) => t.id === 'tr_wit'), false);
+  const bTrig = triggerActorMemories(bystander, '暗号 封口蜡', scene);
+  assert.equal(bTrig.hits.length, 0);
+  assert.equal(bTrig.actor.dynamics.stocks['oc_bystander.alertness'].value, bystander.dynamics.stocks['oc_bystander.alertness'].value);
+
+  // Explicit witness sees witness-only trace but NOT actor-private trace.
+  const wPov = projectActorPov(witness, scene);
+  assert.equal(wPov.visibleSceneTraces.some((t) => t.id === 'tr_wit'), true);
+  assert.equal(wPov.visibleSceneTraces.some((t) => t.id === 'tr_priv'), false);
+  const wTrig = triggerActorMemories(witness, '暗号 封口蜡', scene);
+  assert.equal(wTrig.hits.some((h) => h.traceId === 'tr_wit'), true);
+  assert.equal(wTrig.hits.some((h) => h.traceId === 'tr_priv'), false);
+
+  // Owner sees own private trace.
+  const oPov = projectActorPov(owner, scene);
+  assert.equal(oPov.visibleSceneTraces.some((t) => t.id === 'tr_priv'), true);
+
+  // Author inspect can see all traces.
+  const authorPov = projectActorPov(bystander, scene, { observer: 'author' });
+  assert.equal(authorPov.visibleSceneTraces.length, 3);
+  const authorTrig = triggerActorMemories(bystander, '暗号 封口蜡', scene, { observer: 'author' });
+  assert.equal(authorTrig.hits.length, 2);
+});
+
+test('M2-5 legacy malformed memories/traces are normalized safely without NaN or throwing', () => {
+  const actor = {
+    ...createActorCard({ id: 'oc_leg', name: '旧档角色' }),
+    life: { job: '钟表师', tag: 'keep_me' },
+    memories: [{ id: 'm_raw', tick: 1, event: '缺少字段的旧记忆', linkedSceneId: 'sc_leg' }],
+  };
+  const scene = {
+    ...createSceneCard({ id: 'sc_leg', name: '旧档场景' }),
+    traces: [{ id: 't_raw', kind: 'activity_outcome', text: '缺少数值的痕迹', linkedActorId: 'oc_leg' }],
+  };
+  const trig = triggerActorMemories(actor, '回想刚才', scene);
+  assert.equal(trig.actor.life.job, '钟表师');
+  assert.equal(trig.actor.life.tag, 'keep_me');
+  assert.ok(trig.hits.length >= 1);
+  assert.equal(Number.isFinite(trig.actor.dynamics.stocks['oc_leg.arousal'].value), true);
+  const ticked = tickSceneBackground(scene, 2);
+  assert.equal(Number.isFinite(ticked.traces[0].freshness), true);
+  assert.equal(ticked.traces[0].freshness, 92);
 });

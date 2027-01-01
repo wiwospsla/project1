@@ -15,9 +15,18 @@ export function experienceView(studio, audience){
   const inv=actor.life?.invitation;
   const activity={train_skill:'练习',tend_quiet:'安静坐一会儿'}[inv?.interactionId];
   const now=studio.lifeTick??studio.tick;
-  if(inv?.id && inv.actorId===actor.id && inv.partnerId==='player' && typeof activity==='string' &&
+  const worldNow=studio.worldTick??studio.tick??0;
+  const invPresetOk=!inv?.preset || inv.preset===preset;
+  const actorBranch=actor.life?.branch || preset;
+  const invBranchOk=!inv?.branch || inv.branch===actorBranch;
+  const invWitnessOk=!inv?.witness || inv.witness===witness || inv.witness==='self';
+  if(inv?.id && inv.actorId===actor.id && inv.partnerId==='player' && invPresetOk && invBranchOk && invWitnessOk && typeof activity==='string' &&
     Number.isSafeInteger(inv.agreed) && inv.agreed>=0 && inv.agreed<=now && Number.isSafeInteger(inv.due) && inv.due>inv.agreed){
-    const closed=Number.isSafeInteger(inv.answered) && inv.answered<=studio.tick && inv.answered>=inv.agreed;
+    const hasLifeAnswer=Number.isSafeInteger(inv.answeredLifeTick);
+    const worldAnswerOk=!Number.isSafeInteger(inv.answeredWorldTick) || inv.answeredWorldTick<=worldNow;
+    const closed=hasLifeAnswer
+      ? inv.answeredLifeTick<=now && inv.answeredLifeTick>=inv.agreed && worldAnswerOk
+      : Number.isSafeInteger(inv.answered) && inv.answered<=studio.tick && inv.answered>=inv.agreed;
     const phase=inv.status==='booked'?'booked':closed && inv.status==='cancelled'?'cancelled':
       closed && inv.status==='accepted' && now>=inv.due?'fulfilled':null;
     if(phase){
@@ -25,6 +34,10 @@ export function experienceView(studio, audience){
         cancelled:`我们一起${activity}的约定已取消。`,fulfilled:`我们都已赴约，一起${activity}了。`}[phase];
       result.push({kind:'agreement',phase,witness,preset,id:inv.id,tick:inv.answered??inv.offered,
         actorId:actor.id,due:inv.due,lifeTick:now,
+        ...(inv.branch?{branch:inv.branch}:{}),
+        ...(Number.isSafeInteger(inv.agreedWorldTick)?{agreedWorldTick:inv.agreedWorldTick}:{}),
+        ...(Number.isSafeInteger(inv.answeredLifeTick)?{answeredLifeTick:inv.answeredLifeTick}:{}),
+        ...(Number.isSafeInteger(inv.answeredWorldTick)?{answeredWorldTick:inv.answeredWorldTick}:{}),
         fact:line,label:'聊聊我们的约定',intro:`“${line}”`});
     }
   }
@@ -49,6 +62,25 @@ export function experienceView(studio, audience){
       fact:`已经履行${duty.action}，依据是${duty.label}`,label:'问起刚完成的职责',action:'你刚完成的职责是什么？',
       intro:`“今天的${duty.action}已经结束了。”`,reply:`“是${duty.action}。按${duty.label}的要求办的。”`});
   }
+  const rawResults=Array.isArray(actor.life?.gameletResult)
+    ? actor.life.gameletResult
+    : (actor.life?.gameletResult ? [actor.life.gameletResult] : []);
+  for(const ev of rawResults){
+    if(!ev || typeof ev!=='object')continue;
+    if(ev.actorId!==actor.id || ev.witness!==witness || ev.preset!==preset)continue;
+    if(!Number.isSafeInteger(ev.tick) || ev.tick<0 || ev.tick>studio.tick)continue;
+    if(!ev.id || !ev.instanceId || !Number.isSafeInteger(ev.version) || ev.version<1)continue;
+    if(ev.visibility && ev.visibility!=='public' && ev.visibility!=='actor-private')continue;
+    const text=typeof ev.publicText==='string' && ev.publicText.trim()
+      ? ev.publicText.trim()
+      : (typeof ev.summary==='string' ? ev.summary.trim() : '');
+    if(!text)continue;
+    result.push({witness,preset,kind:'gamelet_result',id:ev.id,version:ev.version,tick:ev.tick,
+      actorId:actor.id,instanceId:ev.instanceId,sceneId:ev.sceneId??null,
+      role:'participant',publicText:text,
+      fact:`亲历对局结果：${text}`,label:'聊聊刚才的对局',action:'刚才那场对局结果如何？',
+      intro:`“刚才那场对局已经有了结果：${text}”`,reply:`“是的，我亲历了那场对局，结果是：${text}”`});
+  }
   return result.sort((a,b)=>b.tick-a.tick);
 }
 
@@ -66,7 +98,7 @@ export function planOptions(record){
 }
 
 export function experienceTopics(records){
-  const labels={warning:'聊聊收到的预警',duty:'聊聊完成的职责',report:'聊聊听来的消息'};
+  const labels={warning:'聊聊收到的预警',duty:'聊聊完成的职责',report:'聊聊听来的消息',gamelet_result:'聊聊刚才的对局'};
   return records.flatMap(record=>{
     const label=record.kind==='agreement'?record.label:labels[record.kind];
     if(!label)return [];

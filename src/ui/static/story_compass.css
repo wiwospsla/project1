@@ -1,22 +1,44 @@
+:root {
+  --p1-paper: #faf7ef;
+  --p1-paper-soft: #efeadd;
+  --p1-surface: #fffdf8;
+  --p1-mint-bg: #edf3e9;
+  --p1-mint-border: #b8cfc2;
+  --p1-ink: #233c37;
+  --p1-ink-muted: #5a5243;
+  --p1-pine: #24554a;
+  --p1-pine-deep: #193e38;
+  --p1-pine-soft: #e3ede7;
+  --p1-gold: #7d5326;
+  --p1-gold-bright: #b88446;
+  --p1-gold-soft: #f4e9cd;
+  --p1-rule: #d6cebc;
+  --p1-focus: #b36b22;
+  --p1-err-ink: #842919;
+  --p1-err-border: #c56a54;
+  --p1-err-bg: #f9e1d8;
+  --p1-header-ink: #fff6db;
+}
 #story-compass {
   margin: 8px 0;
   padding: 0 11px;
   min-width: 0;
-  border: 1px solid #36465e;
-  border-radius: 9px;
-  color: #e1e9f4;
-  background: #131d2b;
+  border: 1px solid var(--p1-rule);
+  border-radius: 10px;
+  color: var(--p1-ink);
+  color-scheme: light;
+  background: var(--p1-paper);
   font-size: 13px;
   line-height: 1.55;
   overflow-wrap: anywhere;
-  accent-color: #76d5c4;
+  accent-color: var(--p1-pine);
 }
 #ss-play-drawer-body > #story-compass { margin-inline: 10px; flex: none; }
 #story-compass [hidden], #story-compass .sc-note:empty { display: none; }
-#story-compass summary { padding: 8px 0; color: #edcb94; cursor: pointer; }
-#story-compass > summary span { margin-left: 10px; color: #90dece; font-size: 12px; }
+#story-compass summary { padding: 8px 0; color: var(--p1-gold); font-weight: 600; cursor: pointer; }
+#story-compass > summary span { margin-left: 10px; color: var(--p1-pine); font-size: 12px; font-weight: 500; }
 #story-compass .sc-body { display: grid; gap: 7px; padding-bottom: 10px; }
-#story-compass .sc-note, #story-compass small { color: #adbed4; font-size: 12px; }
+#story-compass .sc-note, #story-compass small { color: var(--p1-ink-muted); font-size: 12px; }
 #story-compass .sc-choices {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 106px), 1fr));
@@ -25,25 +47,26 @@
 #story-compass :is(button, select) {
   min-width: 0;
   padding: 6px 8px;
-  border: 1px solid #41536d;
-  border-radius: 6px;
-  background: #1c293b;
-  color: inherit;
+  border: 1px solid var(--p1-rule);
+  border-radius: 7px;
+  background: var(--p1-surface);
+  color: var(--p1-ink);
   font: inherit;
   white-space: normal;
   cursor: pointer;
 }
-#story-compass button:enabled:hover { border-color: #97adc9; }
-#story-compass button[aria-pressed="true"] { border-color: #74c8ba; color: #acffed; background: #173738; }
+#story-compass button:enabled:hover { border-color: var(--p1-gold-bright); background: var(--p1-paper-soft); }
+#story-compass button[aria-pressed="true"] { border-color: var(--p1-pine); color: var(--p1-header-ink); background: var(--p1-pine); }
+#story-compass button[aria-pressed="true"] small { color: var(--p1-gold-soft); }
 #story-compass button[aria-pressed="true"]::before { content: '✓ '; }
 #story-compass small { display: block; text-align: start; margin-top: 3px; }
-#story-compass :focus-visible { outline: 2px solid #edcb94; outline-offset: 2px; }
+#story-compass :focus-visible { outline: 3px solid var(--p1-focus); outline-offset: 2px; }
 #story-compass :disabled { opacity: .55; cursor: default; }
-#story-compass .sc-settings { border-top: 1px solid #34435a; padding-top: 8px; }
+#story-compass .sc-settings { border-top: 1px solid var(--p1-rule); padding-top: 8px; }
 #story-compass label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; cursor: pointer; }
-#story-compass input { width: 15px; height: 15px; margin: 0; }
+#story-compass input { width: 15px; height: 15px; margin: 0; accent-color: var(--p1-pine); }
 #story-compass label + label { margin-top: 8px; justify-content: space-between; }
-#story-compass details summary { color: #adcafa; padding-bottom: 0; }
+#story-compass details summary { color: var(--p1-pine); padding-bottom: 0; }
 #story-compass ul { max-height: 9em; overflow: auto; margin: 6px 0; padding-left: 20px; }
 #story-compass details button { margin: 3px 6px 0 0; font-size: 12px; }
-#story-compass button[data-confirm] { color: #ffb39e; border-color: currentColor; }
+#story-compass button[data-confirm] { color: var(--p1-err-ink); background: var(--p1-err-bg); border-color: var(--p1-err-border); }

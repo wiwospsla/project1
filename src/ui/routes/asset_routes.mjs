@@ -8,6 +8,7 @@ import { buildAssetAudit } from '../../infrastructure/asset_storage.mjs';
 import { mediaKey } from '../../core/subject_index.mjs';
 import { recordHistoryStep } from '../../core/sharded_history.mjs';
 import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
+import { evaluateModuleGate } from '../../core/module_runtime.mjs';
 
 // Asset routes. ctx: { sendJson, readBody, getKv, setKv, transaction, listAssets, assetRoot, allowedSlots,
 //   assetExtensions, maxAssetBytes, insertAsset, deleteAssetRow, getAssetSlots, setAssetSlots }.
@@ -34,8 +35,17 @@ function auditScope(getKv, inactiveReferences) {
   const saves = [0, 1, 2, 3].map(i => getKv(`rp_quicksave_${i}`)?.world?.studio);
   const undo = getKv('rp_undo_stack', []).map(ref => typeof ref === 'string' ? getKv(ref) : ref);
   // `works` is the independent board index (metadata + asset refs); board_routes owns that key.
+  const rawMeta = getKv('asset_meta_map', {}) || {};
+  const protectedAssetMeta = {};
+  for (const [id, m] of Object.entries(rawMeta)) {
+    if (m && typeof m === 'object' && (m.origin === 'original' || m.protected === true || m.candidate === true || m.jobId)) {
+      protectedAssetMeta[id] = m;
+    }
+  }
   return { ...studio, gallery:getKv('oc_gallery_v1'), boards:getKv('director_boards'), directorImages:getKv('director_images'),
     parked: inactiveReferences?.() || [], works: getKv('director_work_index'),
+    productionJobs: getKv('production_jobs_v1', {}),
+    assetMeta: protectedAssetMeta,
     restoreSources: [getKv('unified_studio_history'), ...undo, ...saves] };
 }
 
@@ -162,6 +172,8 @@ export async function handleAssetRoute({ method, pathname, request, response, ct
   const assetSlots = ctx.getAssetSlots();
 
   if (method === 'POST' && ['/api/assets/upload','/api/assets/clear'].includes(pathname)) {
+    const assetGate = evaluateModuleGate(getKv, 'asset', [pathname.endsWith('/clear') ? 'asset_clear' : 'asset_upload']);
+    if (!assetGate.ok) return send(response, assetGate.status, assetGate);
     const body = await readBody(request);
     const { slot } = body;
     const st = getKv('unified_studio_state');
@@ -214,7 +226,15 @@ export async function handleAssetRoute({ method, pathname, request, response, ct
 
   if (method === 'POST' && pathname === '/api/assets/gc') {
     const body = await readBody(request, true);
+    const activeProject = getKv('rp_projects_index')?.activeId || 'default';
+    if (body?.projectId !== undefined && String(body.projectId) !== String(activeProject)) {
+      return send(response, 409, { ok: false, code: 'PROJECT_MISMATCH', activeProjectId: activeProject });
+    }
     const dryRun = body?.dryRun !== false;
+    if (!dryRun) {
+      const assetGate = evaluateModuleGate(getKv, 'asset', ['asset_gc']);
+      if (!assetGate.ok) return send(response, assetGate.status, assetGate);
+    }
     const assetIds = Array.isArray(body?.assetIds) ? body.assetIds.map(String) : [];
     const metaMap = getKv('asset_meta_map', {});
     const stored = listAssets().map((a) => ({ ...a, sizeBytes: metaMap[a.assetId]?.sizeBytes ?? 0 }));

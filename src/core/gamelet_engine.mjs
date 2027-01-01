@@ -16,11 +16,16 @@ const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, Math.round(Numb
 export const GAMELET_TYPES = Object.freeze(['progress_clocks', 'wits_duel', 'beat_tension', 'tactical_duel']);
 
 // Recommend the best non-binary gamelet from live scene/actor context (zero binary gate).
-export function launchGamelet({ type, title } = {}, actorId = null, sceneId = null) {
+export function launchGamelet({ type, title, partnerId = null, activityContext = null } = {}, actorId = null, sceneId = null) {
   const factories = { progress_clocks: createClocksGamelet, wits_duel: createWitsDuelGamelet,
     beat_tension: createBeatTensionGamelet, tactical_duel: createTacticalDuelGamelet };
   const create = Object.hasOwn(factories, type) ? factories[type] : createClocksGamelet;
-  return { ...create({ title }), actorId, sceneId };
+  const base = { ...create({ title }), actorId, sceneId };
+  if (partnerId !== null && partnerId !== undefined && partnerId !== '') base.partnerId = partnerId;
+  if (activityContext && typeof activityContext === 'object') {
+    base.activityContext = { ...activityContext };
+  }
+  return base;
 }
 
 // Automatic launches keep the live encounter; explicit starts park it for later resumption.

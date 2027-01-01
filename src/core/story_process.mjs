@@ -9,8 +9,26 @@
 //      Hirschman (Exit / Voice / Loyalty), Ostrom (commons governance), Olson (collective action friction).
 // Pure zero-dependency ESM (no clock / randomness / IO, line width <= 140).
 
+import { createHash } from 'node:crypto';
+import {
+  createBackboneRegistry,
+  resolveBackbone,
+  planBackbone,
+  applyBackbone,
+} from './backbone_contract.mjs';
 import { createDsmpStoryProcessState } from './story_process_presets.mjs';
+import { projectGameletEvents } from './unified_studio_store.mjs';
+import { actorBinding } from './actor_identity.mjs';
+import { mergeTimelineEntries } from './life.mjs';
 export { createDsmpStoryProcessState };
+
+export const STORY_PROCESS_MODULE_VERSION = '1.0.0';
+export const STORY_PROVIDER_ID = 'studio.story';
+const STORY_VALID_CAUSAL_KINDS = new Set(['causes', 'enables', 'contradicts', 'foreshadows', 'reveals', 'blocks']);
+const STORY_VALID_VISIBILITY = new Set(['public', 'author', 'restricted']);
+const STORY_MAX_FACTS = 64;
+const STORY_MAX_LINKS = 128;
+const STORY_MAX_HISTORY = 24;
 
 const CLEAN_VIEWS = new Set(['chronological', 'mystery', 'dramatic_irony', 'rashomon']);
 const VALID_STRUCTURE_MODES = new Set(['conflict', 'kishotenketsu']);
@@ -19,6 +37,16 @@ const MAX_ITEMS = 32;
 
 const freeze = (v) => Object.freeze(v);
 const normText = (s, max = 140) => String(s ?? '').trim().slice(0, max);
+const cloneData = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+const stableJson = (v) => JSON.stringify(v, (_, val) => {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return val;
+  return Object.fromEntries(Object.keys(val).sort().map((k) => [k, val[k]]));
+});
+const storyDigest = (v) => createHash('sha256').update(stableJson(v)).digest('hex').slice(0, 16);
+const cleanId = (raw, fallback) => {
+  const s = String(raw ?? '').trim().replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48);
+  return s || fallback;
+};
 
 // Default grounded storytelling blueprint matching Mondstadt Windblume's actual world.
 export function createStoryProcessState(preset = 'windblume') {
@@ -293,6 +321,7 @@ export function auditStoryProcess(state) {
   const missingBlindSpots = actorList.filter((c) => !c.blindSpot || c.blindSpot.length < 4).map((c) => c.name);
   const mech = evaluateSceneMechanics(state);
   const sgCheck = mech.storyGrid;
+  const causalReport = inspectCausalOrder(state);
   if (openGuns.length >= 3) {
     warnings.push({ code: 'DANGLING_FORESHADOWS', msg: `当前有 ${openGuns.length} 条伏笔尚未回收，谨防“挖坑不填”。` });
   }
@@ -308,6 +337,17 @@ export function auditStoryProcess(state) {
   if (mech.structureMode === 'conflict' && !mech.hasGap) {
     warnings.push({ code: 'MISSING_MCKEE_GAP', msg: '缺乏麦基期望⊥现实裂隙（Gap），场景易流于无阻力对话。' });
   }
+  for (const anomaly of causalReport.temporalAnomalies) {
+    warnings.push({
+      code: 'CAUSAL_TIME_REVERSED',
+      linkId: anomaly.linkId,
+      from: anomaly.from,
+      to: anomaly.to,
+      fromTick: anomaly.fromTick,
+      toTick: anomaly.toTick,
+      msg: `因果时间倒置：${anomaly.from}（拍 ${anomaly.fromTick}）不能作为较早事实 ${anomaly.to}（拍 ${anomaly.toTick}）的因果起点（允许倒叙呈现，但不应倒置真实因果时间）。`,
+    });
+  }
   return freeze({
     ok: true,
     syuzhetMode: state.syuzhetMode,
@@ -322,6 +362,8 @@ export function auditStoryProcess(state) {
     hasGap: mech.hasGap,
     hasCharacterArcs: mech.hasCharacterArcs,
     oppositionCount: mech.oppositionCount,
+    temporalAnomalyCount: causalReport.temporalAnomalies.length,
+    temporalAnomalies: causalReport.temporalAnomalies,
     warnings: freeze(warnings),
   });
 }
@@ -367,4 +409,1331 @@ export function compileStorySteeringBlock(state, { activeActorId = '' } = {}) {
     lines.push(`- 作者纠偏红线: ${state.authorOverrides.join('；')}`);
   }
   return lines.join('\n');
+}
+
+// ---------- Module 05-06 Backbone: editable facts, causal links, presentation order, ----------
+// ---------- knowledge filtering, candidate preview (no write), confirmed apply & undo. ----------
+
+function normalizeFactEntry(raw, index = 0) {
+  const id = cleanId(raw?.id, `f${index + 1}`);
+  const isPublic = raw?.public !== false;
+  const visibility = STORY_VALID_VISIBILITY.has(raw?.visibility)
+    ? raw.visibility
+    : (isPublic ? 'public' : 'author');
+  const knowers = Array.isArray(raw?.knowers)
+    ? [...new Set(raw.knowers.map((k) => cleanId(k, '')).filter(Boolean))].slice(0, 16)
+    : [];
+  const rawTick = readKnownFiniteTick(raw?.tick);
+  const tick = rawTick !== null ? rawTick : index;
+  const presentationOrder = Number.isFinite(Number(raw?.presentationOrder))
+    ? Math.max(0, Math.round(Number(raw.presentationOrder)))
+    : tick;
+  const sourceType = normText(raw?.source?.type || raw?.sourceType || (raw?.provenance ? 'upstream' : 'author_hand'), 32);
+  const sourceId = normText(raw?.source?.id || raw?.sourceId || raw?.provenance?.eventId || '', 160);
+  const sourceLabel = normText(raw?.source?.label || raw?.sourceLabel || '', 80);
+  const isLifeSource = sourceType === 'life_event' || Boolean(raw?.source?.eventId) || Boolean(raw?.source?.sourceRev);
+  const source = isLifeSource
+    ? freeze({
+      type: sourceType,
+      id: sourceId,
+      label: sourceLabel,
+      actorId: cleanId(raw?.source?.actorId || raw?.actorId, ''),
+      cardId: cleanId(raw?.source?.cardId || raw?.source?.actorId || raw?.actorId, ''),
+      linkedOcId: raw?.source?.linkedOcId ? cleanId(raw.source.linkedOcId, '') : null,
+      eventId: normText(raw?.source?.eventId || '', 80),
+      sourceRev: normText(raw?.source?.sourceRev || '', 32),
+      branch: normText(raw?.source?.branch || '', 48),
+      tick: readKnownFiniteTick(raw?.source?.tick) ?? tick,
+      lifeTick: readKnownFiniteTick(raw?.source?.lifeTick) ?? readKnownFiniteTick(raw?.source?.tick) ?? tick,
+      worldTick: readKnownFiniteTick(raw?.source?.worldTick) ?? readKnownFiniteTick(raw?.source?.tick) ?? tick,
+      visibility: normText(raw?.source?.visibility || visibility, 24),
+    })
+    : freeze({ type: sourceType, id: sourceId, label: sourceLabel });
+  return freeze({
+    id,
+    tick,
+    presentationOrder,
+    fact: normText(raw?.fact ?? raw?.text, 220) || id,
+    public: visibility === 'public',
+    visibility,
+    knowers: freeze(knowers),
+    actorId: cleanId(raw?.actorId, ''),
+    sceneId: cleanId(raw?.sceneId, ''),
+    tags: freeze(Array.isArray(raw?.tags) ? raw.tags.map((t) => normText(t, 24)).filter(Boolean).slice(0, 8) : []),
+    source,
+    approved: raw?.approved !== false,
+  });
+}
+
+function normalizeCausalLink(raw, index = 0) {
+  const from = cleanId(raw?.from, '');
+  const to = cleanId(raw?.to, '');
+  if (!from || !to || from === to) return null;
+  const kind = STORY_VALID_CAUSAL_KINDS.has(raw?.kind) ? raw.kind : 'causes';
+  const visibility = STORY_VALID_VISIBILITY.has(raw?.visibility) ? raw.visibility : 'public';
+  return freeze({
+    id: cleanId(raw?.id, `cl_${from}_${to}_${kind}_${index}`),
+    from,
+    to,
+    kind,
+    note: normText(raw?.note ?? raw?.label, 140),
+    visibility,
+    evidence: normText(raw?.evidence, 140),
+  });
+}
+
+function defaultCausalLinksFor(fabula) {
+  const ids = new Set(fabula.map((f) => f.id));
+  const candidates = [];
+  if (ids.has('f1') && ids.has('f2')) {
+    candidates.push({ id: 'cl_f1_f2', from: 'f1', to: 'f2', kind: 'enables', note: '旧约隐患推高夜巡戒严争议', visibility: 'author' });
+  }
+  if (ids.has('f1') && ids.has('f3')) {
+    candidates.push({ id: 'cl_f1_f3', from: 'f1', to: 'f3', kind: 'foreshadows', note: '未赴旧约成为半首民谣的隐藏母题', visibility: 'author' });
+  }
+  if (ids.has('f2') && ids.has('f3')) {
+    candidates.push({ id: 'cl_f2_f3', from: 'f2', to: 'f3', kind: 'causes', note: '行会反弹促使温迪以留白民谣催化发声', visibility: 'public' });
+  }
+  if (candidates.length === 0 && fabula.length >= 2) {
+    for (let i = 0; i < Math.min(fabula.length - 1, 2); i++) {
+      candidates.push({
+        id: `cl_${fabula[i].id}_${fabula[i + 1].id}`,
+        from: fabula[i].id,
+        to: fabula[i + 1].id,
+        kind: 'causes',
+        note: '默认因果衔接（可在工作台修改或移除）',
+        visibility: 'public',
+      });
+    }
+  }
+  return candidates.map((c, i) => normalizeCausalLink(c, i)).filter(Boolean);
+}
+
+// Upgrade any legacy or newly created storyProcess state into a normalized editable story graph.
+// Strictly preserves existing fields and keeps standalone hand-authored mode working without world/model.
+export function ensureStoryWorkbenchState(rawState = null, preset = 'windblume') {
+  const defaults = createStoryProcessState(preset);
+  const base = rawState && typeof rawState === 'object' ? rawState : defaults;
+  const rawFabula = Array.isArray(base.fabula) ? base.fabula : [];
+  const fabula = freeze(rawFabula.slice(0, STORY_MAX_FACTS).map((f, i) => normalizeFactEntry(f, i)));
+  const factIds = new Set(fabula.map((f) => f.id));
+
+  const foreshadows = Array.isArray(base.foreshadows) ? base.foreshadows : defaults.foreshadows;
+  const institutions = Array.isArray(base.institutions) ? base.institutions : defaults.institutions;
+  const authorOverrides = Array.isArray(base.authorOverrides) ? base.authorOverrides : defaults.authorOverrides;
+  const webOfOpposition = Array.isArray(base.webOfOpposition) ? base.webOfOpposition : defaults.webOfOpposition;
+  const characters = base.characters && typeof base.characters === 'object' && !Array.isArray(base.characters)
+    ? base.characters
+    : defaults.characters;
+  const storyGrid = base.storyGrid && typeof base.storyGrid === 'object' && !Array.isArray(base.storyGrid)
+    ? base.storyGrid
+    : defaults.storyGrid;
+  const sceneGap = base.sceneGap && typeof base.sceneGap === 'object' && !Array.isArray(base.sceneGap)
+    ? base.sceneGap
+    : defaults.sceneGap;
+  const syuzhetMode = CLEAN_VIEWS.has(base.syuzhetMode) ? base.syuzhetMode : defaults.syuzhetMode;
+  const structureMode = VALID_STRUCTURE_MODES.has(base.structureMode) ? base.structureMode : defaults.structureMode;
+  const premise = typeof base.premise === 'string' ? base.premise : defaults.premise;
+
+  let causalLinks;
+  if (Array.isArray(base.causalLinks)) {
+    causalLinks = freeze(
+      base.causalLinks
+        .slice(0, STORY_MAX_LINKS)
+        .map((l, i) => normalizeCausalLink(l, i))
+        .filter((l) => l && factIds.has(l.from) && factIds.has(l.to)),
+    );
+  } else {
+    causalLinks = freeze(defaultCausalLinksFor(fabula));
+  }
+
+  let presentationOrder;
+  if (Array.isArray(base.presentationOrder) && base.presentationOrder.length > 0) {
+    const seen = new Set();
+    const ordered = [];
+    for (const rawId of base.presentationOrder) {
+      const id = cleanId(rawId, '');
+      if (factIds.has(id) && !seen.has(id)) {
+        seen.add(id);
+        ordered.push(id);
+      }
+    }
+    for (const f of fabula) {
+      if (!seen.has(f.id)) ordered.push(f.id);
+    }
+    presentationOrder = freeze(ordered);
+  } else {
+    // Respect syuzhetMode default presentation while keeping fabula tick order unchanged.
+    const sorted = [...fabula];
+    if (base.syuzhetMode === 'mystery') sorted.reverse();
+    else if (base.syuzhetMode === 'dramatic_irony') {
+      sorted.sort((a, b) => Number(a.public) - Number(b.public) || a.tick - b.tick);
+    } else {
+      sorted.sort((a, b) => a.tick - b.tick);
+    }
+    presentationOrder = freeze(sorted.map((f) => f.id));
+  }
+
+  const standaloneMode = base.standaloneMode === true;
+  const rev = Number.isSafeInteger(base.rev) && base.rev >= 1 ? base.rev : 1;
+  const history = Array.isArray(base.history) ? freeze(base.history.slice(-STORY_MAX_HISTORY)) : freeze([]);
+  const scriptDraft = typeof base.scriptDraft === 'string'
+    ? base.scriptDraft.slice(0, 8000)
+    : presentationOrder
+      .map((id) => fabula.find((f) => f.id === id))
+      .filter(Boolean)
+      .map((f) => `${f.public ? '' : '（暗线）'}${f.fact}`)
+      .join('\n');
+
+  const provenance = base.provenance && typeof base.provenance === 'object'
+    ? freeze({ ...base.provenance })
+    : freeze({ mode: standaloneMode ? 'standalone_hand_authored' : 'hybrid', linkedWorldNodeId: '', linkedActorId: '' });
+
+  return freeze({
+    ...base,
+    schema: 'p1.story_process.v2',
+    rev,
+    standaloneMode,
+    syuzhetMode,
+    structureMode,
+    premise,
+    fabula,
+    foreshadows,
+    institutions,
+    authorOverrides,
+    webOfOpposition,
+    characters,
+    storyGrid,
+    sceneGap,
+    causalLinks,
+    presentationOrder,
+    scriptDraft,
+    provenance,
+    history,
+  });
+}
+
+export function storyProcessRevision(state) {
+  const s = ensureStoryWorkbenchState(state);
+  const { history, ...content } = s;
+  return `sp_${s.rev}_${storyDigest(content)}`;
+}
+
+// Pure observer knowledge filter: strictly distinguishes author/god view vs restricted character/player view.
+export function projectStoryForObserver(state, { observer = 'author', actorId = '' } = {}) {
+  const s = ensureStoryWorkbenchState(state);
+  const obs = String(observer || 'author').trim().toLowerCase() || 'author';
+  const targetActor = cleanId(actorId, '');
+  const isAuthor = obs === 'author';
+  const isPlayer = obs === 'player' || obs === 'public';
+
+  const canSeeFact = (fact) => {
+    if (isAuthor) return true;
+    if (fact.visibility === 'public' && fact.public) return true;
+    if (isPlayer) return false;
+    if (targetActor && fact.knowers.includes(targetActor)) return true;
+    if (fact.knowers.includes(obs)) return true;
+    return false;
+  };
+
+  const visibleFacts = [];
+  let hiddenCount = 0;
+  for (const fact of s.fabula) {
+    if (canSeeFact(fact)) visibleFacts.push(fact);
+    else hiddenCount += 1;
+  }
+  const visibleIds = new Set(visibleFacts.map((f) => f.id));
+
+  const visibleLinks = s.causalLinks.filter((l) => {
+    if (!visibleIds.has(l.from) || !visibleIds.has(l.to)) return false;
+    if (isAuthor) return true;
+    return l.visibility === 'public';
+  });
+  const hiddenLinkCount = s.causalLinks.length - visibleLinks.length;
+
+  const visibleOrder = s.presentationOrder.filter((id) => visibleIds.has(id));
+  const orderedFacts = visibleOrder.map((id) => visibleFacts.find((f) => f.id === id)).filter(Boolean);
+  const fabulaChrono = [...visibleFacts].sort((a, b) => a.tick - b.tick || a.id.localeCompare(b.id));
+
+  // Detect any difference between factual chronological order and presentation (syuzhet) order.
+  const orderDiff = visibleOrder.some((id, idx) => fabulaChrono[idx]?.id !== id);
+  const rawForeshadows = Array.isArray(s.foreshadows) ? s.foreshadows : [];
+  const safeForeshadows = isAuthor
+    ? rawForeshadows
+    : rawForeshadows.filter((g) => g.status === 'paid_off');
+
+  const safeProvenance = isAuthor
+    ? s.provenance
+    : freeze({
+      mode: s.provenance?.mode === 'standalone_hand_authored' ? 'standalone_hand_authored' : 'public_projection',
+    });
+
+  return freeze({
+    ok: true,
+    observer: obs,
+    actorId: targetActor,
+    rev: s.rev,
+    storyRev: storyProcessRevision(s),
+    syuzhetMode: s.syuzhetMode,
+    structureMode: s.structureMode,
+    standaloneMode: s.standaloneMode,
+    fabula: freeze(fabulaChrono),
+    orderedPresentation: freeze(orderedFacts),
+    presentationOrder: freeze(visibleOrder),
+    causalLinks: freeze(visibleLinks),
+    foreshadows: freeze(safeForeshadows),
+    hiddenFactCount: hiddenCount,
+    hiddenLinkCount,
+    presentationDiffersFromChronology: orderDiff,
+    scriptDraft: isAuthor
+      ? s.scriptDraft
+      : orderedFacts.map((f) => f.fact).join('\n'),
+    provenance: safeProvenance,
+  });
+}
+
+// Normalize a raw fact tick when explicitly known as a finite number.
+// Preserves null for missing/non-finite ticks so temporal validation skips unknown times
+// without conflating them with synthetic fallback indices assigned during normalization.
+function readKnownFiniteTick(rawTick) {
+  if (typeof rawTick === 'number' && Number.isFinite(rawTick)) {
+    return Math.max(0, Math.round(rawTick));
+  }
+  if (typeof rawTick === 'string' && rawTick.trim() !== '') {
+    const n = Number(rawTick);
+    if (Number.isFinite(n)) return Math.max(0, Math.round(n));
+  }
+  return null;
+}
+
+// Compute cycle detection, topological order & temporal anomaly check on causal links
+// without conflating legitimate presentation-order reversals (flashbacks/reveals).
+export function inspectCausalOrder(state) {
+  const s = ensureStoryWorkbenchState(state);
+  const rawTickById = new Map();
+  const hasKnownTicks = new Map();
+  const rawFabula = Array.isArray(state?.fabula) ? state.fabula : [];
+  for (let i = 0; i < rawFabula.length; i += 1) {
+    const rf = rawFabula[i];
+    const id = cleanId(rf?.id, `f${i + 1}`);
+    const knownTick = readKnownFiniteTick(rf?.tick);
+    if (knownTick !== null) {
+      rawTickById.set(id, knownTick);
+      hasKnownTicks.set(id, true);
+    } else {
+      hasKnownTicks.set(id, false);
+    }
+  }
+  const adj = new Map();
+  const indeg = new Map();
+  for (const f of s.fabula) {
+    adj.set(f.id, []);
+    indeg.set(f.id, 0);
+  }
+  for (const l of s.causalLinks) {
+    if (!adj.has(l.from) || !adj.has(l.to)) continue;
+    adj.get(l.from).push(l.to);
+    indeg.set(l.to, (indeg.get(l.to) || 0) + 1);
+  }
+  const queue = [...indeg.entries()].filter(([, d]) => d === 0).map(([id]) => id);
+  const topo = [];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    topo.push(cur);
+    for (const next of adj.get(cur) || []) {
+      const nd = (indeg.get(next) || 0) - 1;
+      indeg.set(next, nd);
+      if (nd === 0) queue.push(next);
+    }
+  }
+  const hasCycle = topo.length !== s.fabula.length;
+  const cycleNodes = hasCycle ? s.fabula.filter((f) => !topo.includes(f.id)).map((f) => f.id) : [];
+  const presIndex = new Map(s.presentationOrder.map((id, i) => [id, i]));
+  const invertedReveals = s.causalLinks
+    .filter((l) => (presIndex.get(l.to) ?? 0) < (presIndex.get(l.from) ?? 0))
+    .map((l) => ({ linkId: l.id, from: l.from, to: l.to, kind: l.kind, reason: '呈现顺序早于因果起因（倒叙/悬疑/反讽）' }));
+  const temporalAnomalies = s.causalLinks
+    .filter((l) => {
+      if (!hasKnownTicks.get(l.from) || !hasKnownTicks.get(l.to)) return false;
+      return rawTickById.get(l.from) > rawTickById.get(l.to);
+    })
+    .map((l) => {
+      const fromTick = rawTickById.get(l.from);
+      const toTick = rawTickById.get(l.to);
+      return freeze({
+        linkId: l.id,
+        from: l.from,
+        to: l.to,
+        kind: l.kind,
+        fromTick,
+        toTick,
+        reason: `因果时间倒置：起点 ${l.from}（拍 ${fromTick}）晚于终点 ${l.to}（拍 ${toTick}）`,
+      });
+    });
+  return freeze({
+    hasCycle,
+    cycleNodes: freeze(cycleNodes),
+    topologicalCausalOrder: freeze(topo),
+    presentationOrder: s.presentationOrder,
+    invertedReveals: freeze(invertedReveals),
+    temporalAnomalies: freeze(temporalAnomalies),
+    hasTemporalAnomaly: temporalAnomalies.length > 0,
+    causalDistinctFromPresentation: invertedReveals.length > 0
+      || s.presentationOrder.some((id, idx) => topo[idx] !== id),
+  });
+}
+
+function buildStoryBackboneRegistry(providerState = {}) {
+  const ver = typeof providerState.version === 'string' && /^\d+\.\d+\.\d+$/.test(providerState.version)
+    ? providerState.version
+    : STORY_PROCESS_MODULE_VERSION;
+  return createBackboneRegistry([{
+    id: providerState.providerId || STORY_PROVIDER_ID,
+    version: ver,
+    enabled: providerState.enabled !== false,
+    readOnly: false,
+    observers: ['author', 'player', 'public', 'jean', 'diluc', 'venti', 'flora', 'ally', 'rival'],
+    reads: ['story.fabula', 'story.causalLinks', 'story.presentationOrder', 'story.scriptDraft'],
+    writes: ['story.fabula', 'story.causalLinks', 'story.presentationOrder', 'story.scriptDraft', 'story.foreshadows'],
+    operations: [
+      'upsert_fact', 'delete_fact', 'upsert_causal_link', 'delete_causal_link',
+      'set_presentation_order', 'set_syuzhet_mode', 'set_script_draft',
+      'set_standalone_mode', 'upsert_foreshadow', 'update_bdi', 'add_override',
+      'undo', 'restore_snapshot',
+    ],
+  }]);
+}
+
+function checkStoryProvider(providerState = {}) {
+  const enabled = providerState.enabled !== false;
+  const version = providerState.version || STORY_PROCESS_MODULE_VERSION;
+  const providerId = providerState.providerId || STORY_PROVIDER_ID;
+  if (!enabled) return { ok: false, code: 'PROVIDER_DISABLED', providerId, version };
+  const expectedMajor = Number(STORY_PROCESS_MODULE_VERSION.split('.')[0]);
+  const actualMajor = Number(String(version).split('.')[0]);
+  if (!Number.isInteger(actualMajor) || actualMajor !== expectedMajor) {
+    return { ok: false, code: 'PROVIDER_VERSION_MISMATCH', providerId, version, expectedMajor };
+  }
+  return { ok: true, providerId, version };
+}
+
+export function projectActivityEventCandidates(studioState, {
+  observer = 'author',
+  preset = '',
+  storyState = null,
+} = {}) {
+  if (!studioState || typeof studioState !== 'object') return freeze([]);
+  const isAuthor = String(observer || 'author').trim().toLowerCase() === 'author';
+  const expectedPreset = String(preset || storyState?.preset || studioState?.preset || '').trim();
+  const s = storyState ? ensureStoryWorkbenchState(storyState) : null;
+  const adoptedIds = new Set(
+    (s?.fabula || [])
+      .filter((f) => f?.source?.type === 'activity_event' && f?.source?.id)
+      .map((f) => f.source.id),
+  );
+  const projected = projectGameletEvents(studioState);
+  const out = [];
+  for (const ev of projected) {
+    if (!ev || !ev.id || !Number.isSafeInteger(ev.version) || ev.version < 1) continue;
+    if (expectedPreset && ev.preset && ev.preset !== expectedPreset) continue;
+    const isPublicEligible = ev.visibility === 'public' && ev.sceneVisibility === 'public' && ev.canSave === true;
+    if (!isAuthor && !isPublicEligible) continue;
+    const sourceKey = `${ev.id}@${ev.version}`;
+    const alreadyAdopted = adoptedIds.has(sourceKey);
+    const baseText = ev.publicText || ev.summary || ev.title || ev.id;
+    out.push(freeze({
+      eventId: ev.id,
+      version: ev.version,
+      sourceKey,
+      kind: ev.kind || 'activity_result',
+      title: ev.title || ev.id,
+      summary: ev.summary || baseText,
+      publicText: ev.publicText || '',
+      factText: isPublicEligible ? baseText : (isAuthor ? baseText : ''),
+      tick: Number.isFinite(Number(ev.tick)) ? Math.max(0, Math.round(Number(ev.tick))) : 0,
+      preset: ev.preset || expectedPreset || 'windblume',
+      actorId: ev.actorId || '',
+      sceneId: ev.sceneId || '',
+      sceneName: ev.sceneName || '',
+      sceneVisibility: ev.sceneVisibility || 'unknown',
+      visibility: ev.visibility || 'actor-private',
+      traceId: ev.traceId || '',
+      traceExists: Boolean(ev.traceExists),
+      canSave: Boolean(ev.canSave),
+      adoptable: Boolean(isAuthor && isPublicEligible && !alreadyAdopted),
+      alreadyAdopted,
+      blockCode: alreadyAdopted ? 'ALREADY_ADOPTED' : (ev.blockCode || ''),
+      blockReason: alreadyAdopted ? '该事件已采纳进故事事实' : (ev.blockReason || ''),
+    }));
+  }
+  return freeze(out);
+}
+
+export function buildAdoptActivityEventPatch(candidate, existingState = null) {
+  if (!candidate || typeof candidate !== 'object') {
+    return { ok: false, code: 'ACTIVITY_EVENT_NOT_FOUND' };
+  }
+  if (!candidate.eventId || !Number.isSafeInteger(candidate.version) || candidate.version < 1) {
+    return { ok: false, code: 'INVALID_ACTIVITY_EVENT_REF' };
+  }
+  if (candidate.visibility !== 'public' || candidate.sceneVisibility !== 'public' || candidate.canSave !== true) {
+    return {
+      ok: false,
+      code: candidate.blockCode || 'ACTIVITY_EVENT_NOT_PUBLIC',
+      reason: candidate.blockReason || '仅公开且可保存的活动事件可采纳进故事工作台',
+    };
+  }
+  const sourceId = `${candidate.eventId}@${candidate.version}`;
+  if (existingState) {
+    const s = ensureStoryWorkbenchState(existingState);
+    if (s.fabula.some((f) => f?.source?.type === 'activity_event' && f?.source?.id === sourceId)) {
+      return { ok: false, code: 'ALREADY_ADOPTED', sourceId };
+    }
+  }
+  const factText = normText(candidate.publicText || candidate.summary || candidate.title, 220);
+  if (!factText) return { ok: false, code: 'EMPTY_FACT_TEXT' };
+  const factId = cleanId(`f_act_${storyDigest(sourceId).slice(0, 12)}`, `f_act_${candidate.version}`);
+  return {
+    ok: true,
+    patch: {
+      op: 'upsert_fact',
+      id: factId,
+      tick: Number.isFinite(Number(candidate.tick)) ? Math.max(0, Math.round(Number(candidate.tick))) : 0,
+      fact: factText,
+      visibility: 'public',
+      public: true,
+      actorId: candidate.actorId || '',
+      sceneId: candidate.sceneId || '',
+      source: {
+        type: 'activity_event',
+        id: sourceId,
+        label: normText(candidate.title || candidate.sceneName || '公开活动事件', 80),
+      },
+    },
+  };
+}
+
+export function lifeEventSourceRev(entry, actorId = '') {
+  return `le_${storyDigest({
+    actorId: String(actorId || ''),
+    id: String(entry?.id || ''),
+    text: String(entry?.text || ''),
+    kind: String(entry?.kind || 'life'),
+    tick: Number(entry?.tick ?? 0),
+    lifeTick: Number(entry?.lifeTick ?? entry?.tick ?? 0),
+    worldTick: Number(entry?.worldTick ?? entry?.tick ?? 0),
+    branch: String(entry?.branch || ''),
+    witness: String(entry?.witness || ''),
+    visibility: String(entry?.visibility || 'public'),
+    sceneId: String(entry?.sceneId || ''),
+    sceneName: String(entry?.sceneName || ''),
+    sourceRef: String(entry?.sourceRef || ''),
+  }).slice(0, 12)}`;
+}
+
+function resolveExplicitLifeActor(studioState, actorId = '') {
+  const wanted = String(actorId || '').trim();
+  const actors = studioState?.actors;
+  if (!wanted || !actors || typeof actors !== 'object') return null;
+  if (Object.hasOwn(actors, wanted) && actors[wanted] && typeof actors[wanted] === 'object') {
+    return actors[wanted];
+  }
+  const matches = Object.values(actors).filter((a) => a && typeof a === 'object' && actorBinding(a) === wanted);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function isLifeEntryPublic(ev) {
+  return Boolean(
+    ev
+    && !ev.hidden
+    && !ev.private
+    && !ev.secret
+    && !ev.isHidden
+    && ev.visible !== false
+    && (!ev.visibility || ['public', 'visible', 'known'].includes(ev.visibility)),
+  );
+}
+
+function resolveLifeCandidateBranch(card, preset = '', explicitBranch = '') {
+  return String(explicitBranch || card?.life?.branch || preset || '').trim();
+}
+
+function hasAdoptedLifeEvent(fabula = [], { sourceKey = '', actorId = '', eventId = '' } = {}) {
+  const prefix = actorId && eventId ? `${actorId}:${eventId}@` : '';
+  return (Array.isArray(fabula) ? fabula : []).some((f) => {
+    const src = f?.source;
+    if (!src || src.type !== 'life_event') return false;
+    if (sourceKey && src.id === sourceKey) return true;
+    if (actorId && eventId && src.actorId === actorId && src.eventId === eventId) return true;
+    if (prefix && typeof src.id === 'string' && src.id.startsWith(prefix)) return true;
+    return false;
+  });
+}
+
+export function listBindableLifeActors(studioState, { preset = '' } = {}) {
+  const actors = studioState?.actors;
+  if (!actors || typeof actors !== 'object') return freeze([]);
+  const wantedPreset = String(preset || '').trim();
+  const rows = Object.values(actors)
+    .filter((a) => a && typeof a === 'object' && a.id && (!wantedPreset || !a.lifePreset || a.lifePreset === wantedPreset))
+    .map((a) => {
+      const id = String(a.id);
+      const linkedOcId = Object.hasOwn(a, 'linkedOcId') ? (a.linkedOcId || null) : (actorBinding(a) || null);
+      const branch = String(a.life?.branch || wantedPreset || 'windblume');
+      const timelineCount = mergeTimelineEntries(a, wantedPreset || a.life?.branch || 'windblume').length;
+      return freeze({
+        id,
+        name: normText(a.name || id, 64),
+        linkedOcId,
+        branch,
+        timelineCount,
+      });
+    })
+    .sort((a, b) => a.id.localeCompare(b.id));
+  return freeze(rows);
+}
+
+export function projectLifeEventCandidates(studioState, {
+  observer = 'author',
+  actorId = '',
+  preset = '',
+  storyState = null,
+  branch = '',
+  limit = 40,
+} = {}) {
+  if (!studioState || typeof studioState !== 'object') return freeze([]);
+  const s = storyState ? ensureStoryWorkbenchState(storyState) : null;
+  const targetRef = String(actorId || s?.provenance?.linkedActorId || '').trim();
+  const card = resolveExplicitLifeActor(studioState, targetRef);
+  if (!card) return freeze([]);
+  const cardId = String(card.id || '');
+  const boundOcId = Object.hasOwn(card, 'linkedOcId') ? (card.linkedOcId || null) : (actorBinding(card) || null);
+  const expectedPreset = String(preset || s?.preset || studioState?.preset || '').trim();
+  const expectedBranch = resolveLifeCandidateBranch(card, expectedPreset, branch);
+  const isAuthor = String(observer || 'author').trim().toLowerCase() === 'author';
+  const adoptedKeys = new Set();
+  const adoptedActorEvents = new Set();
+  for (const f of s?.fabula || []) {
+    const src = f?.source;
+    if (!src || src.type !== 'life_event') continue;
+    if (src.id) {
+      adoptedKeys.add(src.id);
+      const atIdx = src.id.indexOf('@');
+      if (atIdx > 0) adoptedActorEvents.add(src.id.slice(0, atIdx));
+    }
+    if (src.actorId && src.eventId) {
+      adoptedActorEvents.add(`${src.actorId}:${src.eventId}`);
+    }
+  }
+  const entries = mergeTimelineEntries(card, expectedPreset || card.life?.branch || 'windblume');
+  const filtered = [];
+  for (let idx = 0; idx < entries.length; idx += 1) {
+    const ev = entries[idx];
+    if (!ev || !ev.id) continue;
+    if (!isLifeEntryPublic(ev)) continue;
+    if (expectedBranch && ev.branch && ev.branch !== expectedBranch) continue;
+    const worldTick = Number.isFinite(Number(ev.worldTick ?? ev.tick))
+      ? Math.max(0, Math.round(Number(ev.worldTick ?? ev.tick)))
+      : 0;
+    const lifeTick = Number.isFinite(Number(ev.lifeTick ?? ev.tick))
+      ? Math.max(0, Math.round(Number(ev.lifeTick ?? ev.tick)))
+      : 0;
+    filtered.push({ ev, idx, worldTick, lifeTick });
+  }
+  filtered.sort((a, b) => (b.worldTick - a.worldTick) || (b.lifeTick - a.lifeTick) || (b.idx - a.idx));
+  const cap = Math.min(Math.max(1, Number(limit) || 40), 100);
+  const out = filtered.slice(0, cap).map(({ ev, worldTick, lifeTick }) => {
+    const eventId = String(ev.id);
+    const sourceRev = lifeEventSourceRev(ev, cardId);
+    const sourceKey = `${cardId}:${eventId}@${sourceRev}`;
+    const alreadyAdopted = adoptedKeys.has(sourceKey) || adoptedActorEvents.has(`${cardId}:${eventId}`);
+    return freeze({
+      actorId: cardId,
+      cardId,
+      linkedOcId: boundOcId,
+      eventId,
+      sourceRev,
+      sourceKey,
+      kind: ev.kind || 'life',
+      title: normText(ev.text, 64),
+      summary: normText(ev.text, 160),
+      factText: normText(ev.text, 220),
+      tick: worldTick,
+      lifeTick,
+      worldTick,
+      branch: String(ev.branch || expectedBranch || ''),
+      preset: expectedPreset || card.lifePreset || '',
+      sceneId: String(ev.sceneId || ''),
+      sceneName: String(ev.sceneName || ''),
+      witness: String(ev.witness || ''),
+      visibility: 'public',
+      adoptable: Boolean(isAuthor && !alreadyAdopted),
+      alreadyAdopted,
+      blockCode: alreadyAdopted ? 'ALREADY_ADOPTED' : '',
+      blockReason: alreadyAdopted ? '该生活事件已采纳进故事事实' : '',
+    });
+  });
+  return freeze(out);
+}
+
+export function buildAdoptLifeEventPatch(candidate, existingState = null, { expectedBranch = '' } = {}) {
+  if (!candidate || typeof candidate !== 'object' || !candidate.actorId || !candidate.eventId || !candidate.sourceRev) {
+    return { ok: false, code: 'INVALID_LIFE_EVENT_REF' };
+  }
+  if (candidate.visibility !== 'public') {
+    return {
+      ok: false,
+      code: 'LIFE_EVENT_NOT_PUBLIC',
+      reason: '仅公开生活事件可采纳进故事事实',
+    };
+  }
+  const reqBranch = String(expectedBranch || '').trim();
+  if (reqBranch && candidate.branch && candidate.branch !== reqBranch) {
+    return {
+      ok: false,
+      code: 'LIFE_EVENT_BRANCH_MISMATCH',
+      reason: `生活事件分支（${candidate.branch}）与当前目标分支（${reqBranch}）不匹配`,
+    };
+  }
+  const sourceKey = `${candidate.actorId}:${candidate.eventId}@${candidate.sourceRev}`;
+  if (existingState) {
+    const s = ensureStoryWorkbenchState(existingState);
+    if (hasAdoptedLifeEvent(s.fabula, { sourceKey, actorId: candidate.actorId, eventId: candidate.eventId })) {
+      return { ok: false, code: 'ALREADY_ADOPTED', sourceId: sourceKey };
+    }
+  }
+  const factText = normText(candidate.factText || candidate.summary || candidate.title, 220);
+  if (!factText) return { ok: false, code: 'EMPTY_FACT_TEXT' };
+  const tick = Number.isFinite(Number(candidate.worldTick ?? candidate.tick))
+    ? Math.max(0, Math.round(Number(candidate.worldTick ?? candidate.tick)))
+    : 0;
+  const lifeTick = Number.isFinite(Number(candidate.lifeTick ?? candidate.tick))
+    ? Math.max(0, Math.round(Number(candidate.lifeTick ?? candidate.tick)))
+    : tick;
+  const worldTick = Number.isFinite(Number(candidate.worldTick ?? candidate.tick))
+    ? Math.max(0, Math.round(Number(candidate.worldTick ?? candidate.tick)))
+    : tick;
+  const factId = cleanId(`f_life_${storyDigest(`${candidate.actorId}:${candidate.eventId}`).slice(0, 12)}`, 'f_life');
+  return {
+    ok: true,
+    patch: {
+      op: 'upsert_fact',
+      id: factId,
+      tick,
+      fact: factText,
+      visibility: 'public',
+      public: true,
+      actorId: candidate.actorId,
+      sceneId: candidate.sceneId || '',
+      source: {
+        type: 'life_event',
+        id: sourceKey,
+        label: normText(`生活事件 · ${candidate.sceneName || candidate.actorId}`, 80),
+        actorId: candidate.actorId,
+        cardId: candidate.cardId || candidate.actorId,
+        linkedOcId: candidate.linkedOcId || null,
+        eventId: candidate.eventId,
+        sourceRev: candidate.sourceRev,
+        branch: candidate.branch || '',
+        tick,
+        lifeTick,
+        worldTick,
+        visibility: 'public',
+      },
+    },
+  };
+}
+
+export function verifyLifeEventSourceCurrent(studioState, patchSource, { preset = '', expectedBranch = '' } = {}) {
+  if (!patchSource || patchSource.type !== 'life_event' || !patchSource.actorId || !patchSource.eventId || !patchSource.sourceRev) {
+    return { ok: false, code: 'INVALID_LIFE_EVENT_REF' };
+  }
+  const card = resolveExplicitLifeActor(studioState, patchSource.actorId);
+  if (!card) return { ok: false, code: 'LIFE_ACTOR_NOT_FOUND' };
+  const currentBranch = resolveLifeCandidateBranch(card, preset || studioState?.preset || '', expectedBranch);
+  if (currentBranch && patchSource.branch && patchSource.branch !== currentBranch) {
+    return {
+      ok: false,
+      code: 'LIFE_EVENT_BRANCH_MISMATCH',
+      currentBranch,
+      sourceBranch: patchSource.branch,
+    };
+  }
+  const entries = mergeTimelineEntries(card, preset || card.life?.branch || 'windblume');
+  const ev = entries.find((item) => item && String(item.id) === String(patchSource.eventId));
+  if (!ev) return { ok: false, code: 'LIFE_EVENT_NOT_FOUND' };
+  if (!isLifeEntryPublic(ev)) return { ok: false, code: 'LIFE_EVENT_NOT_PUBLIC' };
+  if (currentBranch && ev.branch && ev.branch !== currentBranch) {
+    return {
+      ok: false,
+      code: 'LIFE_EVENT_BRANCH_MISMATCH',
+      currentBranch,
+      eventBranch: ev.branch,
+    };
+  }
+  const liveRev = lifeEventSourceRev(ev, card.id);
+  if (liveRev !== patchSource.sourceRev) {
+    return {
+      ok: false,
+      code: 'LIFE_EVENT_STALE',
+      liveRev,
+      sourceRev: patchSource.sourceRev,
+    };
+  }
+  return {
+    ok: true,
+    actorId: String(card.id || ''),
+    eventId: String(ev.id),
+    sourceRev: liveRev,
+    branch: String(ev.branch || currentBranch || ''),
+  };
+}
+
+export function resolveStoryWorkbench(state, {
+  observer = 'author',
+  actorId = '',
+  purpose = 'inspect',
+  providerState = {},
+  studioState = null,
+  activityCandidates = null,
+  lifeCandidates = null,
+  branch = '',
+} = {}) {
+  const s = ensureStoryWorkbenchState(state);
+  const prov = checkStoryProvider(providerState);
+  if (!prov.ok) return { ...prov, rev: s.rev, storyRev: storyProcessRevision(s) };
+  const reg = buildStoryBackboneRegistry(providerState);
+  const resolved = resolveBackbone(reg, {
+    providerId: prov.providerId,
+    observer: ['author', 'player', 'public', 'ally', 'rival', 'jean', 'diluc', 'venti', 'flora'].includes(observer) ? observer : 'player',
+    scope: 'story_process',
+    ref: { id: s.preset || 'windblume', kind: 'story_graph' },
+    purpose,
+  });
+  if (!resolved.ok) return resolved;
+  const rawStateForAudit = state;
+  const view = projectStoryForObserver(s, { observer, actorId });
+  const isAuthor = observer === 'author';
+  const causalReport = inspectCausalOrder(state);
+  const candidates = Array.isArray(activityCandidates)
+    ? freeze(activityCandidates)
+    : projectActivityEventCandidates(studioState, { observer, preset: s.preset, storyState: s });
+  const lifeCands = Array.isArray(lifeCandidates)
+    ? freeze(lifeCandidates)
+    : projectLifeEventCandidates(studioState, { observer, actorId, preset: s.preset, storyState: s, branch });
+  const lifeActors = listBindableLifeActors(studioState, { preset: s.preset });
+  return freeze({
+    ok: true,
+    backbone: resolved,
+    provider: prov,
+    view,
+    activityCandidates: candidates,
+    lifeCandidates: lifeCands,
+    lifeActors,
+    lifeCandidateMeta: freeze({
+      actorId: String(actorId || s.provenance?.linkedActorId || ''),
+      branch: String(branch || ''),
+      totalVisible: lifeCands.length,
+    }),
+    causalReport: isAuthor ? causalReport : {
+      hasCycle: causalReport.hasCycle,
+      hasTemporalAnomaly: causalReport.hasTemporalAnomaly,
+      temporalAnomalyCount: causalReport.temporalAnomalies.length,
+      causalDistinctFromPresentation: causalReport.causalDistinctFromPresentation,
+      invertedRevealCount: causalReport.invertedReveals.length,
+    },
+    audit: isAuthor ? auditStoryProcess(rawStateForAudit) : { ok: true, syuzhetMode: s.syuzhetMode, structureMode: s.structureMode },
+    historyCount: s.history.length,
+    canUndo: isAuthor && s.history.length > 0,
+    permissions: freeze({
+      canEdit: isAuthor,
+      canSeeHiddenFacts: isAuthor,
+      canUndo: isAuthor && s.history.length > 0,
+      standaloneMode: s.standaloneMode,
+    }),
+    storyRev: view.storyRev,
+    rev: s.rev,
+  });
+}
+
+function makeUndoSnapshot(state, reason = 'edit') {
+  return freeze({
+    snapId: `snap_${state.rev}_${storyDigest({ r: state.rev, reason, f: state.fabula.length, l: state.causalLinks.length })}`,
+    rev: state.rev,
+    reason: normText(reason, 64),
+    syuzhetMode: state.syuzhetMode,
+    structureMode: state.structureMode,
+    standaloneMode: state.standaloneMode,
+    fabula: cloneData(state.fabula),
+    causalLinks: cloneData(state.causalLinks),
+    presentationOrder: cloneData(state.presentationOrder),
+    scriptDraft: state.scriptDraft,
+    foreshadows: cloneData(state.foreshadows),
+    authorOverrides: cloneData(state.authorOverrides),
+    provenance: cloneData(state.provenance),
+  });
+}
+
+// Pure dry-run patch applicator (used by both planStoryEdit preview and applyStoryPlan commit).
+function applyStoryPatchPure(state, patch = {}) {
+  const op = String(patch?.op || '').trim();
+  const s = ensureStoryWorkbenchState(state);
+  let next = s;
+  let summary = '';
+  const explanations = [];
+  const warnings = [];
+
+  if (op === 'upsert_fact') {
+    const rawId = cleanId(patch.id, `f_${s.fabula.length + 1}`);
+    const existing = s.fabula.find((f) => f.id === rawId);
+    const factText = normText(patch.fact ?? patch.text ?? existing?.fact, 220);
+    if (!factText) return { ok: false, code: 'EMPTY_FACT_TEXT' };
+    const entry = normalizeFactEntry({
+      ...(existing || {}),
+      ...patch,
+      id: rawId,
+      fact: factText,
+      tick: patch.tick !== undefined ? patch.tick : (existing?.tick ?? s.fabula.length),
+      visibility: patch.visibility
+        ?? (patch.public === false ? 'author' : (patch.public === true ? 'public' : existing?.visibility ?? 'public')),
+      source: patch.source ?? existing?.source ?? { type: 'author_hand', id: `author:${rawId}`, label: '作者手写' },
+    }, s.fabula.length);
+    const nextFabula = existing
+      ? s.fabula.map((f) => (f.id === rawId ? entry : f))
+      : [...s.fabula, entry].slice(-STORY_MAX_FACTS);
+    const nextOrder = existing
+      ? s.presentationOrder
+      : [...s.presentationOrder, rawId];
+    next = freeze({ ...s, fabula: freeze(nextFabula), presentationOrder: freeze(nextOrder) });
+    summary = existing ? `更新事实「${rawId}」` : `新增事实「${rawId}」`;
+    explanations.push(`事实「${rawId}」可见性=${entry.visibility}，时间拍=${entry.tick}，来源=${entry.source.type}`);
+    if (!existing) explanations.push('新事实默认追加到呈现顺序末尾，不会破坏现有倒叙/悬疑编排。');
+  } else if (op === 'delete_fact') {
+    const id = cleanId(patch.id, '');
+    if (!s.fabula.some((f) => f.id === id)) return { ok: false, code: 'UNKNOWN_FACT' };
+    const removedLinks = s.causalLinks.filter((l) => l.from === id || l.to === id);
+    const nextFabula = s.fabula.filter((f) => f.id !== id);
+    const nextLinks = s.causalLinks.filter((l) => l.from !== id && l.to !== id);
+    const nextOrder = s.presentationOrder.filter((fid) => fid !== id);
+    next = freeze({
+      ...s,
+      fabula: freeze(nextFabula),
+      causalLinks: freeze(nextLinks),
+      presentationOrder: freeze(nextOrder),
+    });
+    summary = `删除事实「${id}」（联动移除 ${removedLinks.length} 条因果边）`;
+    if (removedLinks.length > 0) warnings.push(`已清理引用「${id}」的 ${removedLinks.length} 条因果边，避免悬空连接。`);
+    explanations.push('删除可通过撤销恢复。');
+  } else if (op === 'upsert_causal_link') {
+    const link = normalizeCausalLink(patch, s.causalLinks.length);
+    if (!link) return { ok: false, code: 'INVALID_CAUSAL_LINK' };
+    if (!s.fabula.some((f) => f.id === link.from) || !s.fabula.some((f) => f.id === link.to)) {
+      return { ok: false, code: 'UNKNOWN_LINK_ENDPOINT' };
+    }
+    const existing = s.causalLinks.find((l) => l.id === link.id);
+    const nextLinks = existing
+      ? s.causalLinks.map((l) => (l.id === link.id ? link : l))
+      : [...s.causalLinks, link].slice(-STORY_MAX_LINKS);
+    next = freeze({ ...s, causalLinks: freeze(nextLinks) });
+    summary = `${existing ? '更新' : '添加'}因果连线 ${link.from} —[${link.kind}]→ ${link.to}`;
+    explanations.push('因果连线独立于成片/阅读呈现顺序（Syuzhet），不会重排剧本。');
+    const report = inspectCausalOrder(next);
+    if (report.hasCycle) warnings.push(`检测到因果环路：${report.cycleNodes.join(' → ')}（建议改为 contradicts 或调整方向）。`);
+    for (const anomaly of report.temporalAnomalies) {
+      if (anomaly.linkId === link.id) {
+        warnings.push(`因果时间倒置（CAUSAL_TIME_REVERSED）：${anomaly.from}（拍 ${anomaly.fromTick}）晚于 ${anomaly.to}（拍 ${anomaly.toTick}），请核对方向或事实拍号（呈现顺序仍可独立倒叙）。`);
+      }
+    }
+  } else if (op === 'delete_causal_link') {
+    const id = cleanId(patch.id, '');
+    if (!s.causalLinks.some((l) => l.id === id)) return { ok: false, code: 'UNKNOWN_CAUSAL_LINK' };
+    next = freeze({ ...s, causalLinks: freeze(s.causalLinks.filter((l) => l.id !== id)) });
+    summary = `移除因果连线「${id}」`;
+    explanations.push('仅移除因果关系，不改动事实正文与呈现顺序。');
+  } else if (op === 'set_presentation_order') {
+    const rawOrder = Array.isArray(patch.order) ? patch.order : null;
+    if (!rawOrder || rawOrder.length === 0) return { ok: false, code: 'INVALID_PRESENTATION_ORDER' };
+    const factIds = new Set(s.fabula.map((f) => f.id));
+    const seen = new Set();
+    const cleaned = [];
+    for (const rid of rawOrder) {
+      const id = cleanId(rid, '');
+      if (factIds.has(id) && !seen.has(id)) { seen.add(id); cleaned.push(id); }
+    }
+    for (const f of s.fabula) if (!seen.has(f.id)) cleaned.push(f.id);
+    next = freeze({ ...s, presentationOrder: freeze(cleaned) });
+    summary = `更新呈现顺序（${cleaned.join(' → ')}）`;
+    explanations.push('仅调整读者/成片呈现顺序，不改写 Fabula 时间拍与因果图。');
+    const report = inspectCausalOrder(next);
+    if (report.invertedReveals.length > 0) {
+      explanations.push(`形成 ${report.invertedReveals.length} 处倒叙/提前揭示（呈现早于因果起点）。`);
+    }
+  } else if (op === 'set_syuzhet_mode') {
+    const out = setSyuzhetMode(s, patch.mode);
+    if (!out.ok) return out;
+    let nextOrder = [...s.fabula];
+    if (patch.mode === 'mystery') nextOrder.reverse();
+    else if (patch.mode === 'dramatic_irony') {
+      nextOrder.sort((a, b) => Number(a.public) - Number(b.public) || a.tick - b.tick);
+    } else {
+      nextOrder.sort((a, b) => a.tick - b.tick);
+    }
+    next = freeze({ ...out.state, presentationOrder: freeze(nextOrder.map((f) => f.id)) });
+    summary = `切换叙事编排为「${patch.mode}」并同步推荐呈现顺序`;
+    explanations.push('底层事实与因果连线保持不变。');
+  } else if (op === 'set_script_draft') {
+    if (typeof patch.scriptDraft !== 'string') return { ok: false, code: 'INVALID_SCRIPT_DRAFT' };
+    next = freeze({ ...s, scriptDraft: patch.scriptDraft.slice(0, 8000) });
+    summary = '更新剧本草稿正文';
+    explanations.push('草稿可单独保存或送往演出制作（独立作品），不自动覆写原世界数据。');
+  } else if (op === 'set_standalone_mode') {
+    const enabled = Boolean(patch.enabled);
+    next = freeze({
+      ...s,
+      standaloneMode: enabled,
+      provenance: freeze({ ...s.provenance, mode: enabled ? 'standalone_hand_authored' : 'hybrid' }),
+    });
+    summary = enabled ? '切换为独立手写模式（不依赖世界/模型）' : '切换为联动模式';
+    explanations.push(enabled ? '所有编辑与预演纯本地完成，不调用外部模型或世界仿真。' : '允许引用世界/角色证据来源。');
+  } else if (op === 'upsert_foreshadow') {
+    const out = upsertForeshadow(s, patch);
+    if (!out.ok) return out;
+    next = out.state;
+    summary = `${out.entry.status === 'paid_off' ? '回收' : '记录'}伏笔「${out.entry.id}」`;
+    explanations.push('伏笔台账与事实图并行维护。');
+  } else if (op === 'update_bdi') {
+    const out = updateCharacterBdi(s, patch);
+    if (!out.ok) return out;
+    next = out.state;
+    summary = `更新角色「${out.character.name}」BDI 动机与盲区`;
+    explanations.push('仅更新叙事约束表，不擅自改动世界仿真存档。');
+  } else if (op === 'add_override') {
+    const out = addAuthorOverride(s, patch.rule);
+    if (!out.ok) return out;
+    next = out.state;
+    summary = '新增作者纠偏红线';
+    explanations.push('后续编译提示词将强制附带该红线。');
+  } else if (op === 'undo') {
+    if (s.history.length === 0) return { ok: false, code: 'NOTHING_TO_UNDO' };
+    const snap = s.history[s.history.length - 1];
+    next = freeze({
+      ...s,
+      syuzhetMode: snap.syuzhetMode,
+      structureMode: snap.structureMode,
+      standaloneMode: snap.standaloneMode,
+      fabula: freeze(snap.fabula.map((f, i) => normalizeFactEntry(f, i))),
+      causalLinks: freeze(snap.causalLinks.map((l, i) => normalizeCausalLink(l, i)).filter(Boolean)),
+      presentationOrder: freeze([...snap.presentationOrder]),
+      scriptDraft: snap.scriptDraft,
+      foreshadows: freeze(snap.foreshadows),
+      authorOverrides: freeze(snap.authorOverrides),
+      provenance: freeze(snap.provenance),
+      history: freeze(s.history.slice(0, -1)),
+    });
+    summary = `撤销至 rev ${snap.rev}（${snap.reason}）`;
+    explanations.push('已恢复上一确认快照，未丢失当前历史之前的记录。');
+  } else if (op === 'restore_snapshot') {
+    const targetSnapId = String(patch.snapId || '').trim();
+    const snap = s.history.find((h) => h.snapId === targetSnapId);
+    if (!snap) return { ok: false, code: 'SNAPSHOT_NOT_FOUND' };
+    next = freeze({
+      ...s,
+      syuzhetMode: snap.syuzhetMode,
+      structureMode: snap.structureMode,
+      standaloneMode: snap.standaloneMode,
+      fabula: freeze(snap.fabula.map((f, i) => normalizeFactEntry(f, i))),
+      causalLinks: freeze(snap.causalLinks.map((l, i) => normalizeCausalLink(l, i)).filter(Boolean)),
+      presentationOrder: freeze([...snap.presentationOrder]),
+      scriptDraft: snap.scriptDraft,
+      foreshadows: freeze(snap.foreshadows),
+      authorOverrides: freeze(snap.authorOverrides),
+      provenance: freeze(snap.provenance),
+    });
+    summary = `恢复快照 ${snap.snapId}（rev ${snap.rev}）`;
+    explanations.push('恢复操作本身也会生成新版本与新快照，便于再次回退。');
+  } else {
+    return { ok: false, code: 'INVALID_STORY_OP' };
+  }
+
+  return { ok: true, state: next, summary, explanations, warnings };
+}
+
+// Compute explained diff between current state and candidate preview (strictly zero writes).
+export function planStoryEdit(state, patch = {}, {
+  expectedStoryRev = null,
+  observer = 'author',
+  providerState = {},
+  seed = 'story-plan-v1',
+} = {}) {
+  const s = ensureStoryWorkbenchState(state);
+  const prov = checkStoryProvider(providerState);
+  if (!prov.ok) return { ...prov, currentRev: storyProcessRevision(s) };
+  if (observer !== 'author') return { ok: false, code: 'FORBIDDEN_OBSERVER', observer };
+  const currentRev = storyProcessRevision(s);
+  if (expectedStoryRev && expectedStoryRev !== currentRev) {
+    return { ok: false, code: 'STALE_STORY_PROCESS', currentRev, expectedStoryRev };
+  }
+  const trial = applyStoryPatchPure(s, patch);
+  if (!trial.ok) return { ...trial, currentRev };
+
+  const reg = buildStoryBackboneRegistry(providerState);
+  const resolved = resolveBackbone(reg, {
+    providerId: prov.providerId,
+    observer: 'author',
+    scope: 'story_process',
+    ref: { id: s.preset || 'windblume', kind: 'story_graph' },
+    purpose: 'plan',
+  });
+  const backbonePlan = planBackbone(resolved, { patch, currentRev }, {
+    ruleVersion: STORY_PROCESS_MODULE_VERSION,
+    at: s.rev,
+    seed,
+  });
+  if (!backbonePlan.ok) return backbonePlan;
+
+  const beforeCausal = inspectCausalOrder(s);
+  const afterCausal = inspectCausalOrder(trial.state);
+  const beforeHidden = s.fabula.filter((f) => !f.public).length;
+  const afterHidden = trial.state.fabula.filter((f) => !f.public).length;
+  const candidateRev = storyProcessRevision(freeze({ ...trial.state, rev: s.rev + 1 }));
+
+  return freeze({
+    ok: true,
+    previewOnly: true,
+    planId: backbonePlan.planId,
+    plan: backbonePlan.plan,
+    currentRev,
+    candidateRev,
+    baseRev: s.rev,
+    summary: trial.summary,
+    explanations: freeze(trial.explanations),
+    warnings: freeze(trial.warnings),
+    diff: freeze({
+      factDelta: trial.state.fabula.length - s.fabula.length,
+      linkDelta: trial.state.causalLinks.length - s.causalLinks.length,
+      hiddenFactDelta: afterHidden - beforeHidden,
+      presentationChanged: JSON.stringify(s.presentationOrder) !== JSON.stringify(trial.state.presentationOrder),
+      scriptChanged: s.scriptDraft !== trial.state.scriptDraft,
+      beforeOrder: s.presentationOrder,
+      afterOrder: trial.state.presentationOrder,
+      invertedRevealDelta: afterCausal.invertedReveals.length - beforeCausal.invertedReveals.length,
+      temporalAnomalyDelta: afterCausal.temporalAnomalies.length - beforeCausal.temporalAnomalies.length,
+      hasTemporalAnomalyAfter: afterCausal.hasTemporalAnomaly,
+      hasCycleAfter: afterCausal.hasCycle,
+    }),
+    candidateView: projectStoryForObserver(trial.state, { observer: 'author' }),
+    causalReportAfter: afterCausal,
+  });
+}
+
+// Confirm & apply a previously planned story edit with canonical server plan verification,
+// version check and idempotent receipt. Never trusts client-supplied plan fields or hashes.
+export function applyStoryPlan(state, {
+  plan = null,
+  commandId = '',
+  expectedStoryRev = null,
+  authorization = null,
+  priorReceipt = null,
+  providerState = {},
+} = {}) {
+  const s = ensureStoryWorkbenchState(state);
+  const prov = checkStoryProvider(providerState);
+  if (!prov.ok) return { ...prov, state: s };
+  if (authorization?.observer !== 'author') return { ok: false, code: 'AUTHORIZATION_REQUIRED', state: s };
+  const currentRev = storyProcessRevision(s);
+
+  const backboneRes = applyBackbone({
+    plan,
+    commandId,
+    targetVersion: expectedStoryRev || plan?.input?.currentRev || currentRev,
+    authorization,
+    priorReceipt,
+  });
+  if (!backboneRes.ok) return { ...backboneRes, state: s };
+  if (backboneRes.replayed) {
+    return freeze({
+      ok: true,
+      replayed: true,
+      state: s,
+      receipt: backboneRes.receipt,
+      storyRev: currentRev,
+      rev: s.rev,
+    });
+  }
+
+  const expected = expectedStoryRev || plan?.input?.currentRev;
+  if (!expected || expected !== currentRev) {
+    return { ok: false, code: 'STALE_STORY_PROCESS', currentRev, expectedStoryRev: expected, state: s };
+  }
+  const patch = plan?.input?.patch;
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return { ok: false, code: 'INVALID_PLAN_PATCH', state: s };
+  }
+
+  // Recompute the canonical server plan from authoritative state, provider, seed, version and scope.
+  // Reject any forged planId, tampered input/patch, mismatched ref/scope/provider/versions or seed.
+  if (plan?.schema !== 'p1.backbone_plan.v1' || typeof plan?.planId !== 'string' || !plan.planId.trim()) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'invalid_plan_envelope', state: s };
+  }
+  if (plan.providerId !== prov.providerId) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'provider_mismatch', state: s };
+  }
+  if (plan.providerVersion !== prov.version || plan.ruleVersion !== STORY_PROCESS_MODULE_VERSION) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'version_mismatch', state: s };
+  }
+  if (plan.scope !== 'story_process') {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'scope_mismatch', state: s };
+  }
+  if (plan.at !== s.rev) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'base_rev_mismatch', state: s };
+  }
+  if (typeof plan.seed !== 'string') {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'seed_invalid', state: s };
+  }
+  const canonical = planStoryEdit(s, patch, {
+    expectedStoryRev: expected,
+    observer: 'author',
+    providerState,
+    seed: plan.seed,
+  });
+  if (!canonical.ok) return { ...canonical, state: s };
+  if (canonical.planId !== plan.planId || stableJson(canonical.plan) !== stableJson(plan)) {
+    return { ok: false, code: 'PLAN_TAMPERED', reason: 'canonical_plan_mismatch', state: s };
+  }
+
+  const canonicalPatch = canonical.plan.input.patch;
+  const trial = applyStoryPatchPure(s, canonicalPatch);
+  if (!trial.ok) return { ...trial, state: s };
+
+  const isUndo = canonicalPatch.op === 'undo';
+  const nextHistory = isUndo
+    ? trial.state.history
+    : freeze([...s.history, makeUndoSnapshot(s, canonicalPatch.op)].slice(-STORY_MAX_HISTORY));
+  const nextState = freeze({
+    ...trial.state,
+    rev: s.rev + 1,
+    history: nextHistory,
+  });
+  const afterRev = storyProcessRevision(nextState);
+  const receipt = freeze({
+    ...backboneRes.receipt,
+    planId: canonical.planId,
+    committed: true,
+    op: canonicalPatch.op,
+    summary: trial.summary,
+    baseRev: currentRev,
+    afterRev,
+    rev: nextState.rev,
+  });
+  return freeze({
+    ok: true,
+    replayed: false,
+    state: nextState,
+    receipt,
+    summary: trial.summary,
+    warnings: trial.warnings,
+    storyRev: afterRev,
+    rev: nextState.rev,
+  });
+}
+
+// Compile a draft or publicly shareable payload suitable for creating an independent director work.
+// Author draft export keeps full author-editable text & provenance metadata.
+// Public/actor share export strictly filters by observer permissions and never leaks scriptDraft,
+// hidden facts, or private provenance metadata through fallback paths.
+export function compileDirectorDraftFromStory(state, {
+  title = '',
+  observer = 'author',
+  factIds = null,
+  exportMode = null,
+} = {}) {
+  const s = ensureStoryWorkbenchState(state);
+  const requestedObs = String(observer || 'author').trim().toLowerCase() || 'author';
+  const mode = exportMode === 'public_share' || exportMode === 'author_draft'
+    ? exportMode
+    : (requestedObs === 'author' ? 'author_draft' : 'public_share');
+  if (mode === 'author_draft' && requestedObs !== 'author') {
+    return { ok: false, code: 'FORBIDDEN_EXPORT_MODE', observer: requestedObs, exportMode: mode };
+  }
+  const effectiveObserver = mode === 'public_share' && requestedObs === 'author' ? 'public' : requestedObs;
+  const view = projectStoryForObserver(s, { observer: effectiveObserver });
+  const isAuthorDraft = mode === 'author_draft' && effectiveObserver === 'author';
+  const chosenIds = Array.isArray(factIds) && factIds.length > 0 ? new Set(factIds.map((id) => cleanId(id, ''))) : null;
+  const facts = view.orderedPresentation.filter((f) => (!chosenIds || chosenIds.has(f.id)));
+
+  // Author draft may fall back to s.scriptDraft when no fact IDs match; public/actor export MUST NEVER fall back to scriptDraft.
+  const lines = isAuthorDraft
+    ? (facts.length > 0
+      ? facts.map((f) => f.fact)
+      : String(view.scriptDraft || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean))
+    : facts.map((f) => f.fact);
+  const scriptText = lines.join('\n').trim();
+  if (!scriptText) return { ok: false, code: isAuthorDraft ? 'EMPTY_STORY_DRAFT' : 'NO_SHAREABLE_PUBLIC_FACTS' };
+
+  const docTitle = normText(title || `${s.preset === 'dsmp_s2' ? 'DSMP' : '风花节'} · ${isAuthorDraft ? '故事草稿' : '公开分享稿'} rev${s.rev}`, 80);
+  if (isAuthorDraft) {
+    const factSources = freeze(
+      facts
+        .filter((f) => f?.source?.type && f.source.type !== 'author_hand')
+        .map((f) => freeze({
+          factId: f.id,
+          source: f.source,
+          actorId: f.actorId || '',
+          tick: f.tick,
+          visibility: f.visibility,
+        })),
+    );
+    return freeze({
+      ok: true,
+      exportMode: 'author_draft',
+      title: docTitle,
+      text: scriptText,
+      sourceMeta: freeze({
+        kind: 'story_process_draft',
+        exportMode: 'author_draft',
+        storyRev: view.storyRev,
+        rev: s.rev,
+        syuzhetMode: s.syuzhetMode,
+        standaloneMode: s.standaloneMode,
+        observer: 'author',
+        factIds: freeze(facts.map((f) => f.id)),
+        factSources,
+        causalLinkCount: view.causalLinks.length,
+        hiddenFactExcluded: view.hiddenFactCount,
+      }),
+    });
+  }
+
+  // Public/actor shareable export: allowlisted minimal metadata only; no hidden counts, no private source ids/labels.
+  const publicFactSources = freeze(
+    facts
+      .filter((f) => f?.source?.type && f.source.type !== 'author_hand')
+      .map((f) => freeze({
+        factId: f.id,
+        sourceType: f.source.type,
+        sourceId: f.source.id,
+        sourceLabel: f.source.label,
+        ...(f.source.actorId ? { actorId: f.source.actorId } : {}),
+        ...(f.source.eventId ? { eventId: f.source.eventId } : {}),
+        ...(f.source.sourceRev ? { sourceRev: f.source.sourceRev } : {}),
+        ...(f.source.branch ? { branch: f.source.branch } : {}),
+        tick: f.tick,
+        visibility: 'public',
+      })),
+  );
+  return freeze({
+    ok: true,
+    exportMode: 'public_share',
+    title: docTitle,
+    text: scriptText,
+    sourceMeta: freeze({
+      kind: 'story_process_public_share',
+      exportMode: 'public_share',
+      syuzhetMode: s.syuzhetMode,
+      standaloneMode: s.standaloneMode,
+      observer: view.observer,
+      factIds: freeze(facts.map((f) => f.id)),
+      factSources: publicFactSources,
+    }),
+  });
 }

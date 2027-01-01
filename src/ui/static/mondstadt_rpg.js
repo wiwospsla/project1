@@ -765,24 +765,32 @@ function init() {
 }
 function initStoryProcess() {
   if (!$('story-process-panel')) return;
+  const SYUZHET_LABELS = {
+    dramatic_irony: '戏剧反讽',
+    mystery: '悬疑推理',
+    chronological: '编年顺叙',
+    rashomon: '罗生门',
+  };
   const renderSp = (payload) => {
     const sp = payload?.storyProcess;
     const aud = payload?.audit;
     if (!sp) return;
     if ($('sp-syuzhet')) $('sp-syuzhet').value = sp.syuzhetMode || 'dramatic_irony';
     if ($('sp-audit-bar') && aud) {
+      const modeZh = SYUZHET_LABELS[aud.syuzhetMode] || aud.syuzhetMode || '默认';
       const warnTxt = (aud.warnings || []).length ? ` · ⚠ ${(aud.warnings || []).length} 条写作告警` : ' · ✓ 无结构告警';
-      $('sp-audit-bar').textContent = `编排：${aud.syuzhetMode} · 未收伏笔：${aud.openGunCount} · 已收：${aud.paidGunCount} · 纠偏红线：${aud.overrideCount}${warnTxt}`;
+      $('sp-audit-bar').textContent = `当前编排：${modeZh} · 未收伏笔 ${aud.openGunCount} · 已收 ${aud.paidGunCount} · 纠偏红线 ${aud.overrideCount}${warnTxt}`;
+      $('sp-audit-bar').title = `syuzhetMode: ${aud.syuzhetMode || ''}`;
     }
     const sel = $('sp-actor');
+    const leverLabels = { voice: '当面协商', exit: '退出或另寻办法', loyalty: '维持约定' };
     const charEntries = Object.entries(sp.characters || {});
     if (sel && charEntries.length) {
       const sig = charEntries.map(([id]) => id).join(',');
       if (sel.dataset.charSig !== sig) {
         const prev = sel.value;
-        sel.replaceChildren(
-          ...charEntries.map(([id, ch]) => el('option', `${ch.name}（${ch.lever}）`, { value: id })),
-        );
+        sel.replaceChildren(...charEntries.map(([id, ch]) =>
+          el('option', `${ch.name}（${leverLabels[ch.lever] || '自己的办法'}）`, { value: id })));
         sel.dataset.charSig = sig;
         if (sp.characters[prev]) sel.value = prev;
       }
@@ -790,26 +798,42 @@ function initStoryProcess() {
     const actorId = (sel?.value || charEntries[0]?.[0] || 'jean');
     const c = sp.characters?.[actorId] || charEntries[0]?.[1];
     if ($('sp-bdi-box') && c) {
+      const theory = el('details', null, { class: 'author-details sp-theory-details' });
+      theory.append(el('summary', '作者参考：角色理论与原始立场'));
+      theory.append(
+        el('div', `角色设定原文：${c.philosophy}`),
+        el('div', `分析标签：${c.lever || '未指定'} · BDI（信念/目标/意图）`),
+      );
+      if (c.blindSpot) theory.append(el('div', `盲区原文：${c.blindSpot}`));
+      const plainBlindSpot = String(c.blindSpot || '').replace(/[（(][^）)]*(?:斯科特|清晰度盲区|康德|韦伯|尼采|赫希曼|萨特|巴赫金|诺思|奥尔森|奥斯特罗姆|蒂利|BDI)[^）)]*[）)]/g, '').trim();
       $('sp-bdi-box').replaceChildren(
-        el('strong', `${c.name}（${c.lever}）`, { style: 'color:#f0cf6e;display:block;margin-bottom:3px' }),
-        el('div', `哲学/立场：${c.philosophy}`),
-        el('div', `信念(B)：${(c.belief || []).join('；')}`),
-        el('div', `欲望(D)：${c.desire}`),
-        el('div', `意图(I)：${c.intention}`),
-        el('div', `认知盲区(防全知)：${c.blindSpot}`, { style: 'color:#e87a7a' }),
+        el('strong', `${c.name}现在怎么想、想做什么`, { class: 'author-heading' }),
+        el('div', `当前相信：${(c.belief || []).join('；') || '暂未记录'}`),
+        el('div', `最想守住：${c.desire || '暂未记录'}`),
+        el('div', `可能会做：${c.intention || '暂未记录'}`),
+        el('div', `暂时没注意到：${plainBlindSpot || '暂未记录'}`, { class: 'author-subcard-warn' }),
+        theory,
       );
     }
     if ($('sp-gun-box')) {
-      const nodes = [el('strong', '伏笔与回收账本（契诃夫之枪）', { style: 'color:#f0cf6e;display:block;margin-bottom:3px' })];
+      const nodes = [el('strong', '还没揭晓的线索')];
       (sp.foreshadows || []).forEach((f) => {
-        nodes.push(el('div', `[${f.status === 'paid_off' ? '✓已收' : '○未收'}] ${f.plant} → ${f.target}`));
+        nodes.push(el('div', `[${f.status === 'paid_off' ? '已揭晓' : '待揭晓'}] ${f.plant} → ${f.target}`));
       });
       $('sp-gun-box').replaceChildren(...nodes);
     }
     if ($('sp-inst-box')) {
-      const nodes = [el('strong', '现实国家体制摩擦', { style: 'color:#f0cf6e;display:block;margin-bottom:3px' })];
+      const nodes = [el('strong', '外界规矩和人情会卡在哪里')];
       (sp.institutions || []).forEach((i) => {
-        nodes.push(el('div', `• ${i.name}：${i.failureMode}`, { style: 'margin-bottom:3px' }));
+        const det = el('details', null, { class: 'author-details sp-theory-details' });
+        const plain = i.id === 'inst_law_vs_custom' ? '明文规定和街坊习惯可能冲突'
+          : (i.id === 'inst_collective_action' ? '大家都希望事情成功，但代价可能没人愿意先扛'
+            : (i.id === 'inst_state_legitimacy' ? '人们是否信任规则，会影响他们愿不愿意配合'
+              : '这条规矩会怎样影响相关的人'));
+        det.append(el('summary', `进展时要留意：${plain}`));
+        if (i.tension) det.append(el('div', `冲突张力：${i.tension}`));
+        det.append(el('div', `${i.name}：${i.failureMode}`));
+        nodes.push(det);
       });
       $('sp-inst-box').replaceChildren(...nodes);
     }
@@ -1228,8 +1252,8 @@ function renderLiveOrangeStage(payload, mediaOnly = false) {
   const inp = $('orange-input');
   if (inp) {
     inp.placeholder = isDsmp
-      ? '输入自由行动（Enter 发送 · 1/2/3 选分支，如：去辛迪加议事厅找 Ranboo）'
-      : '输入自由行动（Enter 发送 · 1/2/3 选分支，如：去花语花店找芙萝拉）';
+      ? '输入行动，或按 1/2/3 选分支'
+      : '输入行动，或按 1/2/3 选分支';
   }
   const chBox = $('orange-choices');
   if (chBox) {
@@ -1278,13 +1302,13 @@ function renderLiveOrangeStage(payload, mediaOnly = false) {
         track.appendChild(fill);
         box.append(lbl, track);
       } else if (w.type === 'badge' || w.type === 'choice_chips') {
-        if (w.label) box.appendChild(el('strong', w.label, { style: 'color:#d4b272;display:block;margin-bottom:3px' }));
+        if (w.label) box.appendChild(el('strong', w.label, { class: 'vn-widget-title' }));
         const row = el('div', null, { class: 'rm-chips' });
         (w.items || []).forEach((it) => row.appendChild(el('span', it, { class: 'rm-chip on' })));
         box.appendChild(row);
       } else if (w.type === 'alert' || w.type === 'card') {
-        if (w.title) box.appendChild(el('strong', w.title, { style: 'color:#f0cf6e;display:block;margin-bottom:2px' }));
-        if (w.body) box.appendChild(el('div', w.body, { style: 'white-space:pre-wrap;color:#d6deeb' }));
+        if (w.title) box.appendChild(el('strong', w.title, { class: 'vn-widget-title' }));
+        if (w.body) box.appendChild(el('div', w.body, { class: 'vn-widget-body' }));
       }
       nest.appendChild(box);
     });
@@ -1294,7 +1318,6 @@ function initWorldSimPlus() {
   if (!$('world-sim-plus-panel')) return;
   let activeFocusId = null;
   const kindLbl = { institution: '制度', actor: '人物', event: '事件' };
-  const kindColor = { institution: '#d4b272', actor: '#57c5b6', event: '#e87a7a' };
   const renderSim = (payload) => {
     const sim = payload?.sim;
     const view = payload?.focusView;
@@ -1308,9 +1331,11 @@ function initWorldSimPlus() {
       grid.replaceChildren();
       sim.nodes.forEach((n) => {
         const isSel = n.id === activeFocusId;
+        const kindCls = n.kind === 'institution' ? 'kind-institution' : (n.kind === 'actor' ? 'kind-actor' : 'kind-event');
         const b = el('button', `[${kindLbl[n.kind] || n.kind}] ${n.label} (${n.pressure})`, {
           type: 'button',
-          style: `border:1px solid ${kindColor[n.kind] || '#4a5568'};background:${isSel ? '#1d2d3d' : '#101620'};color:#f4f5f7;padding:5px 9px;border-radius:6px;cursor:pointer;font-size:0.8rem`,
+          class: `author-node-btn ${kindCls}${isSel ? ' is-selected' : ''}`,
+          'aria-pressed': isSel ? 'true' : 'false',
         });
         onClick(b, () => {
           activeFocusId = n.id;
@@ -1326,14 +1351,15 @@ function initWorldSimPlus() {
       const outTxt = view.outgoing.map((e) => `${e.toLabel}[${e.kind}:${e.weight}]`).join('；') || '无';
       const normTxt = (f.deontic || []).length ? `规范约束：${f.deontic.join(' / ')}` : '';
       const optsTxt = (view.strategicOptions || []).map((o) => `• ${o.label}（${o.effect}）`).join('\n');
+      const kindCls = f.kind === 'institution' ? 'kind-institution' : (f.kind === 'actor' ? 'kind-actor' : 'kind-event');
       card.replaceChildren(
-        el('strong', `焦点视角：[${kindLbl[f.kind] || f.kind}] ${f.label} · 压力 ${f.pressure}/100`, { style: `color:${kindColor[f.kind] || '#f0cf6e'};display:block;margin-bottom:4px` }),
+        el('strong', `焦点视角：[${kindLbl[f.kind] || f.kind}] ${f.label} · 压力 ${f.pressure}/100`, { class: `author-focus-title ${kindCls}` }),
         el('div', `态势：${view.stance}（威胁=${view.threatScore} / 支撑=${view.supportScore} / 杠杆=${f.leverage}）`),
-        el('div', f.summary, { style: 'color:#b9c6d8;margin:4px 0' }),
-        ...(normTxt ? [el('div', normTxt, { style: 'color:#f0cf6e;font-size:0.82rem' })] : []),
+        el('div', f.summary, { class: 'author-muted', style: 'margin:4px 0' }),
+        ...(normTxt ? [el('div', normTxt, { class: 'author-gold-label', style: 'font-size:0.82rem' })] : []),
         el('div', `上游来力 → ${inTxt}`, { style: 'font-size:0.8rem;margin-top:4px' }),
         el('div', `下游波及 ← ${outTxt}`, { style: 'font-size:0.8rem' }),
-        el('pre', `博弈可动项：\n${optsTxt}`, { style: 'margin:6px 0 0;font-size:0.78rem;white-space:pre-wrap;color:#9cc2ff' }),
+        el('pre', `博弈可动项：\n${optsTxt}`, { class: 'author-focus-opts' }),
       );
     }
     if ($('sim-log-out')) {
@@ -1442,7 +1468,7 @@ function renderRpState(payload) {
     hist.slice(-10).forEach((entry) => {
       const p = el('p', null, { style: 'margin:0 0 6px;white-space:pre-wrap' });
       const who = entry.role === 'player' ? '【你】' : `【${entry.speaker || st.companion || '叙述者'}】`;
-      const tag = el('strong', who, { style: entry.role === 'player' ? 'color:#57c5b6' : 'color:#f0cf6e' });
+      const tag = el('strong', who, { class: entry.role === 'player' ? 'author-role-player' : 'author-role-npc' });
       p.appendChild(tag);
       p.appendChild(document.createTextNode(entry.content || ''));
       logBox.appendChild(p);
@@ -1520,7 +1546,9 @@ async function sendRpTurn(action = '', delta = {}) {
   try {
     const hdrs = { 'Content-Type': 'application/json', ...stageHeaders() };
     if (key) hdrs.Authorization = `Bearer ${key}`;
+    const prefOverride = window.p1PreferenceOverride?.() || null;
     const input = {action, delta, llmBaseUrl:key ? llmBaseUrl : '', model, storyStyle:window.p1StoryStyle?.() || 'auto',
+      ...(prefOverride ? {requestPreferenceOverride:prefOverride} : {}),
       offline:delta?.offline !== undefined ? !!delta.offline : isRpOffline(), epoch:stageEpoch};
     const signature = JSON.stringify([stageProject,input]);
     if (pendingTurn?.signature !== signature) pendingTurn = {signature,commandId:crypto.randomUUID()};
@@ -1723,8 +1751,8 @@ function initStoryDeck() {
       tEl.textContent = '全部因果分支总览（韩漫/网文多线展开）';
       dEl.textContent = '共 3 幕 · 6 种选择路径 · 每条线均有显式代价与伏笔回收：';
       STORY_DECK.forEach((card) => {
-        const sec = el('div', null, { style: 'width:100%;padding:6px 0;border-top:1px solid #2b3446' });
-        sec.appendChild(el('strong', card.title, { style: 'color:#f0cf6e;display:block' }));
+        const sec = el('div', null, { class: 'author-deck-section' });
+        sec.appendChild(el('strong', card.title, { class: 'author-heading', style: 'margin-bottom:0' }));
         card.choices.forEach((ch) => {
           sec.appendChild(el('div', `• ${ch.label} [${ch.cost}] → ${ch.echo}`, { style: 'font-size:13px;margin:2px 0' }));
         });
@@ -1765,17 +1793,16 @@ function fmtSavedAtLocal(iso) {
 function openSaveSlotsOverlay() {
   let overlay = $('vn-saves-overlay');
   if (!overlay) {
-    overlay = el('div', null, { id: 'vn-saves-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '存档 / 读档' });
+    overlay = el('div', null, { id: 'vn-saves-overlay', class: 'vn-saves-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': '存档 / 读档' });
     overlay.hidden = true;
-    overlay.setAttribute('style', 'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(4,6,10,0.72);backdrop-filter:blur(3px);');
-    const panel = el('div', null, { id: 'vn-saves-panel', style: 'box-sizing:border-box;width:min(860px,94vw);max-height:calc(100vh - 16px);overflow:auto;padding:10px 14px;border-radius:12px;border:1px solid rgba(217,184,114,0.45);background:linear-gradient(180deg,rgba(18,24,36,0.98),rgba(10,14,22,0.98));color:#e8ecf4;box-shadow:0 18px 48px rgba(0,0,0,0.6);font-family:inherit;' });
-    const head = el('div', null, { style: 'display:flex;align-items:center;justify-content:space-between;gap:0.6rem;margin-bottom:6px;' });
-    head.appendChild(el('strong', '存档 / 读档', { style: 'font-size:0.98rem;line-height:1.25;color:#f3d892;letter-spacing:0.04em;' }));
-    const closeBtn = el('button', '关闭', { type: 'button', id: 'vn-saves-close', style: 'padding:0.16rem 0.66rem;border-radius:999px;cursor:pointer;border:1px solid rgba(217,184,114,0.5);background:rgba(217,184,114,0.12);color:#f3d892;font-size:0.76rem;' });
+    const panel = el('div', null, { id: 'vn-saves-panel', class: 'vn-saves-panel' });
+    const head = el('div', null, { class: 'vn-saves-head' });
+    head.appendChild(el('strong', '存档 / 读档'));
+    const closeBtn = el('button', '关闭', { type: 'button', id: 'vn-saves-close', class: 'vn-save-btn' });
     onClick(closeBtn, () => { overlay.hidden = true; });
     head.appendChild(closeBtn);
     panel.appendChild(head);
-    panel.appendChild(el('div', null, { id: 'vn-saves-grid', style: 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;' }));
+    panel.appendChild(el('div', null, { id: 'vn-saves-grid', class: 'vn-saves-grid' }));
     overlay.appendChild(panel);
     overlay.addEventListener('click', (ev) => { if (ev.target === overlay) overlay.hidden = true; });
     document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !overlay.hidden) overlay.hidden = true; });
@@ -1790,22 +1817,19 @@ function openSaveSlotsOverlay() {
     for (let i = 0; i <= 3; i++) {
       const meta = bySlot.get(i) || { slot: i, isAuto: i === 0, empty: true };
       const isAuto = i === 0 || meta.isAuto;
-      const card = el('div', null, {
-        'data-slot': i,
-        style: 'display:flex;flex-direction:column;gap:0.18rem;padding:8px 10px;border-radius:10px;border:1px solid rgba(217,184,114,0.3);background:rgba(255,255,255,0.035);min-width:0;',
-      });
-      const top = el('div', null, { style: 'display:flex;align-items:center;justify-content:space-between;gap:0.5rem;' });
-      top.appendChild(el('strong', `槽位 ${i}${isAuto ? ' · 自动存档' : ' · 手动存档'}`, { style: 'font-size:0.84rem;line-height:1.25;color:#f3d892;' }));
+      const card = el('div', null, { 'data-slot': i, class: 'vn-save-card' });
+      const top = el('div', null, { class: 'vn-save-top' });
+      top.appendChild(el('strong', `槽位 ${i}${isAuto ? ' · 自动存档' : ' · 手动存档'}`));
       if (meta.empty) {
-        top.appendChild(el('span', '空槽位', { style: 'padding:0.04rem 0.5rem;border-radius:999px;font-size:0.68rem;border:1px solid rgba(152,162,179,0.5);color:#98a2b3;background:rgba(152,162,179,0.12);' }));
+        top.appendChild(el('span', '空槽位', { class: 'vn-save-badge' }));
       }
       card.appendChild(top);
       if (meta.empty) {
-        card.appendChild(el('div', '暂无存档数据', { style: 'font-size:0.74rem;color:#98a2b3;' }));
+        card.appendChild(el('div', '暂无存档数据', { class: 'vn-save-empty' }));
       } else {
         const addRow = (label, value, clamp2) => {
-          const row = el('div', null, { style: 'font-size:0.74rem;line-height:1.32;color:#d7dde8;display:flex;gap:0.35rem;min-width:0;' });
-          row.appendChild(el('span', label, { style: 'color:#98a2b3;flex:none;' }));
+          const row = el('div', null, { class: 'vn-save-row' });
+          row.appendChild(el('span', label, { class: 'vn-save-label' }));
           const valStyle = clamp2
             ? 'min-width:0;flex:1 1 auto;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;text-overflow:ellipsis;overflow-wrap:anywhere;'
             : 'min-width:0;overflow-wrap:anywhere;';
@@ -1818,16 +1842,16 @@ function openSaveSlotsOverlay() {
         addRow('摘要', meta.summary, true);
         addRow('保存时间', fmtSavedAtLocal(meta.savedAt));
       }
-      const actions = el('div', null, { style: 'display:flex;gap:0.4rem;margin-top:0.1rem;flex-wrap:wrap;' });
+      const actions = el('div', null, { class: 'vn-save-actions' });
       if (!isAuto) {
-        const saveBtn = el('button', meta.empty ? '保存' : '覆盖', { type: 'button', 'data-save-slot': i, style: 'padding:0.18rem 0.66rem;border-radius:8px;cursor:pointer;border:1px solid rgba(217,184,114,0.55);background:rgba(217,184,114,0.14);color:#f3d892;font-size:0.74rem;' });
+        const saveBtn = el('button', meta.empty ? '保存' : '覆盖', { type: 'button', 'data-save-slot': i, class: 'vn-save-btn' });
         onClick(saveBtn, () => post('/api/rp/save-slot', { slot: i }).then((r) => {
           vnToast(`已存至槽位 ${i}（第 ${r.savedTurn} 回合）`);
           return req('/api/rp/slots', { cache: 'no-store' }).then((s) => renderSlots(s?.slots || []));
         }).catch(() => vnToast(`槽位 ${i} 保存失败`)));
         actions.appendChild(saveBtn);
       }
-      const loadBtn = el('button', '读取', { type: 'button', 'data-load-slot': i, style: `padding:0.18rem 0.66rem;border-radius:8px;font-size:0.74rem;border:1px solid rgba(125,200,255,0.5);background:rgba(125,200,255,0.12);color:#bfe3ff;${meta.empty ? 'opacity:0.4;cursor:not-allowed;' : 'cursor:pointer;'}` });
+      const loadBtn = el('button', '读取', { type: 'button', 'data-load-slot': i, class: 'vn-save-btn vn-save-btn--load' });
       if (meta.empty) loadBtn.disabled = true;
       onClick(loadBtn, () => {
         if (meta.empty) return;
@@ -1842,9 +1866,9 @@ function openSaveSlotsOverlay() {
       grid.appendChild(card);
     }
   };
-  if (grid) grid.replaceChildren(el('div', '读取存档槽位中…', { style: 'font-size:0.82rem;color:#98a2b3;grid-column:1/-1;' }));
+  if (grid) grid.replaceChildren(el('div', '读取存档槽位中…', { class: 'vn-save-empty', style: 'font-size:0.82rem;grid-column:1/-1;' }));
   req('/api/rp/slots', { cache: 'no-store' }).then((r) => renderSlots(r?.slots || [])).catch(() => {
-    if (grid) grid.replaceChildren(el('div', '读取存档槽位失败', { style: 'font-size:0.82rem;color:#f0a35e;grid-column:1/-1;' }));
+    if (grid) grid.replaceChildren(el('div', '读取存档槽位失败', { class: 'vn-save-err' }));
   });
 }
 function initRpgQualityOfLife() {
@@ -1944,7 +1968,7 @@ function initProjectHub() {
     if (!row) return;
     row.replaceChildren();
     if (!projects.length) {
-      row.appendChild(el('span', '暂无自定义工程，可在下方一键新建或粘贴 JSON 导入。', { style: 'font-size:0.82rem;color:#98a2b3' }));
+      row.appendChild(el('span', '暂无自定义工程，可在下方一键新建或粘贴 JSON 导入。', { class: 'author-muted', style: 'font-size:0.82rem' }));
       return;
     }
     projects.forEach((p) => {
@@ -2129,7 +2153,7 @@ function initVisualDatabase() {
   const setStatus = (m) => { if ($('rm-db-status')) $('rm-db-status').textContent = m; };
   const makeField = (label, value, onChange, type = 'text') => {
     const wrap = el('label', null, { class: 'rm-db-field' });
-    wrap.appendChild(el('span', label, { style: 'color:#d9b872;font-size:0.78rem' }));
+    wrap.appendChild(el('span', label, { class: 'author-gold-label' }));
     const ctrl = type === 'textarea'
       ? el('textarea', value ?? '', { rows: '3' })
       : (type === 'checkbox'
@@ -2256,11 +2280,9 @@ function initVisualDatabase() {
       try { rpSt = await req('/api/rp/state', { cache: 'no-store' }); } catch { rpSt = null; }
       const liveVars = rpSt?.state?.variables;
       if (liveVars) {
-        const varBox = el('div', null, { style: 'display:flex;flex-wrap:wrap;gap:0.34rem;margin-bottom:0.42rem;align-items:center;' });
-        varBox.appendChild(el('span', '可调变量：', { style: 'font-size:0.74rem;color:#98a2b3;' }));
+        const varBox = el('div', null, { class: 'sg-pop-row' });
+        varBox.appendChild(el('span', '可调变量：', { class: 'sg-pop-muted' }));
         const keys = ['trust', 'tension', ...Object.keys(liveVars).filter((k) => k !== 'trust' && k !== 'tension')];
-        const btnStyle = 'padding:0 0.4rem;border-radius:6px;font-size:0.72rem;cursor:pointer;border:1px solid rgba(152,162,179,0.5);'
-          + 'background:rgba(152,162,179,0.1);color:#b8c4d8;';
         for (const k of keys) {
           let cur = Number(liveVars[k]);
           if (k === 'trust') {
@@ -2280,12 +2302,12 @@ function initVisualDatabase() {
               })
               .catch(() => vnToast('调整变量失败'));
           };
-          const minus = el('button', '-5', { type: 'button', 'data-var-delta': '-5', style: btnStyle });
-          const plus = el('button', '+5', { type: 'button', 'data-var-delta': '5', style: btnStyle });
+          const minus = el('button', '-5', { type: 'button', 'data-var-delta': '-5', class: 'sg-pop-btn' });
+          const plus = el('button', '+5', { type: 'button', 'data-var-delta': '5', class: 'sg-pop-btn' });
           onClick(minus, () => adj(-5));
           onClick(plus, () => adj(5));
-          grp.append(el('span', k, { style: 'font-size:0.72rem;color:#98a2b3;' }), minus,
-            el('b', String(cur), { style: 'font-size:0.74rem;color:#f3d892;min-width:1.4rem;text-align:center;' }), plus);
+          grp.append(el('span', k, { class: 'sg-pop-muted' }), minus,
+            el('b', String(cur), { class: 'sg-pop-val' }), plus);
           varBox.appendChild(grp);
         }
         frag.appendChild(varBox);
@@ -2296,21 +2318,21 @@ function initVisualDatabase() {
         const traceText = traceArr.length
           ? traceArr.slice(-3).map((t) => plain(t)).filter(Boolean).join(' · ').slice(0, 180)
           : '尚未运行';
-        const traceRow = el('div', null, { style: 'display:flex;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.35rem;font-size:0.74rem;' });
-        traceRow.appendChild(el('span', `VM Trace：${traceText}`, { style: 'color:#b8c4d8;' }));
+        const traceRow = el('div', null, { class: 'sg-pop-row', style: 'gap:0.5rem;margin-bottom:0.35rem;font-size:0.74rem;' });
+        traceRow.appendChild(el('span', `VM Trace：${traceText}`, { class: 'sg-pop-muted' }));
         traceRow.appendChild(el('span', lintCount > 0 ? `⚠ 规则警告 ${lintCount}` : '规则检查 0 警告', {
-          style: `padding:0.02rem 0.42rem;border-radius:999px;${lintCount > 0 ? 'color:#ffd27a;border:1px solid rgba(240,163,94,0.65);background:rgba(240,163,94,0.16);' : 'color:#98a2b3;border:1px solid rgba(152,162,179,0.4);'}`,
+          class: lintCount > 0 ? 'sg-pop-warn' : 'sg-pop-ok',
         }));
         frag.appendChild(traceRow);
-        const swBox = el('div', null, { style: 'display:flex;flex-wrap:wrap;gap:0.32rem;margin-bottom:0.42rem;align-items:center;' });
-        swBox.appendChild(el('span', '全局开关：', { style: 'font-size:0.74rem;color:#98a2b3;' }));
+        const swBox = el('div', null, { class: 'sg-pop-row' });
+        swBox.appendChild(el('span', '全局开关：', { class: 'sg-pop-muted' }));
         const entries = Object.entries(snap.switches || {});
-        if (!entries.length) swBox.appendChild(el('span', '无', { style: 'font-size:0.74rem;color:#98a2b3;' }));
+        if (!entries.length) swBox.appendChild(el('span', '无', { class: 'sg-pop-muted' }));
         for (const [key, cur] of entries) {
           const on = cur === true;
           const pill = el('button', `${key}: ${on ? 'ON' : 'OFF'}`, {
             type: 'button', 'data-gear-switch': key, 'aria-pressed': on ? 'true' : 'false',
-            style: `padding:0.08rem 0.52rem;border-radius:999px;font-size:0.72rem;cursor:pointer;border:1px solid ${on ? 'rgba(126,217,160,0.65)' : 'rgba(152,162,179,0.5)'};background:${on ? 'rgba(126,217,160,0.18)' : 'rgba(152,162,179,0.1)'};color:${on ? '#a9efc4' : '#b8c4d8'};`,
+            class: `sg-pop-pill${on ? ' is-on' : ''}`,
           });
           onClick(pill, () => {
             post('/api/studio/action', { op: 'toggle_switch', scope: 'global', key, value: !on })
@@ -2321,8 +2343,7 @@ function initVisualDatabase() {
         }
         frag.appendChild(swBox);
         const rulesBtn = el('button', '打开规矩调试台', {
-          type: 'button', id: 'gear-open-rules',
-          style: 'padding:0.18rem 0.66rem;border-radius:8px;font-size:0.74rem;cursor:pointer;border:1px solid rgba(217,184,114,0.5);background:rgba(217,184,114,0.12);color:#f3d892;',
+          type: 'button', id: 'gear-open-rules', class: 'sg-pop-primary',
         });
         onClick(rulesBtn, () => {
           pop.hidden = true;
@@ -2330,7 +2351,7 @@ function initVisualDatabase() {
         });
         frag.appendChild(rulesBtn);
       } else {
-        frag.appendChild(el('div', '暂时无法读取工作室状态。', { style: 'font-size:0.74rem;color:#f0a35e;' }));
+        frag.appendChild(el('div', '暂时无法读取工作室状态。', { class: 'sg-pop-err' }));
       }
       pop.replaceChildren(frag);
     };

@@ -54,7 +54,7 @@ function makeOffscreen(w, h) {
   return c;
 }
 
-export function createStageCompositor(canvas, { onFrame, getClockSeconds } = {}) {
+export function createStageCompositor(canvas, { onFrame, getClockSeconds, debugOverlay = false } = {}) {
   const ctx = canvas.getContext('2d');
   const pool = createAssetPool();
   let bgCache = null;
@@ -382,17 +382,19 @@ export function createStageCompositor(canvas, { onFrame, getClockSeconds } = {})
       ctx.fillRect(0, 0, w, h);
     }
 
-    // 6. Telemetry, conflict badge & subtitle bar
+    // 6. Telemetry (hidden by default; opt-in debugOverlay), conflict badge & subtitle bar
     const poolStats = pool.getStats();
-    ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
-    ctx.fillRect(10, 10, 340, 24);
-    ctx.fillStyle = qualityTier === 'low' ? '#fde68a' : '#93c5fd';
-    ctx.font = '11px sans-serif';
-    ctx.fillText(
-      `t=${playTick.toFixed(2)} ${frame.camera.zoom.toFixed(2)}x ${weatherMode} · VRAM ${poolStats.usedMB}/${poolStats.maxMB}MB · ${qualityTier}`,
-      18,
-      26,
-    );
+    if (debugOverlay) {
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
+      ctx.fillRect(10, 10, 340, 24);
+      ctx.fillStyle = qualityTier === 'low' ? '#fde68a' : '#93c5fd';
+      ctx.font = '11px sans-serif';
+      ctx.fillText(
+        `t=${playTick.toFixed(2)} ${frame.camera.zoom.toFixed(2)}x ${weatherMode} · VRAM ${poolStats.usedMB}/${poolStats.maxMB}MB · ${qualityTier}`,
+        18,
+        26,
+      );
+    }
     if (arb.conflicts.length > 0) {
       ctx.fillStyle = 'rgba(217, 119, 6, 0.85)';
       ctx.fillRect(10, 38, 168, 20);

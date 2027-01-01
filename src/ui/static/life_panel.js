@@ -51,13 +51,15 @@ function startLifePanel() {
   const columns = node('div', 'life-columns');
   const actions = node('section');
   const journal = node('section');
+  let tlQuery = '', tlBranch = '', tlWitness = '', tlPage = 1;
+  const TL_PAGE_SIZE = 50;
   const note = node('textarea');
   note.rows = 2;
   note.maxLength = 240;
   note.addEventListener('input',()=>{publish.checked=false;});
   note.setAttribute('aria-label', '互动备注');
   const publish=node('input');publish.type='checkbox';publish.id='life-publish-note';
-  const visibility=node('label','life-row');
+  const visibility=node('label','life-row life-visibility');
   visibility.append(publish,node('span','','本次共同活动将备注留在现场，其他人物可能看到'));
   note.placeholder='共同活动备注默认只记入手记，也可在这里输入近况问题';
   const plans = node('div', 'life-row');
@@ -87,8 +89,30 @@ function startLifePanel() {
   columns.append(actions, journal);
   const status = node('div', 'life-status');
   status.setAttribute('role', 'status');
+  const setStatus = (msg = '', kind = '') => {
+    status.textContent = msg;
+    status.className = `life-status${kind ? ` is-${kind}` : ''}`;
+  };
+  const stepReason = node('small', 'life-disabled-hint');
+  stepReason.id = 'life-step-reason';
+  stepReason.hidden = true;
+  step.setAttribute('aria-describedby', 'life-step-reason');
+  const makeTechDetails = (summaryText, rows = []) => {
+    const cleanRows = rows.filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '');
+    if (!cleanRows.length) return null;
+    const det = node('details', 'life-tech-details');
+    det.append(node('summary', '', summaryText));
+    const dl = node('dl', 'life-tech-list');
+    for (const [k, v] of cleanRows) {
+      const row = node('div', 'life-tech-row');
+      row.append(node('dt', '', k), node('dd', '', String(v)));
+      dl.append(row);
+    }
+    det.append(dl);
+    return det;
+  };
   const retry = button('重新读取', () => request(), 'life-retry');
-  body.append(clock, status, retry, profile, columns);
+  body.append(clock, stepReason, status, retry, profile, columns);
   panel.append(header, body);
   document.body.append(panel);
 
@@ -245,6 +269,10 @@ function startLifePanel() {
     if (!sameActor) {
       publish.checked=false;
       note.value = notes.get(noteKey(next?.id)) || '';
+      tlQuery = '';
+      tlBranch = '';
+      tlWitness = '';
+      tlPage = 1;
     }
     actor = next;
     if (actor) target = { id: actor.id };
@@ -255,6 +283,13 @@ function startLifePanel() {
     progress.textContent=state.lifeTick==null?'':`回合 ${state.turn} · 生活 ${state.lifeTick}`;
     tick.textContent = `工作台第 ${text(state.tick) || '0'} 刻 · ${state.fault || state.waiting || (state.enabled ? '自动生活中' : '已暂停')}`;
     step.disabled = !!state.waiting;
+    if (state.waiting) {
+      stepReason.textContent = `暂不可推进：${state.waiting}`;
+      stepReason.hidden = false;
+    } else {
+      stepReason.textContent = '';
+      stepReason.hidden = true;
+    }
     localStep.hidden=!actor?.localScene;
     if(actor?.localScene){
       localStep.textContent=`只推进${actor.location}一步`;
@@ -357,7 +392,31 @@ function startLifePanel() {
       meters.append(row);
     }
     profile.replaceChildren(intro, meters);
-    const logs = list(a.lifeLog).filter(l => text(l.text)).reverse();
+    const mergeTimeline = (targetActor) => {
+      const out = [];
+      const seenIds = new Set();
+      const seenFp = new Set();
+      const add = (e) => {
+        if (!e || !text(e.text)) return;
+        const idKey = e.id ? `id:${e.id}` : '';
+        const fpKey = `fp:${e.lifeTick ?? e.tick ?? 0}|${e.worldTick ?? e.tick ?? 0}|${e.kind || 'life'}|${text(e.text)}`;
+        if ((idKey && seenIds.has(idKey)) || seenFp.has(fpKey)) return;
+        if (idKey) seenIds.add(idKey);
+        seenFp.add(fpKey);
+        out.push(e);
+      };
+      if (Array.isArray(targetActor.timelineArchive)) targetActor.timelineArchive.forEach(add);
+      if (Array.isArray(targetActor.timeline)) targetActor.timeline.forEach(add);
+      if (Array.isArray(targetActor.lifeLog)) targetActor.lifeLog.forEach(add);
+      return out;
+    };
+    const isPublicEntry = (e) => visible(e);
+    const activeEl = document.activeElement;
+    const focusedJournalId = activeEl && journal.contains(activeEl) ? activeEl.id : '';
+    const focusedSelStart = focusedJournalId && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
+    const focusedSelEnd = focusedJournalId && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
+    const allLogs = mergeTimeline(a);
+    const totalAll = Math.max(allLogs.length, Number.isFinite(a.timelineTotal) ? a.timelineTotal : 0);
     journal.replaceChildren();
     const shared = list(a.memories).filter(m => text(m.text));
     if (shared.length) {
@@ -366,14 +425,106 @@ function startLifePanel() {
       for (const m of shared.reverse()) history.append(node('p', '', `第 ${m.turn} 回合 · ${m.text}`));
       journal.append(history);
     }
-    journal.append(node('h3', '', '生活手记'));
-    if (!logs.length) journal.append(node('p', '', '尚无记录，推进一步看看吧。'));
-    for (const log of logs) {
-      const entry = node('div', 'life-entry');
-      entry.append(node('small', '', `第 ${text(log.tick)} 刻`), node('p', '', log.text));
-      journal.append(entry);
-    }
+    journal.append(node('h3', '', `生活手记与长期时间线（共 ${totalAll} 条）`));
+    const tools = node('div', 'life-row life-tl-tools');
+    const searchIn = node('input');
+    searchIn.id = 'life-tl-search';
+    searchIn.type = 'search';
+    searchIn.placeholder = '搜索长期记忆、地点或标签…';
+    searchIn.setAttribute('aria-label', '搜索生活时间线');
+    searchIn.value = tlQuery;
+    const branchSel = node('select');
+    branchSel.id = 'life-tl-branch';
+    branchSel.setAttribute('aria-label', '按分支筛选');
+    branchSel.add(new Option('全部分支', ''));
+    const branchOpts = [...new Set([...(a.branches || []), a.branch || state.preset, ...allLogs.map(e => e.branch)].filter(Boolean))];
+    for (const br of branchOpts) branchSel.add(new Option(`分支：${br}`, br));
+    branchSel.value = tlBranch;
+    const witnessSel = node('select');
+    witnessSel.id = 'life-tl-witness';
+    witnessSel.setAttribute('aria-label', '按见证筛选');
+    witnessSel.add(new Option('全部见证', ''));
+    const witnessOpts = [...new Set([...(a.witnessScopes || []), 'self', ...allLogs.map(e => e.witness)].filter(Boolean))];
+    for (const w of witnessOpts) witnessSel.add(new Option(`见证：${w}`, w));
+    witnessSel.value = tlWitness;
+    const resetBtn = button('重置', () => {
+      tlQuery = ''; tlBranch = ''; tlWitness = ''; tlPage = 1;
+      searchIn.value = ''; branchSel.value = ''; witnessSel.value = '';
+      paintJournalEntries();
+    }, 'life-tl-reset');
+    tools.append(searchIn, branchSel, witnessSel, resetBtn);
+    const tlSummary = node('small', 'life-tl-summary');
+    tlSummary.id = 'life-tl-summary';
+    const tlPager = node('div', 'life-row life-tl-pager');
+    tlPager.id = 'life-tl-pager';
+    const tlList = node('div', 'life-tl-list');
+    tlList.id = 'life-tl-list';
+    const paintJournalEntries = () => {
+      const q = tlQuery.trim().toLowerCase();
+      const filtered = allLogs.filter(e => {
+        if (tlBranch && (e.branch || a.branch || state.preset) !== tlBranch) return false;
+        if (tlWitness && (e.witness || 'self') !== tlWitness) return false;
+        if (!q) return true;
+        return `${text(e.text)} ${e.kind || ''} ${e.sceneName || ''} ${e.branch || ''} ${e.witness || ''} ${(e.tags || []).join(' ')}`.toLowerCase().includes(q);
+      }).slice().reverse();
+      const totalPages = Math.max(1, Math.ceil(filtered.length / TL_PAGE_SIZE));
+      if (tlPage > totalPages) tlPage = totalPages;
+      if (tlPage < 1) tlPage = 1;
+      const start = (tlPage - 1) * TL_PAGE_SIZE;
+      const pageItems = filtered.slice(start, start + TL_PAGE_SIZE);
+      tlSummary.textContent = filtered.length === allLogs.length
+        ? `共 ${totalAll} 条记录（第 ${tlPage}/${totalPages} 页，不受 24 条短日志截断限制）`
+        : `筛选出 ${filtered.length} / ${totalAll} 条记录（第 ${tlPage}/${totalPages} 页）`;
+      tlPager.replaceChildren();
+      if (totalPages > 1) {
+        const prevBtn = button('上一页', () => { if (tlPage > 1) { tlPage--; paintJournalEntries(); } }, 'life-tl-prev');
+        prevBtn.disabled = tlPage <= 1;
+        const nextBtn = button('下一页', () => { if (tlPage < totalPages) { tlPage++; paintJournalEntries(); } }, 'life-tl-next');
+        nextBtn.disabled = tlPage >= totalPages;
+        tlPager.append(prevBtn, node('small', '', `第 ${tlPage} / ${totalPages} 页 · 本页 ${pageItems.length} 条`), nextBtn);
+      }
+      tlList.replaceChildren();
+      if (!pageItems.length) {
+        tlList.append(node('p', '', allLogs.length ? '没有匹配的记录。' : '尚无记录，推进一步看看吧。'));
+        return;
+      }
+      for (const log of pageItems) {
+        const entry = node('div', 'life-entry');
+        if (log.id) entry.dataset.tlId = log.id;
+        const metaRow = node('div', 'life-entry-meta');
+        metaRow.append(node('span', '', `生活第 ${text(log.lifeTick ?? log.tick) || '0'} 步 · 世界第 ${text(log.worldTick ?? log.tick) || '0'} 拍`));
+        if (log.branch || a.branch) metaRow.append(node('span', 'life-badge is-branch', `分支：${log.branch || a.branch}`));
+        if (log.witness) metaRow.append(node('span', 'life-badge', `见证：${log.witness === 'self' ? '本人' : log.witness}`));
+        if (!isPublicEntry(log)) metaRow.append(node('span', 'life-badge is-private', '仅本人可见'));
+        if (log.sceneName) metaRow.append(node('span', '', log.sceneName));
+        entry.append(metaRow, node('p', '', log.text));
+        const tech = makeTechDetails('技术标识', [
+          ['记录 ID', log.id],
+          ['类型', log.kind],
+          ['分支键', log.branch || a.branch],
+          ['来源引用', log.sourceRef],
+        ]);
+        if (tech) entry.append(tech);
+        tlList.append(entry);
+      }
+    };
+    searchIn.addEventListener('input', () => { tlQuery = searchIn.value; tlPage = 1; paintJournalEntries(); });
+    branchSel.addEventListener('change', () => { tlBranch = branchSel.value; tlPage = 1; paintJournalEntries(); });
+    witnessSel.addEventListener('change', () => { tlWitness = witnessSel.value; tlPage = 1; paintJournalEntries(); });
+    paintJournalEntries();
+    journal.append(tools, tlSummary, tlPager, tlList);
     if (expanded && journal.querySelector('details')) journal.querySelector('details').open = true;
+    if (focusedJournalId) {
+      const targetEl = journal.querySelector(`#${focusedJournalId}`);
+      if (targetEl) {
+        try {
+          targetEl.focus({ preventScroll: true });
+          if (focusedSelStart !== null && typeof targetEl.setSelectionRange === 'function') {
+            targetEl.setSelectionRange(focusedSelStart, focusedSelEnd ?? focusedSelStart);
+          }
+        } catch { /* ignore */ }
+      }
+    }
     journal.scrollTop = previousTop;
   }
 
@@ -390,7 +541,7 @@ function startLifePanel() {
     if (!silent) {
       retry.hidden = true;
       lock(true);
-      status.textContent = saving ? '正在保存…' : '正在读取…';
+      setStatus(saving ? '正在保存…' : '正在读取…');
     }
     try {
       if (payload) {
@@ -405,17 +556,17 @@ function startLifePanel() {
       const changed = state && (data.projectId !== state.projectId || data.preset !== state.preset);
       if (['STALE_INVITATION','INVITE_UNAVAILABLE'].includes(data.code)) {
         retry.hidden=false;
-        status.textContent=data.code==='STALE_INVITATION'?'邀约或进度已更新，请重新读取。':'请等对方恢复体力、回到原地点并结束待决活动后再接受。';
+        setStatus(data.code==='STALE_INVITATION'?'邀约或进度已更新，请重新读取。':'请等对方恢复体力、回到原地点并结束待决活动后再接受。', 'warn');
         return;
       }
       if (['STALE_LOCAL_STEP','LOCAL_STEP_BLOCKED'].includes(data.code)) {
         retry.hidden=false;
-        status.textContent='待决范围或地点已改变，本次没有推进。请重新读取。';
+        setStatus('待决范围或地点已改变，本次没有推进。请重新读取。', 'warn');
         return;
       }
       if (data.code === 'STALE_PROJECT' || (silent && response.ok && changed)) {
         retry.hidden = false;
-        status.textContent = '工程已切换，当前输入已保留。切回原工程或重新读取。';
+        setStatus('工程已切换，当前输入已保留。切回原工程或重新读取。', 'warn');
         return;
       }
       if (!response.ok || !data.ok || !Array.isArray(data.actors)) throw new Error();
@@ -429,17 +580,27 @@ function startLifePanel() {
       }
       render();
       retry.hidden = true;
-      status.textContent = payload ? '已更新' : '';
+      setStatus(payload ? '已更新' : '');
     } catch {
       if (seq !== version || !panel.open) return;
       if (state) render();
       retry.hidden = false;
-      status.textContent = payload ? '未能确认操作结果，请重新读取。' : '暂时无法读取人物生活。';
+      setStatus(payload ? '未能确认操作结果，请重新读取。' : '暂时无法读取人物生活。', 'err');
     } finally {
       if (payload) saving = false;
       if (seq === version && panel.open) {
         lock(!state);
         step.disabled = !state || !!state.waiting;
+        if (!state) {
+          stepReason.textContent = '尚未读取到生活状态，请先重新读取。';
+          stepReason.hidden = false;
+        } else if (state.waiting) {
+          stepReason.textContent = `暂不可推进：${state.waiting}`;
+          stepReason.hidden = false;
+        } else {
+          stepReason.textContent = '';
+          stepReason.hidden = true;
+        }
         if (payload && retry.hidden) window.dispatchEvent(new Event('p1:studio-changed'));
         if (state?.enabled) timer = setTimeout(() => request(null, true), Number(interval.value));
       } else if (payload && panel.open) request();
@@ -521,9 +682,10 @@ function startLifePanel() {
     // 角色卡单击会重建列表，因此另设独立入口，避免双击落在不同节点上。
     for (const input of document.querySelectorAll('input[placeholder="新角色名…"]')) {
       const grid = input.closest('.ss-panel-head')?.nextElementSibling;
-      for (const name of grid?.querySelectorAll('.ss-card > strong') || []) {
-        if (name.parentElement.querySelector('.life-launch')) continue;
-        const b = button('生活', e => { e.stopPropagation(); open({ id: name.parentElement.dataset.lifeActor }); });
+      for (const name of grid?.querySelectorAll('.ss-card[data-life-actor] .ss-card-head > strong, .ss-card[data-life-actor] > strong') || []) {
+        const card = name.closest('.ss-card[data-life-actor]');
+        if (!card || card.querySelector('.life-launch')) continue;
+        const b = button('生活', e => { e.stopPropagation(); open({ id: card.dataset.lifeActor }); });
         b.className = 'ss-btn life-launch';
         name.after(b);
       }

@@ -68,10 +68,10 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
     const svgH = Math.max(200, planeList.length * 36 + 18);
     const svg = mkSvg('svg', {
       viewBox: `0 0 ${svgW} ${svgH}`,
-      style: 'width:100%;height:auto;background:#060a12;border:1px solid rgba(96,165,250,0.22);border-radius:8px;margin-bottom:8px;display:block',
+      class: 'ego-svg',
     });
     const defs = mkSvg('defs');
-    [['arrow-blue', '#60a5fa'], ['arrow-green', '#34d399'], ['arrow-amber', '#fbbf24'], ['arrow-red', '#f87171']].forEach(([id, col]) => {
+    [['arrow-blue', 'var(--p1-pine, #24554a)'], ['arrow-green', 'var(--p1-ok-ink, #1e4d42)'], ['arrow-amber', 'var(--p1-gold-bright, #b88446)'], ['arrow-red', 'var(--p1-err-ink, #842919)']].forEach(([id, col]) => {
       const m = mkSvg('marker', {
         id, viewBox: '0 0 8 8', refX: '7', refY: '4', markerWidth: '5', markerHeight: '5', orient: 'auto-start-reverse',
       });
@@ -84,10 +84,10 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
       const y = 22 + pi * 36;
       svg.append(mkSvg('rect', {
         x: 6, y: y - 14, width: svgW - 12, height: 30, rx: 5,
-        fill: 'rgba(30,41,59,0.45)', stroke: 'rgba(148,163,184,0.18)',
+        class: 'ego-plane-rect',
       }));
       svg.append(mkSvg('text', {
-        x: 14, y: y + 4, fill: '#93c5fd', 'font-size': 9.5, 'font-weight': 700,
+        x: 14, y: y + 4, class: 'ego-plane-label',
       }, pl.label.slice(0, 10)));
       const pNodes = allNodes.filter((n) => n.planeId === pl.id).slice(0, 8);
       const span = svgW - 180;
@@ -100,9 +100,9 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
       const a = posMap[e.from];
       const b = posMap[e.to];
       if (!a || !b) return;
-      const stroke = e.status === 'broken' ? '#f87171'
-        : (e.status === 'draft' ? '#fbbf24'
-          : (!e.enabled ? '#475569' : (e.fireCount > 0 ? '#34d399' : '#60a5fa')));
+      const stroke = e.status === 'broken' ? 'var(--p1-err-ink, #842919)'
+        : (e.status === 'draft' ? 'var(--p1-gold-bright, #b88446)'
+          : (!e.enabled ? 'var(--p1-rule-strong, #beb39d)' : (e.fireCount > 0 ? 'var(--p1-ok-ink, #1e4d42)' : 'var(--p1-pine, #24554a)')));
       const markerId = e.status === 'broken' ? 'arrow-red'
         : (e.status === 'draft' ? 'arrow-amber' : (e.fireCount > 0 ? 'arrow-green' : 'arrow-blue'));
       const mx = (a.x + b.x) / 2;
@@ -111,7 +111,7 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
         d: `M${a.x},${a.y} Q${mx},${my} ${b.x},${b.y}`,
         fill: 'none', stroke, 'stroke-width': e.fireCount > 0 ? 1.8 : 1.15,
         'stroke-dasharray': e.status === 'draft' ? '3,2' : '',
-        opacity: e.enabled ? 0.85 : 0.35,
+        opacity: e.enabled ? 0.85 : 0.45,
         'marker-end': `url(#${markerId})`,
         style: 'cursor:pointer',
       });
@@ -123,15 +123,15 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
       const pt = posMap[nd.id];
       if (!pt) return;
       const isSel = st.selected?.kind === 'ego_node' && st.selected?.id === nd.id;
-      const fill = nd.status === 'draft' ? '#f59e0b' : (nd.status === 'disabled' ? '#64748b' : '#38bdf8');
+      const fill = nd.status === 'draft' ? 'var(--p1-gold-bright, #b88446)' : (nd.status === 'disabled' ? 'var(--p1-ink-muted, #5a5243)' : 'var(--p1-pine, #24554a)');
       const g = mkSvg('g', { style: 'cursor:pointer' });
       g.append(mkSvg('title', {}, `${nd.label} = ${nd.value} [${nd.status}]`));
       g.append(mkSvg('circle', {
         cx: pt.x, cy: pt.y, r: isSel ? 7 : 5.2, fill,
-        stroke: isSel ? '#fde68a' : '#0f172a', 'stroke-width': isSel ? 2 : 1.2,
+        stroke: isSel ? 'var(--p1-focus, #b36b22)' : 'var(--p1-surface, #fffdf8)', 'stroke-width': isSel ? 2.2 : 1.4,
       }));
       g.append(mkSvg('text', {
-        x: pt.x, y: pt.y + 12, fill: isSel ? '#fde68a' : '#cbd5e1', 'font-size': 8, 'text-anchor': 'middle',
+        x: pt.x, y: pt.y + 12, class: `ego-node-label${isSel ? ' is-selected' : ''}`,
       }, nd.label.replace(/^[^:]+:/, '').slice(0, 7)));
       g.addEventListener('click', () => store.setSelected('ego_node', nd.id));
       svg.append(g);
@@ -155,7 +155,7 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
       const card = el('div', { class: 'ss-card', style: 'cursor:default' });
       const hd = el('div', { class: 'ss-card-head' });
       hd.append(el('strong', {}, pl.label), el('span', { class: 'ss-pill' }, `${pNodes.length}点/${pEdges.length}线`));
-      card.append(hd, el('div', { style: 'color:#94a3b8;font-size:0.72rem' }, pl.note || ''));
+      card.append(hd, el('div', { class: 'ss-author-muted', style: 'font-size:0.72rem' }, pl.note || ''));
       planeGrid.append(card);
     });
     panel.append(planeGrid);
@@ -254,7 +254,7 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
     }
     list.forEach((b) => {
       const card = el('div', { class: `ss-note${b.kind === 'pending' ? ' high' : ''}` });
-      card.append(el('strong', { style: 'color:#93c5fd;margin-right:6px' }, `${b.speaker}:`), el('span', {}, b.text));
+      card.append(el('strong', { class: 'ss-author-accent', style: 'margin-right:6px' }, `${b.speaker}:`), el('span', {}, b.text));
       panel.append(card);
     });
     return panel;
@@ -275,8 +275,8 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
       el('div', { class: 'ss-card', style: 'margin-bottom:8px;cursor:default' }),
     );
     panel.lastChild.append(
-      el('strong', { style: 'font-size:0.9rem;color:#fde68a;display:block' }, d.title),
-      el('div', { style: 'color:#94a3b8;font-size:0.74rem;margin-top:3px' }, d.subtitle),
+      el('strong', { class: 'ss-author-gold', style: 'font-size:0.9rem;display:block' }, d.title),
+      el('div', { class: 'ss-author-muted', style: 'font-size:0.74rem;margin-top:3px' }, d.subtitle),
       el('div', { style: 'margin-top:6px' }, `防御习惯：${d.defense}`),
       el('div', { style: 'margin-top:4px' }, `已知：${(d.knows || []).join('、') || '暂无'} ｜ 怀疑：${(d.suspects || []).join('、') || '暂无'}`),
     );
@@ -363,7 +363,15 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
       setAssetAudit(d);
       store.setNotice(`体检完成：共 ${d.totalCount} 个文件，引用 ${d.referencedCount} 个，孤儿 ${d.orphanCount} 个`, 'ok');
     });
-    head.append(btnScan);
+    const btnPa = el('button', { type: 'button', class: 'ss-btn', id: 'ss-btn-open-pa' }, '打开素材库与生产助手');
+    btnPa.addEventListener('click', () => {
+      if (window.p1ProductionAssistant) {
+        window.p1ProductionAssistant.open({ tab: 'library', getContext: () => ({ targetType: 'library' }) });
+      } else {
+        store.setNotice('生产助手模块尚未加载', 'warn');
+      }
+    });
+    head.append(btnScan, btnPa);
     panel.append(head);
 
     // Local audio BGM file upload rail
@@ -454,15 +462,33 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
       }
       (aud.index || []).forEach((a) => {
         const line = el('div', { class: a.orphan ? 'ss-note high' : 'ss-note' });
-        const head2 = `${a.orphan ? '[孤儿未引用]' : '[已引用]'} ${a.filename || a.url} · ${a.guid} · ${a.mime} · ${a.sizeBytes}B`;
-        line.append(el('div', {}, head2));
+        const sizeLabel = a.sizeBytes ? `${(a.sizeBytes / 1024).toFixed(1)} KB` : '0 B';
+        const head2 = `${a.orphan ? '[孤儿未引用]' : '[已引用]'} ${a.filename || a.url} · ${sizeLabel}`;
+        const titleWrap = el('div');
+        titleWrap.append(el('strong', {}, head2));
+        line.append(titleWrap);
         if (a.refs.length) {
           const ul = el('ul', { style: 'margin:2px 0 0 16px' });
           a.refs.forEach((ref) => ul.append(el('li', {}, ref)));
           line.append(ul);
         } else {
-          line.append(el('div', {}, '无任何引用'));
+          line.append(el('div', {}, '无任何引用（可经上方孤儿 GC 预览确认后清理）'));
         }
+        const tech = el('details', { class: 'ss-details ss-st-tech-details' });
+        const sum = el('summary', {}, '技术信息（GUID / MIME / URL）');
+        const dl = el('dl', { class: 'ss-st-tech-list' });
+        [
+          ['GUID', a.guid || '-'],
+          ['MIME', a.mime || '-'],
+          ['大小', `${a.sizeBytes || 0} B`],
+          ['地址', a.url || '-'],
+        ].forEach(([k, v]) => {
+          const r = el('div', { class: 'ss-st-tech-row' });
+          r.append(el('dt', {}, k), el('dd', {}, v));
+          dl.append(r);
+        });
+        tech.append(sum, dl);
+        line.append(tech);
         panel.append(line);
       });
       if (!aud.index) {
@@ -497,7 +523,7 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
           title.textContent='已生成备份';output.hidden=false;output.focus();output.select();
         }catch{if(dialog.open)title.textContent='未能生成，请刷新工作台后重试';}
       };
-      dialog.append(title,el('p',{},'含生活手记、角色设定和插件参数。请私下保存，分享给观众请使用导演页的「分享成品」。'),
+      dialog.append(title,el('p',{},'含生活手记、角色设定和插件参数。请私下保存，分享给观众请使用导演页的「发布离线作品」。'),
         output,generate,close);
       document.body.append(dialog);dialog.showModal();
     };
@@ -508,6 +534,7 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
     });
     expRow.append(bExp, bImp);
     panel.append(expTa, expRow);
+    panel.append(renderFullBackupSection(ctx));
     return panel;
   }
 
@@ -517,8 +544,8 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
     const grid = el('div', { class: 'ss-grid' });
     (snap.pluginSlotsMeta || []).forEach((s) => {
       const c = el('div', { class: 'ss-card', style: 'cursor:default' });
-      c.append(el('strong', { style: 'color:#93c5fd' }, s.slot));
-      if (!(s.contributions || []).length) c.append(el('div', { style: 'color:#64748b;margin-top:4px' }, '空闲插槽（可动态挂载）'));
+      c.append(el('strong', { class: 'ss-author-accent' }, s.slot));
+      if (!(s.contributions || []).length) c.append(el('div', { class: 'ss-author-muted', style: 'margin-top:4px' }, '空闲插槽（可动态挂载）'));
       (s.contributions || []).forEach((ct) => {
         c.append(el('div', { class: 'ss-note', style: 'margin-top:4px' }, `${ct.label}（${ct.pluginId} · z=${ct.zIndex}）`));
       });
@@ -549,7 +576,7 @@ const wmSigned = (v) => `${wmNum(v) > 0 ? '+' : ''}${wmNum(v)}`;
 
 function wmSummaryCard(title, fin, fp, extra) {
   const c = el('div', { class: 'ss-card', style: 'cursor:default' });
-  c.append(el('strong', { style: 'color:#93c5fd' }, title));
+  c.append(el('strong', { class: 'ss-author-accent' }, title));
   c.append(el('div', { class: 'ss-note' }, `终态 张力 ${fin.tension} · 秩序 ${fin.order} · 压力 ${fin.stress}`));
   c.append(el('div', { class: 'ss-note' }, `拐点 ${fp.length} 个${fp.length ? `：${fp.map((f) => `t${f.tick} ${f.kind}(残差${f.residual})`).join('、')}` : ''}`));
   if (extra) c.append(el('div', { class: 'ss-note' }, extra));
@@ -571,7 +598,7 @@ function wmHorizonWarn(d) {
 
 function wmRenderCommit(box, c) {
   const card = el('div', { class: 'ss-card', style: 'cursor:default' });
-  card.append(el('strong', { id:'wm-review-status',style:'color:#34d399' },'已合入正史'),
+  card.append(el('strong', { id:'wm-review-status', class:'ss-author-ok' },'已合入正史'),
     el('span',{},`（第 ${c.tick ?? '?'} 拍${c.text ? ` · ${c.text}` : ''}）`));
   card.append(el('div', { class: 'ss-note' },
     `唤醒节点 ${c.woken.length} 个${c.woken.length ? `：${c.woken.join('、')}` : ''} · 冷态跳过率 ${c.coldSkipRate} · OC 阈值翻转 ${c.flips.length} 项`));
@@ -584,7 +611,7 @@ function wmRenderCommit(box, c) {
 
 function wmRenderStacked(box, steps) {
   const card = el('div', { class: 'ss-card', style: 'cursor:default;margin-top:8px' });
-  card.append(el('strong', { style: 'color:#fbbf24' }, '叠加干预 · 逐条增量'));
+  card.append(el('strong', { class: 'ss-author-gold' }, '叠加干预 · 逐条增量'));
   steps.forEach((s) => {
     const inc = s.incremental || {};
     const cum = s.cumulative || {};
@@ -656,7 +683,7 @@ function wmRenderPrediction(box, d) {
 function wmRenderProxy(box, proxy, decode) {
   box.replaceChildren();
   const g = el('div', { class: 'ss-card', style: 'cursor:default' });
-  g.append(el('strong', { style: 'color:#93c5fd' }, `功能化代理 · ${proxy.nodeId}（${proxy.kind}）`));
+  g.append(el('strong', { class: 'ss-author-accent' }, `功能化代理 · ${proxy.nodeId}（${proxy.kind}）`));
   g.append(el('div', { class: 'ss-note' }, `mode：${proxy.mode} · 定性角色：${proxy.qualitativeRole} · 阻力/冲击：${proxy.resistanceOrImpact}`));
   g.append(el('div', { class: proxy.cutoffBlocked ? 'ss-note high' : 'ss-note' },
     proxy.cutoffBlocked ? 'cutoffBlocked：是（该事实晚于认知截止，已屏蔽）' : 'cutoffBlocked：否'));
@@ -665,7 +692,7 @@ function wmRenderProxy(box, proxy, decode) {
   if (decode) {
     const live = decode.mode === 'llm_live';
     const row = el('div', { class: 'ss-row', style: 'margin-top:6px' });
-    row.append(el('span', { class: 'ss-pill', style: live ? 'color:#34d399' : 'color:#fbbf24' }, live ? '真 LLM' : '离线回退'));
+    row.append(el('span', { class: `ss-pill ${live ? 'ss-author-ok' : 'ss-author-warn'}` }, live ? '真 LLM' : '离线回退'));
     if (decode.llmError) row.append(el('span', { class: 'ss-note high' }, `LLM 调用失败，已回退：${decode.llmError}`));
     box.append(row, el('div', { class: 'ss-note', style: 'white-space:pre-wrap' }, decode.narrative));
   }
@@ -978,7 +1005,7 @@ function renderWorldModelPanel(panel, head, ctx) {
       const grid = el('div', { class: 'ss-grid' });
       list.forEach((b) => {
         const c = el('div', { class: 'ss-card', style: 'cursor:default' });
-        c.append(el('strong', { style: 'color:#93c5fd' }, b.label || b.id));
+        c.append(el('strong', { class: 'ss-author-accent' }, b.label || b.id));
         c.append(el('div', { class: 'ss-note' }, `第 ${b.baseTick} 拍 → 推演 ${b.ticks} 拍 · 干预 ${(b.interventions || []).length} 条`));
         const m = b.candidateMacro || {};
         c.append(el('div', { class: 'ss-note' },
@@ -1634,22 +1661,482 @@ export function renderActorCanonicalInspector(actor, snap, ctx) {
 
 export function renderCanonicalOwnershipCard(snap) {
   const rows = snap?.canonical?.ownership;
-  const card = el('div', { class: 'ss-panel', style: 'margin-top:8px' });
-  card.append(el('div', { class: 'ss-panel-head' }, null));
-  card.firstChild.append(el('strong', {}, '单一写入方一览（每个子系统只有一个权威源）'));
+  const card = el('details', { class: 'ss-panel ss-details ss-tech-details', id: 'ss-canonical-ownership', style: 'margin-top:8px' });
+  card.append(el('summary', { class: 'ss-panel-head', style: 'cursor:pointer;list-style:none' }, '技术细节：单一写入方与权威表（默认折叠）'));
   if (!Array.isArray(rows) || !rows.length) {
     card.append(el('div', { class: 'ss-note' }, '服务端暂未返回所有权表。'));
     return card;
   }
-  const tb = el('table', { style: 'width:100%;font-size:0.72rem;border-collapse:collapse' });
+  const tb = el('table', { class: 'ss-author-table' });
   const hr = el('tr', {});
-  ['领域', '唯一写入方', '模块'].forEach((h) => hr.append(el('th', { style: 'text-align:left;padding:2px 4px;color:#93c5fd' }, h)));
+  ['领域', '唯一写入方', '模块'].forEach((h) => hr.append(el('th', {}, h)));
   tb.append(hr);
   rows.forEach((r) => {
     const tr = el('tr', {});
-    [r.domain, r.writer, r.module].forEach((v) => tr.append(el('td', { style: 'padding:2px 4px;color:#cbd5e1' }, v)));
+    [r.domain, r.writer, r.module].forEach((v) => tr.append(el('td', {}, v)));
     tb.append(tr);
   });
   card.append(tb);
   return card;
+}
+
+// Module 12: Full local private backup / verify / preview / download / import / isolated recovery UI.
+function formatBytes(n) {
+  const bytes = Number(n) || 0;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+let cachedFullBackups = null;
+let cachedRecoveries = null;
+let cachedFbkStatus = null;
+let cachedFbkPreview = null;
+let cachedPrivacyNotice = '私有全量备份包含完整 SQLite 快照与原始素材，不含应用设置与外部会话日志。创建备份时会拦截显式凭证配置键与已知密钥格式，但不删除自由叙事正文；仅保存在本机，请勿公开上传。';
+
+function renderFullBackupSection(ctx) {
+  const { store } = ctx;
+  const sec = el('section', {
+    class: 'ss-fbk-section',
+    id: 'ss-full-backup-panel',
+    'aria-label': '私有全量环境备份与隔离恢复',
+  });
+
+  const head = el('div', { class: 'ss-fbk-head' });
+  head.append(
+    el('strong', {}, '私有全量备份与隔离恢复（本机专用）'),
+    el('span', { class: 'ss-fbk-badge' }, '与公开分享导出分离'),
+  );
+  sec.append(head);
+
+  const notice = el('p', { class: 'ss-fbk-notice', id: 'ss-fbk-privacy' }, cachedPrivacyNotice);
+  sec.append(notice);
+
+  const controls = el('div', { class: 'ss-fbk-controls' });
+  const labelWrap = el('label', {
+    class: 'ss-fbk-label-wrap',
+    for: 'ss-fbk-label',
+  }, '备份标签');
+  const labelInput = el('input', {
+    class: 'ss-input',
+    id: 'ss-fbk-label',
+    type: 'text',
+    maxlength: '24',
+    placeholder: '备份标签（如 pre_edit）',
+    'aria-label': '备份标签',
+  });
+  const btnCreate = el('button', {
+    type: 'button', class: 'ss-btn primary', id: 'ss-fbk-create',
+  }, '创建私有全量备份');
+  const btnRefresh = el('button', {
+    type: 'button', class: 'ss-btn', id: 'ss-fbk-refresh',
+  }, '刷新列表');
+  const fileInput = el('input', {
+    type: 'file',
+    id: 'ss-fbk-import-file',
+    accept: '.json,application/json',
+    'aria-label': '选择便携备份 JSON 文件',
+    hidden: '',
+  });
+  const btnImport = el('button', {
+    type: 'button', class: 'ss-btn', id: 'ss-fbk-import-btn',
+  }, '导入备份包');
+  controls.append(labelWrap, labelInput, btnCreate, btnRefresh, btnImport, fileInput);
+  sec.append(controls);
+
+  const statusBox = el('div', {
+    class: `ss-fbk-status${cachedFbkStatus?.tone === 'err' ? ' is-err' : (cachedFbkStatus?.tone === 'warn' ? ' is-warn' : '')}`,
+    id: 'ss-fbk-status',
+    role: 'status',
+    ...(cachedFbkStatus?.backupId ? { 'data-backup-id': cachedFbkStatus.backupId } : {}),
+    ...(cachedFbkStatus ? {} : { hidden: '' }),
+  }, cachedFbkStatus?.text || '');
+  sec.append(statusBox);
+
+  const previewBox = el('div', {
+    class: 'ss-fbk-preview',
+    id: 'ss-fbk-preview',
+    ...(cachedFbkPreview ? {} : { hidden: '' }),
+  });
+  const listBox = el('div', { class: 'ss-fbk-list', id: 'ss-fbk-list' });
+  const recBox = el('div', { class: 'ss-fbk-list', id: 'ss-fbk-recoveries' });
+  sec.append(previewBox, listBox, recBox);
+
+  const setStatus = (text, tone = 'ok', backupId = null) => {
+    cachedFbkStatus = { text, tone, backupId };
+    statusBox.hidden = false;
+    statusBox.textContent = text;
+    if (backupId) statusBox.setAttribute('data-backup-id', backupId);
+    else statusBox.removeAttribute('data-backup-id');
+    statusBox.className = `ss-fbk-status${tone === 'err' ? ' is-err' : (tone === 'warn' ? ' is-warn' : '')}`;
+    if (tone === 'err' || tone === 'warn') store?.setNotice?.(text, 'warn');
+  };
+
+  const renderPreview = (data) => {
+    cachedFbkPreview = data;
+    previewBox.replaceChildren();
+    if (!data) { previewBox.hidden = true; return; }
+    previewBox.hidden = false;
+    const s = data.summary || {};
+    const c = s.counts || {};
+    const media = s.media || {};
+    const missingDeps = Array.isArray(data.missingDependencies) ? data.missingDependencies : [];
+    const mediaIncomplete = media.complete === false
+      || Number(media.missingCount || 0) > 0
+      || Number(media.omittedCount || 0) > 0
+      || missingDeps.length > 0;
+    const statusLabel = !data.verified
+      ? '存在错误'
+      : (mediaIncomplete ? '校验通过但媒体不完整' : '校验通过');
+    const title = el('strong', {}, `快照预览：${s.label || data.backupId}（${statusLabel}）`);
+    previewBox.append(title);
+    const ul = el('ul');
+    ul.append(
+      el('li', {}, `当前工程：${s.activeProjectId || 'default'} · 停泊工程：${(s.parkedProjects || []).length} 个`),
+      el('li', {}, `大小：${formatBytes(s.totalBytes)} · 表 ${c.tables || 0} 张 · 作品 ${c.works || 0} · 人物馆 ${c.gallery || 0}`),
+      el('li', {}, `媒体覆盖：已包含 ${media.includedCount || 0} / ${media.dbAssetCount || 0}`
+        + `（缺失 ${media.missingCount || 0}，超限省略 ${media.omittedCount || 0}）`),
+      el('li', {}, `任务记录：共 ${c.jobs || 0} 个（排队/进行中 ${c.interruptedJobs || 0} 个将在恢复副本中标记待处理且绝不自动重试）`),
+      el('li', {}, `原运行代次：${s.sourceEpoch || 'initial'}（恢复时将轮换为新代次）`),
+      el('li', {}, `恢复方式：服务端分配全新隔离目录，不会覆盖当前运行实例与原始备份`),
+    );
+    previewBox.append(ul);
+    if (Array.isArray(data.errors) && data.errors.length) {
+      previewBox.append(el('div', { class: 'ss-fbk-status is-err' }, `错误：${data.errors.join('；')}`));
+    }
+    if (Array.isArray(data.missingDependencies) && data.missingDependencies.length) {
+      const names = data.missingDependencies.slice(0, 5).map((d) => d.filename || d.storedName || d.assetId).join('、');
+      previewBox.append(el('div', { class: 'ss-fbk-status is-warn' }, `缺失依赖：${names}`));
+    }
+  };
+
+  const openRestoreConfirm = (item) => {
+    const dialog = el('dialog', {
+      class: 'ss-fbk-confirm-dialog',
+      id: 'ss-fbk-restore-dialog',
+      'aria-label': '确认恢复为新隔离副本',
+    });
+    const h3 = el('h3', {}, `确认恢复「${item.label || item.backupId}」为新隔离副本`);
+    const desc = el('p', { class: 'ss-fbk-meta' },
+      '服务端将把该备份解压到全新的隔离目录，轮换运行代次（epoch），'
+      + '并将中断的 queued/running 外部任务标记为 failed/待处理（不会自动重试付费调用）。'
+      + '当前运行数据库、当前会话与原始备份均不会被修改或覆盖。');
+    const chkWrap = el('label', { class: 'ss-fbk-check' });
+    const chk = el('input', { type: 'checkbox', id: 'ss-fbk-confirm-check' });
+    chkWrap.append(chk, el('span', {}, '我已了解：本次仅创建新的独立恢复副本，不覆盖当前数据，也不会替换正在运行的服务。'));
+    const actions = el('div', { class: 'ss-fbk-actions' });
+    const btnOk = el('button', {
+      type: 'button', class: 'ss-btn primary', id: 'ss-fbk-confirm-restore', disabled: '',
+    }, '确认恢复到新副本');
+    const btnCancel = el('button', {
+      type: 'button', class: 'ss-btn', id: 'ss-fbk-cancel-restore',
+    }, '取消');
+    chk.addEventListener('change', () => {
+      if (chk.checked) btnOk.removeAttribute('disabled');
+      else btnOk.setAttribute('disabled', '');
+    });
+    btnCancel.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('close', () => dialog.remove());
+    btnOk.addEventListener('click', async () => {
+      if (!chk.checked) return;
+      btnOk.disabled = true;
+      try {
+        const r = await fetch('/api/ops/full-backup/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ backupId: item.backupId, confirm: true }),
+          cache: 'no-store',
+        });
+        const data = await r.json();
+        dialog.close();
+        if (!r.ok || !data.ok) {
+          setStatus(`恢复被拒绝（${data.code || r.status}）：${data.error || '校验未通过，未创建部分副本。'}`, 'err', item.backupId);
+          return;
+        }
+        const rec = data.receipt || {};
+        const missingDeps = Array.isArray(rec.missingDependencies) ? rec.missingDependencies : [];
+        const hasIncomplete = missingDeps.length > 0 || rec.verify?.mediaComplete === false;
+        const statusTone = hasIncomplete ? 'warn' : 'ok';
+        const statusPrefix = hasIncomplete
+          ? `已恢复为不完整隔离副本（缺/省略 ${missingDeps.length} 项媒体）`
+          : '已恢复为新隔离副本';
+        const parkedInfo = Number(rec.parkedEpochsRotated || 0) > 0
+          ? ` ｜ 停泊工程 epoch 已轮换：${rec.parkedEpochsRotated} 个`
+          : '';
+        const listRes = await loadBackups();
+        if (!listRes.ok) {
+          setStatus(
+            `${statusPrefix}：${rec.recoveryDir}，但恢复列表刷新失败，请点击「刷新列表」重试`,
+            'warn',
+            item.backupId,
+          );
+          return;
+        }
+        setStatus(
+          `${statusPrefix}：${rec.recoveryDir} ｜ DB：${rec.recoveryDbPath}`
+          + ` ｜ 新 epoch：${String(rec.newEpoch || '').slice(0, 8)}…${parkedInfo}`
+          + ` ｜ 已标记中断任务：${rec.recoveredJobsCount || 0} 个（未自动重试）`,
+          statusTone,
+          item.backupId,
+        );
+      } catch (err) {
+        dialog.close();
+        setStatus(`恢复请求失败：${err?.message || err}`, 'err', item.backupId);
+      }
+    });
+    actions.append(btnOk, btnCancel);
+    dialog.append(h3, desc, chkWrap, actions);
+    document.body.append(dialog);
+    dialog.showModal();
+  };
+
+  const renderLists = () => {
+    listBox.replaceChildren();
+    const backups = Array.isArray(cachedFullBackups) ? cachedFullBackups : [];
+    if (!backups.length) {
+      listBox.append(el('div', { class: 'ss-fbk-meta' }, '暂无私有全量备份。点击「创建私有全量备份」生成第一份快照。'));
+    } else {
+      for (const item of backups) {
+        const card = el('article', { class: 'ss-fbk-card', 'data-backup-id': item.backupId });
+        const top = el('div', { class: 'ss-fbk-card-top' });
+        const isMediaComplete = Boolean(item.mediaComplete)
+          && Number(item.missingAssetsCount || 0) === 0
+          && Number(item.omittedAssetsCount || 0) === 0;
+        const badgeCls = isMediaComplete ? 'ss-fbk-badge is-ok' : 'ss-fbk-badge is-warn';
+        const badgeTxt = isMediaComplete
+          ? '媒体完整'
+          : `媒体不完整：缺失 ${item.missingAssetsCount || 0} / 省略 ${item.omittedAssetsCount || 0}`;
+        if (!isMediaComplete) card.classList.add('is-incomplete');
+        top.append(
+          el('strong', {}, `${item.label || 'manual'} · ${item.backupId}`),
+          el('span', { class: badgeCls }, badgeTxt),
+        );
+        const c = item.counts || {};
+        const meta = el('div', { class: 'ss-fbk-meta' },
+          `${formatBytes(item.totalBytes)} · 工程 ${item.activeProjectId}`
+          + `（停泊 ${c.parkedProjects || 0}）· 素材 ${c.assets || 0} · 作品 ${c.works || 0}`
+          + ` · 任务 ${c.jobs || 0}（中断 ${item.interruptedJobsCount || 0}）`);
+        const acts = el('div', { class: 'ss-fbk-actions' });
+        const bVerify = el('button', { type: 'button', class: 'ss-btn', 'data-fbk-action': 'verify' }, '校验');
+        const bPrev = el('button', { type: 'button', class: 'ss-btn', 'data-fbk-action': 'preview' }, '预览');
+        const bDl = el('a', {
+          class: 'ss-btn',
+          href: `/api/ops/full-backup/download?backupId=${encodeURIComponent(item.backupId)}`,
+          download: `${item.backupId}.p1backup.json`,
+          'data-fbk-action': 'download',
+        }, '下载便携包');
+        const bRestore = el('button', {
+          type: 'button', class: 'ss-btn warn', 'data-fbk-action': 'restore',
+        }, '恢复为新副本');
+        bVerify.addEventListener('click', async () => {
+          try {
+            const r = await fetch('/api/ops/full-backup/verify', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ backupId: item.backupId }),
+              cache: 'no-store',
+            });
+            const data = await r.json();
+            if (!r.ok || !data.ok) {
+              setStatus(
+                `校验失败（${data.code || r.status}）：${(data.errors || [data.error]).filter(Boolean).join('；')}`,
+                'err',
+                item.backupId,
+              );
+              return;
+            }
+            const hasMissingDeps = Array.isArray(data.missingDependencies) && data.missingDependencies.length > 0;
+            const mediaIncomplete = data.manifest?.coverage?.media?.complete === false || hasMissingDeps;
+            const warnTxt = data.warnings?.length ? `（提示：${data.warnings.join('；')}）` : '';
+            if (mediaIncomplete) {
+              setStatus(
+                `校验通过但媒体不完整（缺/省略 ${data.missingDependencies?.length || 0} 项）：`
+                  + `SQLite integrity=${data.sqliteVerify?.integrity || 'ok'}，`
+                  + `素材 ${data.assetsVerified}/${data.assetsTotal} 摘要一致${warnTxt}`,
+                'warn',
+                item.backupId,
+              );
+            } else {
+              setStatus(`校验通过：SQLite integrity=${data.sqliteVerify?.integrity || 'ok'}，`
+                + `素材 ${data.assetsVerified}/${data.assetsTotal} 摘要一致${warnTxt}`, 'ok', item.backupId);
+            }
+          } catch (err) {
+            setStatus(`校验请求失败：${err?.message || err}`, 'err');
+          }
+        });
+        bPrev.addEventListener('click', async () => {
+          try {
+            const r = await fetch(`/api/ops/full-backup/preview?backupId=${encodeURIComponent(item.backupId)}`, {
+              cache: 'no-store',
+            });
+            const data = await r.json();
+            if (!data?.summary) {
+              setStatus(`预览失败（${data.code || r.status}）：${(data.errors || []).join('；')}`, 'err');
+              return;
+            }
+            const hasMissingDeps = Array.isArray(data.missingDependencies) && data.missingDependencies.length > 0;
+            const mediaIncomplete = data.summary?.media?.complete === false || hasMissingDeps;
+            renderPreview(data);
+            setStatus(
+              mediaIncomplete
+                ? `已加载快照预览（媒体不完整）：${item.backupId}`
+                : `已加载快照预览：${item.backupId}`,
+              data.verified && !mediaIncomplete ? 'ok' : 'warn',
+              item.backupId,
+            );
+          } catch (err) {
+            setStatus(`预览请求失败：${err?.message || err}`, 'err');
+          }
+        });
+        bRestore.addEventListener('click', () => openRestoreConfirm(item));
+        acts.append(bVerify, bPrev, bDl, bRestore);
+        card.append(top, meta, acts);
+        listBox.append(card);
+      }
+    }
+
+    recBox.replaceChildren();
+    const recs = Array.isArray(cachedRecoveries) ? cachedRecoveries : [];
+    if (recs.length) {
+      recBox.append(el('strong', { class: 'ss-fbk-meta' }, `已创建的隔离恢复副本（${recs.length}）`));
+      for (const rec of recs.slice(0, 5)) {
+        const missingDeps = Array.isArray(rec.missingDependencies) ? rec.missingDependencies : [];
+        const hasIncomplete = missingDeps.length > 0 || rec.verify?.mediaComplete === false;
+        const card = el('div', {
+          class: `ss-fbk-card${hasIncomplete ? ' is-incomplete' : ''}`,
+          'data-recovery-id': rec.recoveryId || rec.backupId,
+          'data-backup-id': rec.backupId || '',
+        });
+        const top = el('div', { class: 'ss-fbk-card-top' });
+        top.append(
+          el('strong', {}, `隔离副本：${rec.recoveryId || rec.backupId}`),
+          el('span', {
+            class: hasIncomplete ? 'ss-fbk-badge is-warn' : 'ss-fbk-badge is-ok',
+          }, hasIncomplete ? `媒体不完整（缺/省略 ${missingDeps.length} 项）` : '媒体完整'),
+        );
+        card.append(
+          top,
+          el('div', { class: 'ss-fbk-meta' },
+            `路径：${rec.recoveryDir} ｜ DB：${rec.recoveryDbPath} ｜ 素材：${rec.restoredAssetCount}`
+            + ` ｜ 中断任务已标记：${rec.recoveredJobsCount}（未自动重试）`),
+          el('div', { class: 'ss-fbk-meta' },
+            `epoch 已轮换：${String(rec.sourceEpoch || '').slice(0, 8)}… → ${String(rec.newEpoch || '').slice(0, 8)}…`
+            + (Number(rec.parkedEpochsRotated || 0) > 0 ? ` ｜ 停泊工程轮换：${rec.parkedEpochsRotated} 个` : '')),
+        );
+        recBox.append(card);
+      }
+    }
+  };
+
+  const loadBackups = async () => {
+    try {
+      const r = await fetch('/api/ops/full-backups', { cache: 'no-store' });
+      const data = await r.json();
+      if (!r.ok || !data.ok) throw new Error(data.code || String(r.status));
+      cachedFullBackups = data.backups || [];
+      cachedRecoveries = data.recoveries || [];
+      if (data.privacyNotice) {
+        cachedPrivacyNotice = data.privacyNotice;
+        notice.textContent = data.privacyNotice;
+      }
+      renderLists();
+      return { ok: true, backups: cachedFullBackups, recoveries: cachedRecoveries };
+    } catch (err) {
+      setStatus(`无法读取全量备份列表：${err?.message || err}`, 'err');
+      return { ok: false, error: err };
+    }
+  };
+
+  btnCreate.addEventListener('click', async () => {
+    const bCreate = btnCreate;
+    if (bCreate.disabled) return;
+    btnCreate.disabled = true;
+    try {
+      const r = await fetch('/api/ops/full-backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: labelInput.value.trim() || 'manual' }),
+        cache: 'no-store',
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok) {
+        setStatus(`创建失败（${data.code || r.status}）：${data.error || '未知错误'}`, 'err');
+        return;
+      }
+      const m = data.manifest || {};
+      const missingCount = Number(m.counts?.missingAssets || 0);
+      const omittedCount = Number(m.counts?.omittedAssets || 0);
+      const incomplete = missingCount > 0 || omittedCount > 0 || m.coverage?.media?.complete === false;
+      const listRes = await loadBackups();
+      if (!listRes.ok) {
+        setStatus(
+          `已创建私有全量备份：${data.backupId}，但列表刷新失败，请点击「刷新列表」重试`,
+          'warn',
+          data.backupId,
+        );
+        return;
+      }
+      setStatus(
+        `已创建私有全量备份：${data.backupId}（${formatBytes(m.counts?.totalBytes || 0)}，`
+          + `素材 ${m.counts?.assets || 0} 个，缺失 ${missingCount} 个，省略 ${omittedCount} 个）`,
+        incomplete ? 'warn' : 'ok',
+        data.backupId,
+      );
+    } catch (err) {
+      setStatus(`创建请求失败：${err?.message || err}`, 'err');
+    } finally {
+      btnCreate.disabled = false;
+    }
+  });
+
+  btnRefresh.addEventListener('click', loadBackups);
+
+  btnImport.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const r = await fetch('/api/ops/full-backup/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bundle: parsed }),
+        cache: 'no-store',
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok) {
+        setStatus(`导入被拒绝（${data.code || r.status}）：${data.error || '校验失败'}`, 'err');
+        return;
+      }
+      const listRes = await loadBackups();
+      if (!listRes.ok) {
+        setStatus(
+          `已导入私有全量备份：${data.backupId}，但列表刷新失败，请点击「刷新列表」重试`,
+          'warn',
+          data.backupId,
+        );
+        return;
+      }
+      const m = data.manifest || {};
+      const missingCount = Number(m.counts?.missingAssets || 0);
+      const omittedCount = Number(m.counts?.omittedAssets || 0);
+      const incomplete = missingCount > 0 || omittedCount > 0 || m.coverage?.media?.complete === false;
+      setStatus(
+        incomplete
+          ? `已导入私有全量备份（媒体不完整：缺失 ${missingCount} / 省略 ${omittedCount}）：${data.backupId}`
+          : `已导入私有全量备份：${data.backupId}`,
+        incomplete ? 'warn' : 'ok',
+        data.backupId,
+      );
+    } catch (err) {
+      setStatus(`导入失败：${err?.message || err}`, 'err');
+    }
+  });
+
+  if (cachedFbkPreview) renderPreview(cachedFbkPreview);
+  renderLists();
+  if (!cachedFullBackups) void loadBackups();
+  return sec;
 }

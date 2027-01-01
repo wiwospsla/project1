@@ -25,7 +25,7 @@ export async function verifyFrameworkCommands({api,ev,click,send,waitFor,base,op
     }else if(action==='提交第一步'){
       await ev(`(()=>{const original=window.fetch;window.attempts=[];
         window.fetch=async function(url,opts){
-          if(url!=='/api/studio/action'||!opts?.body||JSON.parse(opts.body).op!=='step_gamelet')return original(url,opts);
+          if(url!=='/api/studio/action'||!opts?.body||JSON.parse(opts.body).op!=='backbone_apply_gamelet')return original(url,opts);
           window.attempts.push(opts.body);const response=await original(url,opts);
           if(window.attempts.length===1 && response.ok){await response.text();throw new TypeError('lost reply');}
           window.fetch=original;return response;

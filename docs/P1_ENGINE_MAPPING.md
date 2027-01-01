@@ -48,3 +48,22 @@
 每种能力用同一组输入依次验证独立运行、接入真实提供者、替换为第二实现、运行途中断开、恢复、旧版本打开。比较事实、版本、授权范围、缺件提示和未提交编辑。单独验证模块未安装时其他工具可用。性能测试记录枚举数、绑定数、失效范围与等待时间。
 
 `520ff70` 已让训练提示与执行共用生活优先级。`plugin_host.mjs` 已有登记、开关和钩子，尚无完整版本协商和替换验收。`subject_index.mjs` 提供局部反查与时段条件。诊疗与店铺是隔离算法实验。作品副本仅演示文稿和镜头身份隔离，人物的稳定跨工程引用、旧作来源认领和可移植媒体包另行验证。
+
+### 模块 01-02 · 世界 + 主体 + 人格（已实装状态）
+
+- 核心契约：`src/core/world_sim_plus.mjs` 暴露 `WORLD_MODULE_VERSION`、`worldSimRevision`、`resolveWorldSubject`、`planWorldEdit`、`applyWorldPlan`；`src/core/oc_mind_engine.mjs` 暴露 `OC_MIND_MODULE_VERSION`、`ocGraphRevision`、`resolveOcSubject`、`planOcEdit`、`applyOcPlan`。
+- 路由接线：`src/ui/routes/world_model_routes.mjs` 提供 `/api/world-model/provider`、`/resolve`、`/plan`、`/apply`；`src/ui/routes/oc_story_routes.mjs` 提供 `/api/oc-sim/provider`、`/resolve`、`/plan`、`/apply`。支持无故事/博弈宿主独立编辑、观察者权限过滤（author / ally / rival）、预演不写回、基于 `commandId` 的幂等回执与冲突拒绝、基于 `simRev` / `ocGraphRev` 的过期拦截，以及提供者停用（`503 PROVIDER_DISABLED`）、不兼容主版本替换（`409 PROVIDER_VERSION_MISMATCH`）和恢复（`recover`）。
+- 共享工作台集成：`src/ui/static/studio_shell.js` 与 `studio_shell.css` 在既有暗色设计系统内提供「01-02 世界规则与主体人格」工作台面板，可从属性检查器的「检视规则与信念」或导航 `world_sim` / `oc_lab` 进入，支持检视事实/信念/价值观/权限/来源、编辑关系或规范条款、无写回预演、确认生成单条回执，并返回原故事/博弈且保留选中角色与上下文。
+- 独立边界：停用或替换不兼容世界提供者只阻断世界写入/推演，不影响未提交草稿与独立人格模块编辑；反之亦然。
+- 验证：模块单测 `test/p1-module-01-02-world-personality.test.mjs`，浏览器端到端旅程 `scripts/module_01_02_journey.mjs`。
+
+### 时间·地点·人物沙盘（Terra-style 只读上下文层）
+
+- 核心契约：`src/core/terra_atlas.mjs`（零 IO 纯函数，`schema: p1.terra_atlas_view.v1`）暴露 `TERRA_ATLAS_SCHEMA`、`normalizeAtlasQuery`、`resolveAtlasSnapshot`、`buildAtlasHref`。直接复用既有 `subject_index`、场景/人物卡、`story_process`、`world_sim_plus`、`gameletEvents` 与独立作品目录，不新建第二套世界/事件库，不复制事实，不伪造地理坐标或目击者。
+- 路由接线：`src/ui/routes/subject_routes.mjs` 提供只读 `GET /api/terra-atlas/resolve`，校验 `projectId` / `preset` / `branch` / `epoch` 作用域（不匹配返回 `409`），按观察者视角（`author` / `player` / 角色 ID）严格过滤私密事件与因果连线；写方法返回 `405`。
+- 共享工作台集成：`src/ui/static/panel_registry.js` 注册 `terra_atlas`（「时间·地点·人物沙盘」）；`src/ui/static/terra_atlas_panel.js` 与 `terra_atlas_panel.css` 沿用 `studio_shell.css` 暖纸松绿 tokens，提供抽象场景关系 SVG、地点/人物/事件筛选、未知时刻显式保留与无地理坐标披露，并支持经 `returnTo` 往返故事工作台与导演台时保留筛选与选区。
+- 验证：单测与 HTTP 契约 `test/p1-terra-atlas.test.mjs`，真实 Edge 桌面/390 窄屏旅程 `scripts/terra_atlas_journey.mjs`。
+
+### 公共主干 01–12 连接矩阵（诚实现状）
+
+详见 [P1_BACKBONE_MATRIX.md](P1_BACKBONE_MATRIX.md)（权威编号依据 `D:/DeepSeekHarness/P1_总蓝图与实施索引.md`）。仅实际接入 `src/core/backbone_contract.mjs` 信封且路由接通前置硬闸的模块标为 `full`（`story`、`gamelet`）；其余按真实状态诚实标注为 `domain_plan` / `partial` / `readonly`。所有 12 个 provider key 均已接入 `module_runtime.mjs` 与各域写入路由前置门禁，停用返回 `503 PROVIDER_DISABLED`、主版本不兼容返回 `409 PROVIDER_VERSION_MISMATCH`，只读查询与安全恢复操作保持可用。

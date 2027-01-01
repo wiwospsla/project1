@@ -24,6 +24,7 @@ export const STUDIO_VIEW_PANELS = Object.freeze([
   { id: 'play', group: '游玩', label: '开演舞台', aliases: '沉浸 RP 对话 存档' },
   { id: 'gamelet', group: '游玩', label: '博弈桌', aliases: '非二分博弈桌 对局' },
   { id: 'world_model', group: '推演', label: '预演未来', aliases: '投石问路 后日推演台 世界线' },
+  { id: 'terra_atlas', group: '世界', label: '时间·地点·人物沙盘', aliases: '沙盘 泰拉 地图 时间线 因果 知情 atlas' },
   { id: 'actors', group: '世界', label: '角色卡', aliases: '人物 24项参数' },
   { id: 'scenes', group: '世界', label: '场景与地点', aliases: '地方卡 场景卡' },
   { id: 'stocks', group: '世界', label: '调整数值', aliases: '数值格', advanced: true },

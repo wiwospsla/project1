@@ -56,6 +56,25 @@ export function collectAssetReferences(studioState = {}, assetSlots = {}) {
     if (sc?.backdropUrl) addRef(sc.backdropUrl, `scene:${sc.id}`);
     if (sc?.bgmUrl) addRef(sc.bgmUrl, `scene_bgm:${sc.id}`);
   }
+  // Protect durable production job candidates & input refs (module 09+10).
+  for (const job of Object.values(studioState?.productionJobs || {})) {
+    if (!job || typeof job !== 'object') continue;
+    const jid = job.jobId || 'unknown';
+    for (const cand of Array.isArray(job.candidates) ? job.candidates : []) {
+      if (cand?.url) addRef(cand.url, `job:${jid}:candidate`);
+    }
+    for (const ref of Array.isArray(job.allowedReferences) ? job.allowedReferences : []) {
+      if (ref?.url) addRef(ref.url, `job:${jid}:ref`);
+    }
+  }
+  // Protect originals and explicitly marked candidate/job assets in asset_meta_map.
+  for (const [assetId, meta] of Object.entries(studioState?.assetMeta || {})) {
+    if (!meta || typeof meta !== 'object') continue;
+    if (meta.url && (meta.origin === 'original' || meta.protected === true || meta.candidate === true || meta.jobId)) {
+      const tag = meta.origin === 'original' ? 'original' : (meta.candidate ? 'candidate' : 'protected');
+      addRef(meta.url, `meta:${tag}:${assetId}`);
+    }
+  }
   // Cover nested VM commands, audio, timeline, undo shards and restore points.
   const seen = new Set();
   const pending = [studioState];

@@ -17,6 +17,76 @@ import {
 import { GEAR_CONSTANTS } from './gear_constants.mjs';
 
 const clamp = (v, lo = 0, hi = 100) => Math.max(lo, Math.min(hi, Math.round(Number(v) * 100) / 100));
+const finiteNum = (v, fallback) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+};
+
+// Normalize a memory entry to canonical ActorCard shape while preserving optional metadata (visibility, tags, etc.).
+export function normalizeActorMemory(m = {}, idx = 0) {
+  const extra = m && typeof m === 'object' ? { ...m } : {};
+  const keywords = Array.isArray(extra.keywords)
+    ? extra.keywords.filter((k) => typeof k === 'string' && k)
+    : [];
+  const tags = Array.isArray(extra.tags)
+    ? extra.tags.filter((t) => typeof t === 'string' && t)
+    : undefined;
+  return {
+    ...extra,
+    id: String(extra.id || `mem_${idx + 1}`),
+    tick: finiteNum(extra.tick, 0),
+    keywords,
+    event: String(extra.event || ''),
+    scar: String(extra.scar || ''),
+    intensity: clamp(finiteNum(extra.intensity, 60)),
+    halfLife: Math.max(4, finiteNum(extra.halfLife, 30)),
+    arousalShift: finiteNum(extra.arousalShift, 14),
+    linkedSceneId: extra.linkedSceneId || null,
+    linkedActorId: extra.linkedActorId || null,
+    ...(tags ? { tags } : {}),
+  };
+}
+
+// Normalize a scene trace entry to canonical SceneCard shape while preserving optional metadata (visibility, tick, etc.).
+export function normalizeSceneTrace(t = {}, idx = 0) {
+  const extra = t && typeof t === 'object' ? { ...t } : {};
+  const keywords = Array.isArray(extra.keywords)
+    ? extra.keywords.filter((k) => typeof k === 'string' && k)
+    : [];
+  const visibility = extra.visibility === undefined ? 'public' : String(extra.visibility);
+  const createdAtTick = finiteNum(extra.createdAtTick ?? extra.tick, 0);
+  return {
+    ...extra,
+    id: String(extra.id || `tr_${idx + 1}`),
+    kind: String(extra.kind || 'residue'),
+    text: String(extra.text || ''),
+    keywords,
+    freshness: clamp(finiteNum(extra.freshness, 100)),
+    decayPerTick: Math.max(0.5, finiteNum(extra.decayPerTick, 4)),
+    discoverThreshold: clamp(finiteNum(extra.discoverThreshold, 30)),
+    createdAtTick,
+    linkedActorId: extra.linkedActorId || null,
+    visibility,
+  };
+}
+
+// Check whether an actor can perceive a scene trace.
+// Legacy traces without `visibility` default to 'public'.
+// Non-public traces ('actor-private', 'witness-only', etc.) are NEVER inferred from scene occupants.
+export function canActorSeeTrace(trace, actorId, { observer = 'actor' } = {}) {
+  if (!trace || typeof trace !== 'object') return false;
+  if (observer === 'author') return true;
+  const vis = trace.visibility === undefined || trace.visibility === null || trace.visibility === ''
+    ? 'public'
+    : String(trace.visibility);
+  if (vis === 'public') return true;
+  if (!actorId) return false;
+  if (trace.linkedActorId === actorId) return true;
+  if (vis === 'witness-only' && Array.isArray(trace.witnessIds) && trace.witnessIds.includes(actorId)) {
+    return true;
+  }
+  return false;
+}
 
 const DEFAULT_ACTOR_STOCKS = (id) => [
   // L0 fast
@@ -139,18 +209,7 @@ export function createActorCard({
     voice: { tone: String(voice.tone || ''), tabooLine: String(voice.tabooLine || '') },
     skills: skills.map((s) => ({ ...s })),
     flaws: [...flaws],
-    memories: memories.map((m, idx) => ({
-      id: String(m.id || `mem_${idx + 1}`),
-      tick: Number(m.tick) || 0,
-      keywords: Array.isArray(m.keywords) ? [...m.keywords] : [],
-      event: String(m.event || ''),
-      scar: String(m.scar || ''),
-      intensity: clamp(m.intensity ?? 60),
-      halfLife: Math.max(4, Number(m.halfLife) || 30),
-      arousalShift: Number(m.arousalShift) || 14,
-      linkedSceneId: m.linkedSceneId || null,
-      linkedActorId: m.linkedActorId || null,
-    })),
+    memories: memories.map((m, idx) => normalizeActorMemory(m, idx)),
     secrets: [...secrets],
     beliefs: {
       knows: [...(beliefs.knows || [])],
@@ -213,17 +272,7 @@ export function createSceneCard({
     name: String(name || sid),
     visibility: String(visibility),
     exits: exits.map((e) => ({ ...e })),
-    traces: traces.map((t, idx) => ({
-      id: String(t.id || `tr_${idx + 1}`),
-      kind: String(t.kind || 'residue'),
-      text: String(t.text || ''),
-      keywords: Array.isArray(t.keywords) ? [...t.keywords] : [],
-      freshness: clamp(t.freshness ?? 100),
-      decayPerTick: Math.max(0.5, Number(t.decayPerTick) || 4),
-      discoverThreshold: clamp(t.discoverThreshold ?? 30),
-      createdAtTick: Number(t.createdAtTick) || 0,
-      linkedActorId: t.linkedActorId || null,
-    })),
+    traces: traces.map((t, idx) => normalizeSceneTrace(t, idx)),
     occupants: [...occupants],
     selfSwitches: { A: false, B: false, C: false, D: false, ...selfSwitches },
     dynamics: dyn,
@@ -234,10 +283,13 @@ export function createSceneCard({
 export function tickSceneBackground(scene, ticks = 1) {
   const n = Math.max(1, Math.min(100, Math.trunc(Number(ticks) || 1)));
   const stepped = stepTimescale(scene.dynamics, n);
-  const traces = scene.traces.map((t) => ({
-    ...t,
-    freshness: clamp(t.freshness - t.decayPerTick * n),
-  }));
+  const traces = (Array.isArray(scene.traces) ? scene.traces : []).map((raw, idx) => {
+    const t = normalizeSceneTrace(raw, idx);
+    return {
+      ...t,
+      freshness: clamp(t.freshness - t.decayPerTick * n),
+    };
+  });
   return {
     ...scene,
     traces,
@@ -246,11 +298,13 @@ export function tickSceneBackground(scene, ticks = 1) {
 }
 
 // Check which actor memories & scene traces resonate on an action/text/arrival (non-binary vector wake).
-export function triggerActorMemories(actor, text = '', scene = null) {
+export function triggerActorMemories(actor, text = '', scene = null, { observer = 'actor' } = {}) {
   const hay = String(text || '');
   const hits = [];
   let dyn = actor.dynamics;
-  for (const m of actor.memories) {
+  const memories = Array.isArray(actor.memories) ? actor.memories : [];
+  for (let i = 0; i < memories.length; i += 1) {
+    const m = normalizeActorMemory(memories[i], i);
     const kwHit = m.keywords.some((k) => k && hay.includes(k));
     const sceneHit = Boolean(scene && m.linkedSceneId === scene.id);
     if (!kwHit && !sceneHit) continue;
@@ -262,7 +316,10 @@ export function triggerActorMemories(actor, text = '', scene = null) {
     hits.push({ memoryId: m.id, event: m.event, scar: m.scar, arousalDelta: delta, via: kwHit ? 'keyword' : 'scene' });
   }
   if (scene) {
-    for (const tr of scene.traces) {
+    const traces = Array.isArray(scene.traces) ? scene.traces : [];
+    for (let i = 0; i < traces.length; i += 1) {
+      const tr = normalizeSceneTrace(traces[i], i);
+      if (!canActorSeeTrace(tr, actor.id, { observer })) continue;
       if (tr.freshness < tr.discoverThreshold) continue;
       if (tr.linkedActorId === actor.id || tr.keywords.some((k) => k && hay.includes(k))) {
         const trAlert = Math.round(GEAR_CONSTANTS.memory.traceAlertBase * Math.max(0.4, tr.freshness / 100));
@@ -362,10 +419,13 @@ export function interactWithActor(actor, interactionId, {
   };
 }
 
-// Strict actor POV projection: hides god-view, other actors' secrets, and undiscovered faint traces.
-export function projectActorPov(actor, scene = null) {
+// Strict actor POV projection: hides god-view, other actors' secrets, private traces, and undiscovered faint traces.
+export function projectActorPov(actor, scene = null, { observer = 'actor' } = {}) {
   const visibleTraces = scene
-    ? scene.traces.filter((t) => t.freshness >= t.discoverThreshold || t.linkedActorId === actor.id)
+    ? (Array.isArray(scene.traces) ? scene.traces : [])
+      .map((raw, idx) => normalizeSceneTrace(raw, idx))
+      .filter((t) => canActorSeeTrace(t, actor.id, { observer })
+        && (t.freshness >= t.discoverThreshold || t.linkedActorId === actor.id))
     : [];
   const stockSummary = {};
   for (const [k, s] of Object.entries(actor.dynamics.stocks)) {

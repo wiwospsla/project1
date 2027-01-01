@@ -23,6 +23,24 @@ let ws;
 let seq = 0;
 const pending = new Map();
 
+function parseViewport() {
+  const raw = (process.env.P1_E2E_VIEWPORT || '').trim();
+  if (!raw) return null;
+  const m = raw.match(/^(\d+)x(\d+)$/i);
+  if (!m) throw new Error(`Invalid P1_E2E_VIEWPORT: ${raw} (expected WIDTHxHEIGHT)`);
+  const width = Number(m[1]);
+  const height = Number(m[2]);
+  if (!(width > 0 && height > 0)) throw new Error(`Invalid P1_E2E_VIEWPORT dimensions: ${raw}`);
+  const mobileEnv = process.env.P1_E2E_MOBILE;
+  const mobile = mobileEnv === undefined || mobileEnv === ''
+    ? width <= 600
+    : mobileEnv === '1' || mobileEnv === 'true';
+  const dprEnv = Number(process.env.P1_E2E_DPR);
+  const deviceScaleFactor = Number.isFinite(dprEnv) && dprEnv > 0 ? dprEnv : (mobile ? 2 : 1);
+  return { width, height, mobile, deviceScaleFactor };
+}
+const viewportOverride = parseViewport();
+
 function freePort() {
   return new Promise((res, rej) => {
     const s = createServer().once('error', rej).listen(0, '127.0.0.1', () => {
@@ -40,6 +58,9 @@ async function api(method, path, body) {
 }
 
 function send(method, params = {}) {
+  if (method === 'Emulation.clearDeviceMetricsOverride' && viewportOverride) {
+    return sendCdp(ws, pending, ++seq, 'Emulation.setDeviceMetricsOverride', viewportOverride);
+  }
   return sendCdp(ws, pending, ++seq, method, params);
 }
 
@@ -600,7 +621,7 @@ const VIEWS = {
     await click('#subject-detail [data-cat="actors"]');
     await waitFor(`document.querySelector('.ss-card.is-selected')?.dataset.lifeActor==='amber'`, 'correct actor in editor');
     const ids = await ev(`Array.from(document.querySelectorAll('#ss-left [data-ss-cat]'),b=>b.dataset.ssCat)`);
-    if (new Set(ids).size!==41) throw Error('missing tools');
+    if (new Set(ids).size!==42) throw Error('missing tools');
     for (const id of ids.filter(id=>id!=='play')) {
       const valid = await ev(`(() => {
         const q=document.querySelector('#ss-nav-search'); q.value=${JSON.stringify(id)};
@@ -866,11 +887,100 @@ const VIEWS = {
   },
   async oc_lab() {
     await openView('oc_lab');
-    await waitFor('document.querySelector("#ss-legacy-slot #oc-lab-root")', 'oc-lab in legacy slot');
-    const st = await ev('(() => { const r = document.querySelector("#ss-legacy-slot #oc-lab-root");' +
-      ' return { hidden: r.hidden, h: r.getBoundingClientRect().height }; })()');
+    await waitFor('document.querySelector("#ss-legacy-slot #oc-lab-root .oc-node")', 'oc-lab in legacy slot');
+    const st = await ev(`(() => {
+      const r = document.querySelector('#ss-legacy-slot #oc-lab-root');
+      const cs = getComputedStyle(r);
+      const btn = r.querySelector('.oc-btn.primary');
+      const btnCs = btn ? getComputedStyle(btn) : null;
+      const wp = document.querySelector('#ss-wp-workbench');
+      return {
+        hidden: r.hidden,
+        h: r.getBoundingClientRect().height,
+        rootBg: cs.backgroundColor,
+        btnBg: btnCs?.backgroundColor || '',
+        hasWp: Boolean(wp),
+        nodes: r.querySelectorAll('.oc-node').length,
+        edges: r.querySelectorAll('.oc-edge').length,
+      };
+    })()`);
     if (st.hidden !== false) throw new Error(`oc-lab hidden=${st.hidden}`);
-    if (!(st.h > 50)) throw new Error(`oc-lab height=${st.h}`);
+    if (!(st.h > 400)) throw new Error(`oc-lab height crushed=${st.h}`);
+    if (!st.hasWp) throw new Error('missing shared #ss-wp-workbench below oc-lab');
+    if (st.rootBg === 'rgb(12, 16, 23)') throw new Error(`oc-lab still dark blue bg=${st.rootBg}`);
+    if (st.btnBg === 'rgb(37, 99, 235)') throw new Error(`oc-lab still dark blue button=${st.btnBg}`);
+    if (st.nodes < 2 || st.edges < 1) throw new Error(`oc-lab graph incomplete nodes=${st.nodes} edges=${st.edges}`);
+
+    // Keyboard select first node & verify context sync to shared OC workbench
+    const nodeIds = await ev(`Array.from(document.querySelectorAll('#oc-lab-root .oc-node')).map(n => n.dataset.nodeId)`);
+    const [firstId, secondId] = nodeIds;
+    await ev(`(() => {
+      const n = document.querySelector('#oc-lab-root .oc-node[data-node-id="${secondId}"]');
+      n.focus();
+      n.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    })()`);
+    await waitFor(`document.querySelector('#oc-lab-root .oc-node[data-node-id="${secondId}"]')?.getAttribute('aria-pressed') === 'true'`, 'second node selected');
+    await waitFor(`document.querySelector('#ss-wp-oc-node-id')?.value === ${JSON.stringify(secondId)}`, 'workbench synced to selected node');
+
+    // Keyboard select an edge and edit its channel/weight via drawer
+    const edgeId = await ev(`document.querySelector('#oc-lab-root .oc-edge')?.dataset.edgeId || ''`);
+    if (!edgeId) throw new Error('missing edge');
+    await ev(`(() => {
+      const e = document.querySelector('#oc-lab-root .oc-edge[data-edge-id="${edgeId}"]');
+      e.focus();
+      e.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    })()`);
+    await waitFor(`document.querySelector('#oc-edge-channel')`, 'edge drawer');
+    await ev(`(() => {
+      const ch = document.querySelector('#oc-edge-channel');
+      ch.value = '密信核对';
+      document.querySelector('#oc-edge-save').click();
+    })()`);
+    await waitFor(`Array.from(document.querySelectorAll('#oc-lab-root .oc-edge-tag')).some(t => t.textContent.includes('密信核对'))`, 'edge edit persisted');
+
+    // Create a new link between the two nodes using Link Mode (if not already linked)
+    const beforeEdges = (await api('GET', '/api/oc-sim/state')).graph.edges.length;
+    await click('#oc-btn-link');
+    await ev(`(() => {
+      const n1 = document.querySelector('#oc-lab-root .oc-node[data-node-id="${firstId}"]');
+      n1.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      const n2 = document.querySelector('#oc-lab-root .oc-node[data-node-id="${secondId}"]');
+      n2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    })()`);
+    await waitFor(`document.querySelectorAll('#oc-lab-root .oc-edge').length >= ${beforeEdges}`, 'link mode upsert');
+
+    // Dry-run propagation in shared workbench (must NOT mutate ocGraphRev)
+    const revBeforePlan = (await api('GET', '/api/oc-sim/state')).ocRev;
+    await ev(`(() => {
+      document.querySelector('#ss-wp-oc-op').value = 'upsert_edge';
+      document.querySelector('#ss-wp-oc-op').dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await waitFor(`document.querySelector('#ss-wp-oc-preview')`, 'wp preview button');
+    await click('#ss-wp-oc-preview');
+    await waitFor(`document.querySelector('#ss-wp-oc-plan')`, 'wp dry-run plan');
+    const revAfterPlan = (await api('GET', '/api/oc-sim/state')).ocRev;
+    if (revAfterPlan !== revBeforePlan) throw new Error(`dry-run mutated ocRev: ${revBeforePlan} -> ${revAfterPlan}`);
+
+    // Commit once and confirm receipt + graph refresh
+    await click('#ss-wp-oc-apply');
+    await waitFor(`document.querySelector('#ss-wp-oc-receipt')`, 'wp receipt');
+    const revAfterApply = (await api('GET', '/api/oc-sim/state')).ocRev;
+    if (revAfterApply === revBeforePlan) throw new Error('commit did not advance ocRev');
+
+    // Disable provider -> error shown, pulse blocked; restore provider -> normal
+    await click('#ss-wp-oc-disable');
+    await waitFor(`document.querySelector('#ss-wp-oc-error')`, 'provider disabled notice');
+    const tickBeforeBlocked = (await api('GET', '/api/oc-sim/state')).graph.tick;
+    await click('#oc-btn-pulse');
+    await waitFor(`document.querySelector('#oc-tick-lbl')?.classList.contains('is-error')`, 'oc-lab blocked status');
+    const tickAfterBlocked = (await api('GET', '/api/oc-sim/state')).graph.tick;
+    if (tickAfterBlocked !== tickBeforeBlocked) throw new Error('pulse mutated while provider disabled');
+    await click('#ss-wp-oc-recover');
+    await waitFor(`!document.querySelector('#ss-wp-oc-error')`, 'provider recovered');
+
+    // Reset graph cleanly for subsequent tests in the serial e2e run
+    await click('#oc-btn-reset');
+    await waitFor(`document.querySelector('#oc-tick-lbl')?.textContent.includes('tick=0')`, 'oc-lab reset');
   },
   async conditional_iceberg() {
     const action = body => api('POST', '/api/studio/action', body);
@@ -1394,7 +1504,9 @@ const VIEWS = {
   },
   async local_time(){
     await api('POST','/api/projects/import',{id:'clock_test',name:'局部时间'});
-    await api('POST','/api/studio/action',{op:'launch_gamelet',type:'wits_duel',title:'待决协商'});
+    const st=await api('GET','/api/studio/state');
+    await api('POST','/api/studio/action',{op:'launch_gamelet',type:'wits_duel',title:'待决协商',
+      projectId:st.projectId,epoch:st.epoch,expectedRev:st.studioRev,commandId:'e2e-local-time-launch-1'});
     const before=await api('GET','/api/studio/state');
     if(!before.activeGamelet)throw Error('missing pending game');
     await send('Page.navigate',{url:`${base}/`});
@@ -1604,6 +1716,10 @@ const VIEWS = {
     const {verifyAdaptation}=await import('./experience_journey.mjs');
     await verifyAdaptation({api,ev,click,send,waitFor,base},'就说到这里','温迪');
   },
+  async backbone_framework(){
+    const {verifyBackboneFramework}=await import('./backbone_framework_journey.mjs');
+    await verifyBackboneFramework({api,ev,click,send,waitFor,base,openView,dismissSplash});
+  },
   async framework_commands(){
     const {verifyFrameworkCommands}=await import('./framework_commands_journey.mjs');
     await verifyFrameworkCommands({api,ev,click,send,waitFor,base,openView,dismissSplash});
@@ -1677,6 +1793,10 @@ const VIEWS = {
     const {verifyExperience}=await import('./experience_journey.mjs');
     await verifyExperience({api,ev,click,send,waitFor,base});
   },
+  async gamelet_provenance(){
+    const {verifyGameletProvenanceJourney}=await import('./gamelet_provenance_journey.mjs');
+    await verifyGameletProvenanceJourney({api,ev,click,send,waitFor,base,openView,dismissSplash});
+  },
 };
 
 // A focused run has a fresh database and cannot overwrite the full-suite receipt.
@@ -1745,6 +1865,10 @@ try {
     }
   };
   await send('Runtime.enable'); await send('Network.enable'); await send('Page.enable');
+  if (viewportOverride) {
+    await send('Emulation.setDeviceMetricsOverride', viewportOverride);
+    console.log(`UI_VIEWPORT ${viewportOverride.width}x${viewportOverride.height} mobile=${viewportOverride.mobile} dpr=${viewportOverride.deviceScaleFactor}`);
+  }
   // A fresh Edge profile can block its first synchronous storage read for tens of seconds.
   // Check isolation on a non-UI document; never seed app state or extend case deadlines.
   const profileStart = performance.now();

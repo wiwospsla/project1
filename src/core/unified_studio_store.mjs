@@ -66,6 +66,17 @@ import {
 } from './plugin_slots.mjs';
 import { createEmptyCube, CUBE_WATER_ZH, CUBE_FORM_ZH } from './cube_architecture.mjs';
 import { listAllSlots, VM_OP_CATALOG, LAYER_ZH, DECAY_MODE_ZH, TRIGGER_ZH, GAMELET_ZH } from './slot_registry.mjs';
+import { projectStudioBackbone } from './studio_backbone_adapter.mjs';
+import {
+  listActivitySpecs,
+  discoverActivities,
+  upsertActivitySpec,
+  transitionActivityInstance,
+  commitActivityPlan,
+  verifyActivityGameletGuards,
+  appendActivityTimelineEntry,
+  TRUSTED_RESOLUTION_PROVIDERS,
+} from './activity_engine.mjs';
 
 const DEFAULT_SLOT_HUB = createDefaultSlotHub();
 
@@ -119,6 +130,110 @@ export function createEmptyStudioState() {
   };
 }
 
+export function projectGameletEvent(state, ev) {
+  const st = state && state.schema === 'p1.studio_state.v1' ? state : createEmptyStudioState();
+  if (!ev || typeof ev !== 'object') return null;
+  const hasSecretText = (text) => {
+    if (typeof text !== 'string' || !text) return false;
+    return Object.values(st.actors || {}).some(a =>
+      a?.beliefs?.disclosure?.some(r => r && r.scope !== 'public' && r.text && text.includes(r.text))
+    );
+  };
+  const evScene = st.scenes?.[ev.sceneId];
+  const traceExists = Boolean(
+    ev.sceneId && ev.traceId && Array.isArray(evScene?.traces) && evScene.traces.some(t => t && t.id === ev.traceId),
+  );
+  const publicText = typeof ev.publicText === 'string' && ev.publicText.trim() ? ev.publicText.trim() : '';
+  const hasSecret = hasSecretText(publicText);
+  const isPublic = ev.visibility === 'public' && evScene?.visibility === 'public';
+  let canSave = true;
+  let blockCode = '';
+  let blockReason = '';
+  if (!ev.actorId || !st.actors?.[ev.actorId]) {
+    canSave = false;
+    blockCode = 'ACTOR_MISSING';
+    blockReason = '无绑定角色事件，无法从角色上下文另存';
+  } else if (!ev.id || !Number.isSafeInteger(ev.version) || ev.version < 1) {
+    canSave = false;
+    blockCode = 'INVALID_SOURCE_REF';
+    blockReason = '事件来源标识或版本无效';
+  } else if (ev.preset && ev.preset !== (st.preset || 'windblume')) {
+    canSave = false;
+    blockCode = 'SOURCE_SCOPE_MISMATCH';
+    blockReason = '事件所属剧本与当前工作台不一致';
+  } else if (hasSecret) {
+    canSave = false;
+    blockCode = 'SOURCE_CONTAINS_SECRET';
+    blockReason = '正文包含非公开/私密内容，已禁止另存为公开作品';
+  } else if (!isPublic) {
+    canSave = false;
+    blockCode = 'SOURCE_NOT_PUBLIC';
+    blockReason = evScene?.visibility && evScene.visibility !== 'public'
+      ? `场景为${evScene.visibility === 'private' ? '私密' : '半私密'}，非 public 事件不可另存为公开独立作品`
+      : '事件为角色私密记录（非 public），不可另存为公开独立作品';
+  } else if (!publicText) {
+    canSave = false;
+    blockCode = 'SOURCE_TEXT_EMPTY';
+    blockReason = '事件没有获准的公开片段正文';
+  } else if (!traceExists) {
+    canSave = false;
+    blockCode = 'SOURCE_TRACE_MISSING';
+    blockReason = '对应的场景痕迹来源已缺失或被删除，无法新建绑定作品（旧作品不受影响）';
+  }
+  return {
+    id: ev.id,
+    version: ev.version,
+    kind: ev.kind || 'gamelet_result',
+    ...(ev.activityId ? { activityId: ev.activityId } : {}),
+    ...(ev.activityKind ? { activityKind: ev.activityKind } : {}),
+    ...(ev.actionId ? { actionId: ev.actionId } : {}),
+    ...(ev.activityInstanceId ? { activityInstanceId: ev.activityInstanceId } : {}),
+    ...(ev.partnerId !== undefined ? { partnerId: ev.partnerId } : {}),
+    actorId: ev.actorId || null,
+    witness: ev.witness || null,
+    instanceId: ev.instanceId || null,
+    sceneId: ev.sceneId || null,
+    sceneName: evScene?.name || ev.sceneId || '',
+    sceneVisibility: evScene?.visibility || 'unknown',
+    traceId: ev.traceId || null,
+    traceExists,
+    preset: ev.preset || st.preset || 'windblume',
+    tick: ev.tick ?? 0,
+    title: ev.title || '',
+    summary: ev.summary || publicText,
+    gameletType: ev.gameletType || '',
+    publicText,
+    visibility: ev.visibility || 'actor-private',
+    canSave,
+    blockCode,
+    blockReason,
+  };
+}
+
+export function projectGameletEvents(state) {
+  const st = state && state.schema === 'p1.studio_state.v1' ? state : createEmptyStudioState();
+  const rawGameletEvents = [];
+  const seenGameletIds = new Set();
+  for (const ev of (Array.isArray(st.gameletEvents) ? st.gameletEvents : [])) {
+    if (ev?.id && !seenGameletIds.has(`${ev.id}@${ev.version}`)) {
+      seenGameletIds.add(`${ev.id}@${ev.version}`);
+      rawGameletEvents.push(ev);
+    }
+  }
+  for (const actor of Object.values(st.actors || {})) {
+    const list = Array.isArray(actor?.life?.gameletResult)
+      ? actor.life.gameletResult
+      : (actor?.life?.gameletResult ? [actor.life.gameletResult] : []);
+    for (const ev of list) {
+      if (ev?.id && !seenGameletIds.has(`${ev.id}@${ev.version}`)) {
+        seenGameletIds.add(`${ev.id}@${ev.version}`);
+        rawGameletEvents.push(ev);
+      }
+    }
+  }
+  return rawGameletEvents.map((ev) => projectGameletEvent(st, ev)).filter(Boolean);
+}
+
 export function buildStudioSnapshot(state) {
   const st = state && state.schema === 'p1.studio_state.v1' ? state : createEmptyStudioState();
   const actorsArr = Object.values(st.actors || {});
@@ -134,12 +249,23 @@ export function buildStudioSnapshot(state) {
   const vibe = describeVibeFromState({ actor: activeActor, scene: activeScene });
   const inFlight = activeScene ? listInFlightSignals(activeScene.dynamics).map((s) => ({ ...s, scope: 'scene' })) : [];
   const actorInFlight = activeActor ? listInFlightSignals(activeActor.dynamics).map((s) => ({ ...s, scope: 'actor' })) : [];
+  const gameletEvents = projectGameletEvents(st);
   return {
     ok: true,
     schema: st.schema,
+    preset: st.preset || 'windblume',
+    backbone: projectStudioBackbone(st, { actorId:st.activeGamelet ? st.activeGamelet.actorId : st.activeActorId }),
     tick: st.tick || 0,
     activeActorId: activeActor?.id || '',
     activeSceneId: activeScene?.id || '',
+    gameletEvents,
+    activityCatalog: listActivitySpecs(st).map(({ id, version, kind, title, summary, resolution, visibility, tags, authored }) =>
+      ({ id, version, kind, title, summary, resolution, visibility, tags, authored })),
+    activityDiscovery: activeActor && activeScene
+      ? discoverActivities(st, { actorId: activeActor.id, sceneId: activeScene.id, observer: 'player', slot: st.slot || 'default' })
+      : null,
+    activityStoryInputs: Array.isArray(st.activityStoryInputs) ? st.activityStoryInputs.slice(-32) : [],
+    activityProviders: Object.values(TRUSTED_RESOLUTION_PROVIDERS),
     actors: actorsArr.map((a) => ({
       id: a.id, name: a.name, archetype: a.archetype, defense: a.defense,
       memoryCount: a.memories.length, relations: a.relations,
@@ -151,6 +277,7 @@ export function buildStudioSnapshot(state) {
       },
       memories: a.memories,
       beliefs: a.beliefs, heard: a.heard || [],
+      gameletResults: gameletEvents.filter(ev => ev.actorId === a.id),
     })),
     scenes: scenesArr.map((sc) => ({
       id: sc.id, name: sc.name, visibility: sc.visibility, occupants: sc.occupants,
@@ -527,7 +654,15 @@ export function applyStudioAction(state, body = {}, ocGraph = null) {
       defense: String(body.defense || '沉默核对事实后再表态').slice(0, 100),
     });
     const actor = { ...card, independent: true };
-    return { ok: true, state: { ...cur, actors: { ...cur.actors, [id]: actor }, activeActorId: id } };
+    let nextScenes = cur.scenes;
+    if (body.sceneId && cur.scenes[body.sceneId]) {
+      const targetScene = cur.scenes[body.sceneId];
+      const occ = Array.isArray(targetScene.occupants) ? targetScene.occupants : [];
+      if (!occ.includes(id)) {
+        nextScenes = { ...cur.scenes, [body.sceneId]: { ...targetScene, occupants: [...occ, id] } };
+      }
+    }
+    return { ok: true, state: { ...cur, actors: { ...cur.actors, [id]: actor }, scenes: nextScenes, activeActorId: id } };
   }
   if (op === 'create_scene') {
     const id = String(body.id || `sc_${Object.keys(cur.scenes).length + 1}`).replace(/[^a-z0-9_]/gi, '_');
@@ -717,31 +852,173 @@ export function applyStudioAction(state, body = {}, ocGraph = null) {
   if (op === 'step_gamelet') {
     const g = cur.activeGamelet;
     if (!g) return { ok: false, code: 'NO_ACTIVE_GAMELET' };
+    if (body.instanceId !== undefined && body.instanceId !== (g.instanceId ?? null)) {
+      return { ok: false, code: 'STALE_GAMELET' };
+    }
     const boundId = g.actorId ?? null;
     const actor = boundId ? cur.actors[boundId] : null;
     if (boundId && !actor) return { ok: false, code: 'GAMELET_ACTOR_MISSING' };
     if (g.settled) return { ok: false, code: 'GAMELET_SETTLED' };
+    const sceneIdBound = g.sceneId ?? null;
+    const scene = sceneIdBound ? cur.scenes[sceneIdBound] : null;
+    if (sceneIdBound && !scene) return { ok: false, code: 'GAMELET_SCENE_MISSING' };
+    // Enforce live consent/permission/scope guards before every write for activity-bridged gamelets.
+    if (g.activityContext) {
+      const guard = verifyActivityGameletGuards(cur, g, { worldSim: body.worldSim || null });
+      if (!guard.ok) return guard;
+    }
     const oc = actor && ocGraph?.nodes?.find(n => n.kind === 'oc' && n.id === actorBinding(actor));
     const rival = actor && oc ? { ...actor, riskPreference: oc.values?.selfProtect } : actor;
     const r = g.type === 'wits_duel' ? stepWitsDuel(g, body, rival)
       : (g.type === 'beat_tension' ? stepBeatTension(g, body)
         : (g.type === 'tactical_duel' ? stepTacticalDuelGamelet(g, body) : stepClocksGamelet(g, body)));
     if (!r.ok) return r;
-    const applied = actor ? applyGameletVectorToActor(actor, r.costVector, { reason: g.type }) : null;
-    const scene = g.sceneId && cur.scenes[g.sceneId];
+    const applied = actor ? applyGameletVectorToActor(actor, r.costVector, {
+      partnerId: g.partnerId || g.activityContext?.partnerId || 'player',
+      reason: g.type,
+    }) : null;
+    const preset = cur.preset || 'windblume';
+    const eventTick = cur.tick || 0;
+    const settledText = `${g.title} · ${r.summary}`;
+    const actCtx = g.activityContext || null;
     const aftermath = r.gamelet.settled && scene && applyAuthoringOp(cur, 'add_trace', {
-      kind: 'gamelet_outcome', text: `${g.title} · ${r.summary}`, linkedActorId: boundId,
-    }, { actorId: boundId, sceneId: g.sceneId });
+      kind: actCtx ? 'activity_outcome' : 'gamelet_outcome',
+      text: settledText,
+      linkedActorId: boundId,
+      visibility: actCtx ? actCtx.visibility : undefined,
+    }, { actorId: boundId, sceneId: sceneIdBound });
+    if (r.gamelet.settled && scene && !aftermath?.ok) {
+      return aftermath || { ok: false, code: 'TRACE_WRITE_FAILED' };
+    }
+    const traceId = aftermath?.state?.lastResult?.traceId ?? null;
+    const actorWitness = actor ? actorBinding(actor) : null;
+    const eventVersion = 1;
+    const eventId = r.gamelet.settled && g.instanceId ? `evt_gamelet_${g.instanceId}_v${eventVersion}` : null;
+    const publicText = settledText;
+    const hasSecretDisclosure = (text) => {
+      if (typeof text !== 'string' || !text) return false;
+      return Object.values(cur.actors || {}).some(a =>
+        Array.isArray(a?.beliefs?.disclosure) &&
+        a.beliefs.disclosure.some(r => r && r.scope !== 'public' && r.text && text.includes(r.text))
+      );
+    };
+    const canPublish = Boolean(
+      scene && scene.visibility === 'public'
+      && (!actCtx || actCtx.visibility === 'public')
+      && !hasSecretDisclosure(publicText)
+    );
+    const eventVisibility = canPublish
+      ? 'public'
+      : (actCtx?.visibility === 'witness-only' ? 'witness-only' : 'actor-private');
+    const gameletEvent = r.gamelet.settled && actor && actorWitness && eventId ? {
+      id: eventId,
+      version: eventVersion,
+      kind: 'gamelet_result',
+      ...(actCtx ? {
+        activityId: actCtx.activityId,
+        activityKind: actCtx.activityKind,
+        actionId: actCtx.actionId,
+        activityInstanceId: actCtx.activityInstanceId,
+        partnerId: actCtx.partnerId || null,
+      } : {}),
+      actorId: boundId,
+      witness: actorWitness,
+      instanceId: g.instanceId,
+      sceneId: sceneIdBound,
+      preset,
+      tick: eventTick,
+      summary: r.summary,
+      title: g.title,
+      gameletType: g.type,
+      publicText: hasSecretDisclosure(publicText) || eventVisibility === 'public' ? publicText : '',
+      visibility: eventVisibility,
+      traceId,
+    } : null;
+    let nextActor = applied ? applied.actor : actor;
+    if (gameletEvent && nextActor) {
+      const priorEvents = Array.isArray(nextActor.life?.gameletResult)
+        ? nextActor.life.gameletResult
+        : (nextActor.life?.gameletResult ? [nextActor.life.gameletResult] : []);
+      nextActor = {
+        ...nextActor,
+        life: {
+          ...nextActor.life,
+          gameletResult: [...priorEvents.filter(e => e?.id !== gameletEvent.id), gameletEvent],
+          timeline: appendActivityTimelineEntry(nextActor, {
+            id: `tl_${gameletEvent.id}`,
+            tick: eventTick,
+            text: eventVisibility === 'public' ? settledText : `${g.title}（受限对局记录）`,
+            kind: 'gamelet_result',
+            sceneId: sceneIdBound,
+            sceneName: scene?.name || null,
+            branch: preset,
+            witness: actorWitness,
+            visibility: eventVisibility === 'public' ? 'public' : 'private',
+            tags: ['gamelet', g.type, ...(actCtx ? ['activity', actCtx.activityId] : [])],
+            eventId: gameletEvent.id,
+            instanceId: g.instanceId,
+          }),
+        },
+      };
+    }
+    const nextGameletEvents = gameletEvent
+      ? [...(Array.isArray(cur.gameletEvents) ? cur.gameletEvents : []).filter(e => e?.id !== gameletEvent.id), gameletEvent]
+      : (cur.gameletEvents || []);
+    // If this gamelet was launched from an activity instance, settle that activity instance once as well.
+    let nextActivityInstances = cur.activityInstances;
+    let nextStoryInputs = cur.activityStoryInputs;
+    if (gameletEvent && actCtx?.activityInstanceId && Array.isArray(cur.activityInstances)) {
+      nextActivityInstances = cur.activityInstances.map((inst) => (
+        inst && inst.instanceId === actCtx.activityInstanceId
+          ? {
+            ...inst,
+            status: 'settled',
+            round: r.gamelet.round || inst.round || 1,
+            updatedTick: eventTick,
+            note: r.summary,
+            visibility: eventVisibility,
+            settledEventId: gameletEvent.id,
+            gameletInstanceId: g.instanceId,
+          }
+          : inst
+      ));
+      if (eventVisibility === 'public') {
+        const priorSi = Array.isArray(cur.activityStoryInputs) ? cur.activityStoryInputs : [];
+        const siId = `si_${actCtx.activityInstanceId}_g_${g.instanceId}`;
+        if (!priorSi.some((row) => row?.id === siId || row?.eventId === gameletEvent.id)) {
+          nextStoryInputs = [
+            ...priorSi,
+            {
+              id: siId,
+              eventId: gameletEvent.id,
+              version: gameletEvent.version,
+              actorId: boundId,
+              sceneId: sceneIdBound,
+              tick: eventTick,
+              title: g.title,
+              summary: settledText,
+              traceId,
+              visibility: 'public',
+            },
+          ].slice(-64);
+        }
+      }
+    }
     return {
       ok: true,
       step: r,
       state: {
         ...cur,
         activeGamelet: { ...r.gamelet, actorId: boundId },
-        actors: applied ? { ...cur.actors, [boundId]: applied.actor } : cur.actors,
+        actors: nextActor ? { ...cur.actors, [boundId]: nextActor } : cur.actors,
         scenes: aftermath?.state?.scenes ?? cur.scenes,
+        ...(gameletEvent ? { gameletEvents: nextGameletEvents } : {}),
+        ...(nextActivityInstances !== cur.activityInstances ? { activityInstances: nextActivityInstances } : {}),
+        ...(nextStoryInputs !== cur.activityStoryInputs ? { activityStoryInputs: nextStoryInputs } : {}),
         lastResult: { kind: 'gamelet_step', summary: r.summary, costVector: r.costVector,
-          traceId: aftermath?.state?.lastResult?.traceId ?? null, sceneId: g.sceneId ?? null, actorId: boundId },
+          traceId, sceneId: sceneIdBound, actorId: boundId,
+          partnerId: g.partnerId || actCtx?.partnerId || null,
+          ...(gameletEvent ? { eventId: gameletEvent.id, eventVersion: gameletEvent.version } : {}) },
       },
     };
   }
@@ -807,6 +1084,99 @@ export function applyStudioAction(state, body = {}, ocGraph = null) {
     };
   }
   if (op === 'apply_recipe') return applyRecipeTemplate(cur, String(body.recipeId || '').trim(), actorId);
+  if (op === 'activity_upsert_spec') {
+    const r = upsertActivitySpec(cur, body.spec || body);
+    return r;
+  }
+  if (op === 'activity_set_consent') {
+    const actor = cur.actors[actorId];
+    if (!actor) return { ok: false, code: 'UNKNOWN_ACTOR' };
+    const actionKey = String(body.action || '').trim();
+    if (!actionKey) return { ok: false, code: 'INVALID_CONSENT_ACTION' };
+    const status = body.status === true || body.status === 'granted' || body.status === 'consented'
+      ? 'granted'
+      : (body.status === false || body.status === 'revoked' || body.status === 'refused' ? 'revoked' : 'unset');
+    const prevConsents = actor.consents && typeof actor.consents === 'object' ? actor.consents : {};
+    const nextConsents = { ...prevConsents };
+    if (status === 'unset') delete nextConsents[actionKey];
+    else nextConsents[actionKey] = status;
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        actors: { ...cur.actors, [actor.id]: { ...actor, consents: nextConsents } },
+        lastResult: { kind: 'activity_consent_updated', actorId: actor.id, action: actionKey, status },
+      },
+    };
+  }
+  if (op === 'activity_set_permission') {
+    const actor = cur.actors[actorId];
+    if (!actor) return { ok: false, code: 'UNKNOWN_ACTOR' };
+    const actionKey = String(body.action || '').trim();
+    if (!actionKey) return { ok: false, code: 'INVALID_PERMISSION_ACTION' };
+    const value = body.status === 'permit' || body.status === true
+      ? 'permit'
+      : (body.status === 'forbid' || body.status === 'revoked' ? 'revoked'
+        : (body.status === 'conflict' ? 'conflict' : 'unset'));
+    const prevPerms = actor.permissions && typeof actor.permissions === 'object' ? actor.permissions : {};
+    const nextPerms = { ...prevPerms };
+    if (value === 'unset') delete nextPerms[actionKey];
+    else nextPerms[actionKey] = value;
+    return {
+      ok: true,
+      state: {
+        ...cur,
+        actors: { ...cur.actors, [actor.id]: { ...actor, permissions: nextPerms } },
+        lastResult: { kind: 'activity_permission_updated', actorId: actor.id, action: actionKey, status: value },
+      },
+    };
+  }
+  if (['activity_start', 'activity_suspend', 'activity_resume', 'activity_decline'].includes(op)) {
+    return transitionActivityInstance(cur, {
+      op,
+      instanceId: body.instanceId || null,
+      activityId: body.activityId || null,
+      actorId,
+      sceneId,
+      note: body.note || '',
+    });
+  }
+  if (op === 'activity_commit') {
+    const r = commitActivityPlan(cur, {
+      plan: body.plan,
+      projectId: body.projectId || cur.projectId || 'default',
+      epoch: body.epoch || 'initial',
+      expectedRev: body.expectedRev ?? cur.studioRev ?? 0,
+      worldSim: body.worldSim || null,
+    });
+    if (!r.ok || !r.gameletLaunch) return r;
+    // Bridge activity offer directly into the single-authority gamelet scheduler in the same transaction.
+    const gate = resolveCapability(r.state, 'gamelet.moves');
+    if (!gate.ok) return gate;
+    const gl = r.gameletLaunch;
+    const scheduled = scheduleGamelets(r.state, [gl], gl.actorId, gl.sceneId, true);
+    const launchedId = scheduled.activeGamelet?.instanceId || null;
+    const linkedInstances = Array.isArray(r.state.activityInstances)
+      ? r.state.activityInstances.map((inst) => (
+        inst && inst.instanceId === r.instance?.instanceId
+          ? { ...inst, gameletInstanceId: launchedId }
+          : inst
+      ))
+      : r.state.activityInstances;
+    return {
+      ...r,
+      gameletInstanceId: launchedId,
+      state: {
+        ...r.state,
+        ...scheduled,
+        activityInstances: linkedInstances,
+        lastResult: {
+          ...r.state.lastResult,
+          gameletInstanceId: launchedId,
+        },
+      },
+    };
+  }
   const authored = applyAuthoringOp(cur, op, body, { actorId, sceneId });
   if (authored) return authored;
   const slotted = applySlotOp(cur, op, body, { actorId, sceneId });

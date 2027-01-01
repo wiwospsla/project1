@@ -15,7 +15,7 @@
   <main>
     <section class="hero" aria-labelledby="title">
       <div class="dial" aria-hidden="true"><span>XII</span><span>IX</span><span>III</span></div>
-      <img src="/awei.png" alt="修钟师" fetchpriority="high">
+      <img src="/awei.png" alt="修钟师" loading="lazy" decoding="async">
       <div class="intro">
         <div class="kicker">✦　第一段戏　 /　 01</div>
         <h1 id="title">第十一响之后</h1>
@@ -24,9 +24,21 @@
         <small>独立示例，不会覆盖已有作品</small>
       </div>
     </section>
-    <section class="desk" aria-label="继续创作">
-      <a class="resume" href="/"><span>当前世界 · 主舞台</span><strong id="world">进入主舞台</strong><small id="scene">选择行动，推进故事</small></a>
-      <a class="resume" href="/director"><span>我的作品 · 剧本分镜</span><strong id="work">打开分镜台</strong><small id="shots">写下对白，排演镜头</small></a>
+    <section class="desk" aria-label="开始创作">
+      <a class="resume" href="/?studioCat=play"><span>待一会儿 · 沉浸体验</span><strong id="world">进入主舞台</strong><small id="scene">和角色说说话，推进故事</small></a>
+      <a class="resume" href="/oc-gallery"><span>建个人物 · 独立档案</span><strong>打开人物馆</strong><small>新建或查看角色与今日生活</small></a>
+      <a class="resume" href="/director"><span>做一段戏 · 剧本分镜</span><strong id="work">打开分镜台</strong><small id="shots">写下对白，排演镜头</small></a>
+    </section>
+    <nav class="quick-links" aria-label="快捷入口">
+      <a href="/story-map">故事图（可编辑关系网） ↗</a>
+      <a href="/?studioCat=play">继续人物互动 ↗</a>
+    </nav>
+    <section class="backup-strip" aria-label="本机私有备份与隔离恢复">
+      <div>
+        <strong id="backup-title">私有全量备份</strong>
+        <small id="backup-status">正在读取本机备份状态…</small>
+      </div>
+      <a class="backup-link" href="/?studioCat=assets_audit">打开备份与恢复 ↗</a>
     </section>
     <section aria-labelledby="cast">
       <div class="heading"><h2 id="cast">快速找角色</h2><a href="/oc-gallery">前往人物馆 ↗</a></div>

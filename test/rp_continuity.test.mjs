@@ -35,7 +35,19 @@ async function session(t) {
   };
   const turn = action => api('rp/turn', { action, offline: true, delta: { tension: 4 } });
   const undoStatus = async () => (await fetch(url + 'rp/undo', { method: 'POST', body: '{}' })).json();
-  return { api, turn, restart, undoStatus, dbPath: join(dir, 'data/db.sqlite') };
+  let gameSeq = 0;
+  const gameApi = async (body) => {
+    const s = await api('studio/state');
+    return api('studio/action', {
+      projectId: s.projectId,
+      epoch: s.epoch,
+      expectedRev: s.studioRev,
+      commandId: `cont-${++gameSeq}`,
+      ...(body.op === 'step_gamelet' ? { instanceId: s.activeGamelet?.instanceId ?? null } : {}),
+      ...body,
+    });
+  };
+  return { api, gameApi, turn, restart, undoStatus, dbPath: join(dir, 'data/db.sqlite') };
 }
 
 test('undo cannot overwrite subsequent edits and scene/frame slots can be released', async t => {
@@ -90,9 +102,9 @@ test('legacy saves restore preset, retain studio, and preserve absolute index fr
 });
 
 test('duel actor, prior, regret and consequences replay identically after restart and load', async t => {
-  const { api, restart } = await session(t);
-  const step = playerMove => api('studio/action', { op: 'step_gamelet', playerMove });
-  await api('studio/action', { op: 'launch_gamelet', type: 'wits_duel' });
+  const { api, gameApi, restart } = await session(t);
+  const step = playerMove => gameApi({ op: 'step_gamelet', playerMove });
+  await gameApi({ op: 'launch_gamelet', type: 'wits_duel' });
   await step('press');
   const second = await step('reframe');
   assert.equal(second.activeGamelet.lastExchange.prior.press, 0.4);
@@ -129,8 +141,8 @@ test('a partially fired iceberg resumes after restart and load without repeating
 });
 
 test('two icebergs queue behind the live duel and survive save, restart and load', async t => {
-  const { api, restart } = await session(t);
-  const act = body => api('studio/action', body);
+  const { api, gameApi, restart } = await session(t);
+  const act = body => ['launch_gamelet', 'step_gamelet', 'resume_gamelet'].includes(body?.op) ? gameApi(body) : api('studio/action', body);
   await act({ op: 'launch_gamelet', type: 'wits_duel', title: '原局' });
   const first = await act({ op: 'step_gamelet', playerMove: 'guard' });
   for (const id of ['a', 'b']) {

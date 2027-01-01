@@ -6,6 +6,23 @@ import { lifeWorld, lifeSnapshot } from '../../core/life.mjs';
 import { mediaKey } from '../../core/subject_index.mjs';
 import { recordHistoryStep } from '../../core/sharded_history.mjs';
 import { uploadAsset } from './asset_routes.mjs';
+import { checkTurn, persistReceipt } from './turn_receipts.mjs';
+import { WORLD_MODULE_VERSION } from '../../core/world_sim_plus.mjs';
+import { STORY_PROCESS_MODULE_VERSION, STORY_PROVIDER_ID } from '../../core/story_process.mjs';
+import { ensurePluginRegistry } from '../../core/plugin_host.mjs';
+import {
+  PROVIDER_KEYS,
+  LEGACY_DISABLED_KEYS,
+  resolveCanonicalProviderState,
+  buildLifeProviderStatus,
+} from '../../core/module_runtime.mjs';
+import { readOcGraphReadOnly, readLifeOcProviderInfo } from './life_routes.mjs';
+
+const WORLD_DEFAULT_PROVIDER = { enabled: true, version: WORLD_MODULE_VERSION, providerId: 'studio.world', label: '内置世界沙盘引擎' };
+const STORY_DEFAULT_PROVIDER = {
+  enabled: true, version: STORY_PROCESS_MODULE_VERSION, providerId: STORY_PROVIDER_ID, label: '内置故事图谱与编排引擎',
+};
+const STORY_PLUGIN_ID = 'core_story_workbench';
 
 const text = (v,n=2000) => typeof v === 'string' ? v.trim().slice(0,n) : '';
 const clamp = (v,min,max,fallback) => Number.isFinite(v) ? Math.max(min,Math.min(max,v)) : fallback;
@@ -23,13 +40,37 @@ export async function handleGallery({method,request,response,ctx}) {
   const binding = a => mediaKey(preset,slotOf(a),'image','default');
   function view(state) {
     const world=lifeWorld(state,rp);
-    const snap = lifeSnapshot(world,rp,ctx.getKv('world_sim_plus_state'));
+    const reg = ensurePluginRegistry(state);
+    const plugin = reg.plugins?.[STORY_PLUGIN_ID];
+    const worldState = resolveCanonicalProviderState({
+      canonical: ctx.getKv(PROVIDER_KEYS.world),
+      legacyDisabled: ctx.getKv(LEGACY_DISABLED_KEYS.world),
+      defaults: WORLD_DEFAULT_PROVIDER,
+    });
+    const storyState = resolveCanonicalProviderState({
+      canonical: ctx.getKv(PROVIDER_KEYS.story),
+      pluginEnabled: plugin ? plugin.enabled !== false : undefined,
+      legacyDisabled: ctx.getKv(LEGACY_DISABLED_KEYS.story),
+      defaults: STORY_DEFAULT_PROVIDER,
+    });
+    const pInfo = buildLifeProviderStatus(worldState, storyState, WORLD_MODULE_VERSION, STORY_PROCESS_MODULE_VERSION);
+    const { ocState, ocProviderDetails } = readLifeOcProviderInfo(ctx.getKv);
+    const mergedProviders = { ...pInfo.providers, oc: ocProviderDetails.status };
+    const mergedProviderDetails = { ...pInfo.providerDetails, oc: ocProviderDetails };
+    const { worldDisabled, storyDisabled } = pInfo;
+    const ocGraph = readOcGraphReadOnly(ctx.getKv, rp?.preset || state?.preset || 'windblume');
+    const snap = lifeSnapshot(world,rp,worldDisabled ? null : ctx.getKv('world_sim_plus_state'),{
+      worldDisabled,
+      storyDisabled,
+      ocGraph,
+      ocProviderState: ocState,
+    });
     const places=Object.values(world.scenes).map(({id,name})=>({id,name}));
     const actors = snap.actors.map(a => {
       const record = library[identity(a)] || {};
       const active = state.cube?.mediaBindings?.[binding(a)];
       const portrait = active?.url || ctx.getAssetSlots()[slotOf(a)]?.url || '';
-      return {...a,profile:record.profile || {},looks:record.looks || [],rev:record.rev || 0,
+      return {...a,providers:{...mergedProviders},profile:record.profile || {},looks:record.looks || [],rev:record.rev || 0,
         originalPortrait:active?.original?.url || (!active?.lookId && portrait) || ctx.getAssetSlots()[slotOf(a)]?.url || '',
         portrait,activeLookId:active?.lookId || '',profileHistory:record.profileHistory || []};
     });
@@ -40,7 +81,9 @@ export async function handleGallery({method,request,response,ctx}) {
         activeLookId:'',portrait:entry.looks?.[0]?.url || '',rev:entry.rev});
     }
     const clock=ctx.getKv('life_clock')||{enabled:false,intervalMs:30000};
-    return {...snap,actors,places,clock,studioRev:ctx.getKv('unified_studio_state')?.studioRev||0,
+    return {
+      ...snap, providers: mergedProviders, providerDetails: mergedProviderDetails,
+      actors, places, clock, studioRev: ctx.getKv('unified_studio_state')?.studioRev || 0,
       epoch:ctx.getKv('rp_run_epoch')||'initial',
       projectId:ctx.getKv('rp_projects_index')?.activeId || 'default'};
   }
@@ -59,14 +102,37 @@ export async function handleGallery({method,request,response,ctx}) {
     const name = text(body.name,64);
     if (!name) return fail('EMPTY_NAME','请填写角色名');
     const id = 'oc_'+randomUUID().replaceAll('-','');
-    const card = {...createActorCard({id,name}),independent:true,linkedOcId:null};
+    const role = text(body.role, 40);
+    const branch = text(body.branch, 48) || preset;
+    const card = {
+      ...createActorCard({ id, name, archetype: role }),
+      independent: true,
+      linkedOcId: null,
+      life: { branch, scheduleTasks: [], timeline: [], log: [] },
+    };
     const next = {...st,actors:{...st.actors,[id]:card}};
-    ctx.transaction(()=>{
-      library[identity(card)] = {base:{id,name},preset,rev:0};
-      ctx.setKv('oc_gallery_v1',library);
-      commit(next);
-    });
-    return send(200,{...view(next),createdId:id});
+    let initialLooks = [];
+    const finishCreate = () => {
+      ctx.transaction(()=>{
+        library[identity(card)] = {base:{id,name,role},preset,rev:0,looks:initialLooks,profile:{}};
+        ctx.setKv('oc_gallery_v1',library);
+        commit(next);
+      });
+      return send(200,{...view(next),createdId:id});
+    };
+    if (typeof body.dataUrl === 'string' && /^data:image\/(png|jpeg|webp|gif);base64,/.test(body.dataUrl)) {
+      const slot = slotOf(card);
+      let uploaded = false;
+      uploadAsset(ctx, response, { slot, filename: body.filename || `${name}.png`, dataUrl: body.dataUrl }, asset => {
+        uploaded = true;
+        const lookId = randomUUID();
+        initialLooks = [{ ...asset, id: lookId, label: text(body.label, 80) || '初始立绘', category: 'avatar', x: 0, y: 0, zoom: 1 }];
+        const mediaBindings = { ...(next.cube?.mediaBindings || {}), [binding(card)]: { ...initialLooks[0], lookId } };
+        next.cube = { ...(next.cube || {}), mediaBindings };
+      });
+      if (!uploaded) return;
+    }
+    return finishCreate();
   }
   const actor = view(st).actors.find(a=>a.id===body.actorId);
   if (!actor) return fail('ACTOR_NOT_FOUND','找不到该角色',404);
@@ -120,4 +186,96 @@ export async function handleGallery({method,request,response,ctx}) {
     ctx.transaction(()=>{save();commit(next);});
   } else return fail('UNKNOWN_OP','操作不存在');
   return send(200,view(next));
+}
+
+// Single-owner helper for Module 09+10 asset adoption into an OC gallery actor (adds version, preserves original).
+export function adoptAssetIntoGallery(ctx, {
+  actorId, preset, projectId, expectedRev, asset, label = '采用素材', category = '日常',
+  wear = true, commandId, epoch, requestFingerprintPayload = null,
+}) {
+  const rp = ctx.getKv('rp_mainline_state') || createRpWorldState();
+  const activePreset = rp.preset || 'windblume';
+  const activeProject = ctx.getKv('rp_projects_index')?.activeId || 'default';
+  if (preset !== activePreset || projectId !== activeProject) {
+    return { ok: false, status: 409, code: 'SCOPE_MISMATCH' };
+  }
+  if (typeof commandId !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(commandId)) {
+    return { ok: false, status: 400, code: 'INVALID_COMMAND_ID' };
+  }
+  if (typeof epoch !== 'string' || !epoch.trim()) {
+    return { ok: false, status: 400, code: 'INVALID_COMMAND' };
+  }
+  const library = ctx.getKv('oc_gallery_v1') || {};
+  const st = ctx.getKv('unified_studio_state') || createEmptyStudioState();
+  const world = lifeWorld(st, rp);
+  const slotOf = a => ctx.portraitSlotFor(a.linkedOcId || `card:${a.id}`, rp);
+  const identity = a => JSON.stringify([activePreset, slotOf(a)]);
+  const binding = a => mediaKey(activePreset, slotOf(a), 'image', 'default');
+
+  const actorCard = Object.values(world.actors || {}).find(a => a && a.id === actorId);
+  if (!actorCard) return { ok: false, status: 404, code: 'ACTOR_NOT_FOUND' };
+  const key = identity(actorCard);
+  const currentRecord = library[key] || {
+    base: { id: actorCard.id, name: actorCard.name }, preset: activePreset, rev: 0, looks: [], profile: {},
+  };
+  const currentRev = currentRecord.rev || 0;
+  const cmdPayload = requestFingerprintPayload && typeof requestFingerprintPayload === 'object'
+    ? { ...requestFingerprintPayload, commandId, projectId, epoch }
+    : {
+      op: 'adopt_gallery_asset', actorId, assetId: asset.assetId, url: asset.url,
+      label: text(label, 80) || '采用素材', category: text(category, 32) || '日常',
+      expectedRev, wear, commandId, projectId, epoch,
+    };
+  const command = checkTurn(ctx, projectId, cmdPayload, 'turn-receipt-v1');
+  if (command?.error) {
+    return { ok: false, status: command.error === 'INVALID_COMMAND_ID' ? 400 : 409, code: command.error };
+  }
+  if (command?.prior) {
+    const saved = ctx.getKv(JSON.stringify(['turn-receipt-v1', projectId, command.prior.commandId]), null);
+    const resp = saved?.response && typeof saved.response === 'object' ? saved.response : {};
+    return {
+      ok: true, status: 200, replayed: true, receipt: command.prior, actorId,
+      rev: resp.rev ?? command.prior.turn, lookId: resp.lookId, assetUrl: resp.assetUrl ?? asset.url,
+    };
+  }
+  if (currentRev !== expectedRev) {
+    return { ok: false, status: 409, code: 'STALE_GALLERY', currentRev };
+  }
+
+  const lookId = randomUUID();
+  const newLook = {
+    assetId: asset.assetId,
+    filename: asset.filename || asset.url,
+    mime: asset.mime || 'image/png',
+    url: asset.url,
+    id: lookId,
+    label: text(label, 80) || '采用素材',
+    category: text(category, 32) || '日常',
+    x: 0, y: 0, zoom: 1,
+  };
+  const nextRecord = { ...currentRecord, rev: currentRev + 1, looks: [...(currentRecord.looks || []), newLook] };
+  let nextState = st;
+  if (wear) {
+    const mediaBindings = { ...(st.cube?.mediaBindings || {}) };
+    const dest = binding(actorCard);
+    const before = mediaBindings[dest];
+    mediaBindings[dest] = { ...newLook, lookId, original: before?.lookId ? before.original : before };
+    nextState = { ...st, cube: { ...(st.cube || {}), mediaBindings }, studioRev: (st.studioRev || 0) + 1 };
+  }
+  let receipt;
+  ctx.transaction(() => {
+    library[key] = nextRecord;
+    ctx.setKv('oc_gallery_v1', library);
+    if (wear) {
+      const history = recordHistoryStep(ctx.getKv('unified_studio_history'), st, nextState, { label: 'gallery_adopt_asset' }).history;
+      ctx.setKv('unified_studio_state', nextState);
+      ctx.setKv('unified_studio_history', history);
+    }
+    if (command?.key) {
+      receipt = persistReceipt(ctx, command, nextRecord.rev, {
+        response: { actorId, rev: nextRecord.rev, lookId, assetUrl: asset.url },
+      });
+    }
+  });
+  return { ok: true, status: 200, replayed: false, actorId, rev: nextRecord.rev, lookId, assetUrl: asset.url, receipt };
 }

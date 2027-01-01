@@ -6,6 +6,7 @@
 //     provenance paths, information asymmetries, and 3 divergent what-if trajectories instantly.
 // Pure zero-dependency ESM (no clock / randomness / IO, line width <= 140).
 
+import { createHash } from 'node:crypto';
 import { createDefaultOcGraph } from './oc_mind_blueprints.mjs';
 import {
   OC_PARAM_CATEGORIES,
@@ -423,4 +424,302 @@ export function applyMacroConstraints(graph, macroState = {}, { dryRun = false }
     Object.assign(th, nextTh);
   }
   return { ok: true, graph: dryRun ? graph : work, constrainedActions, thresholdFlips, deltas };
+}
+
+// ---- Module 01-02: Subject & Personality unified resolve / plan / apply contract ----
+export const OC_MIND_MODULE_VERSION = '1.0.0';
+
+function ocStable(val) {
+  return JSON.stringify(val, (_, v) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return v;
+    return Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]]));
+  });
+}
+
+export function ocGraphRevision(graph) {
+  return createHash('sha256').update(ocStable(graph || {})).digest('hex').slice(0, 16);
+}
+
+function ocMajor(ver) {
+  return String(ver || OC_MIND_MODULE_VERSION).split('.')[0];
+}
+
+export function resolveOcSubject(graph, {
+  nodeId = '',
+  observer = 'author',
+  purpose = 'inspect',
+  providerState = { enabled: true, version: OC_MIND_MODULE_VERSION, providerId: 'studio.personality' },
+} = {}) {
+  const providerId = providerState?.providerId || 'studio.personality';
+  const version = providerState?.version || OC_MIND_MODULE_VERSION;
+  if (providerState?.enabled === false) {
+    return {
+      ok: false, code: 'PROVIDER_DISABLED', providerId, version,
+      affectedOperations: ['plan', 'apply', 'propagate'],
+      preserved: { standaloneEditable: true, draftsPreserved: true },
+    };
+  }
+  if (ocMajor(version) !== ocMajor(OC_MIND_MODULE_VERSION)) {
+    return {
+      ok: false, code: 'PROVIDER_VERSION_MISMATCH', providerId, version, expectedMajor: ocMajor(OC_MIND_MODULE_VERSION),
+      affectedOperations: ['apply'],
+      preserved: { readOnlyData: true, draftsPreserved: true },
+    };
+  }
+  const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+  const edges = Array.isArray(graph?.edges) ? graph.edges : [];
+  const target = (nodeId ? nodes.find((n) => n.id === nodeId) : nodes.find((n) => n.kind === 'oc') || nodes[0]) || null;
+  if (!target) {
+    return { ok: false, code: 'UNKNOWN_NODE', nodeId, providerId, version, ocRev: ocGraphRevision(graph) };
+  }
+  const ocRev = ocGraphRevision(graph);
+  const canAuthor = observer === 'author';
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const incoming = edges.filter((e) => e.to === target.id).map((e) => ({ ...e, fromLabel: byId.get(e.from)?.label || e.from }));
+  const outgoing = edges.filter((e) => e.from === target.id).map((e) => ({ ...e, toLabel: byId.get(e.to)?.label || e.to }));
+  const beliefs = canAuthor ? {
+    knows: [...(target.beliefs?.knows || [])],
+    suspects: [...(target.beliefs?.suspects || [])],
+    blindSpot: target.beliefs?.blindSpot || '',
+  } : {
+    knows: [...(target.beliefs?.knows || [])],
+    suspects: [],
+    blindSpot: '（作者私有视角已隐藏）',
+  };
+  const values = { ...(target.values || {}) };
+  const traits = { ...(target.traits || {}) };
+  const needs = { ...(target.needs || {}) };
+  const metrics = { ...(target.metrics || {}) };
+  const thresholds = { ...(target.thresholds || {}) };
+  const facts = [
+    ...(beliefs.knows || []).map((k) => ({ kind: 'belief:knows', source: `oc:${target.id}:beliefs`, text: k, visibility: 'public' })),
+    ...(canAuthor
+      ? (beliefs.suspects || []).map((s) => ({
+        kind: 'belief:suspects', source: `oc:${target.id}:beliefs`, text: s, visibility: 'author',
+      }))
+      : []),
+    ...(canAuthor && beliefs.blindSpot
+      ? [{
+        kind: 'belief:blindSpot', source: `oc:${target.id}:blindSpot`, text: beliefs.blindSpot, visibility: 'author',
+      }]
+      : []),
+    ...(target.defense
+      ? [{ kind: 'personality:defense', source: `oc:${target.id}:profile`, text: target.defense, visibility: 'public' }]
+      : []),
+  ];
+  return {
+    ok: true,
+    schema: 'p1.oc_resolve.v1',
+    providerId,
+    version,
+    ocRev,
+    tick: Number(graph?.tick) || 0,
+    preset: graph?.preset || 'dsmp_s2',
+    ref: { kind: target.kind, id: target.id, label: target.label },
+    node: canAuthor ? normalizeOcNode(target) : { ...normalizeOcNode(target), beliefs, weakness: '（受限）' },
+    beliefs,
+    values,
+    traits,
+    needs,
+    metrics,
+    thresholds,
+    relations: { incoming, outgoing },
+    facts,
+    permissions: {
+      observer,
+      purpose,
+      canInspectPrivateBeliefs: canAuthor,
+      canEditValues: canAuthor,
+      canEditRelation: canAuthor,
+      canApply: canAuthor,
+    },
+    sources: [
+      { type: 'oc_mind_graph', id: `oc_mind_graph_state@${ocRev}`, preset: graph?.preset || 'dsmp_s2', tick: Number(graph?.tick) || 0 },
+    ],
+    futures: previewThreeFutures(graph, target.id),
+    operations: canAuthor ? ['inspect', 'edit_value', 'edit_belief', 'edit_relation', 'commit_oc'] : ['inspect_public'],
+  };
+}
+
+function ocSummarizeDiff(beforeGraph, afterGraph) {
+  const bNodes = new Map((beforeGraph?.nodes || []).map((n) => [n.id, n]));
+  const aNodes = new Map((afterGraph?.nodes || []).map((n) => [n.id, n]));
+  const nodeDiffs = [];
+  for (const [id, after] of aNodes) {
+    const before = bNodes.get(id);
+    if (!before) continue;
+    const metricDelta = {};
+    for (const k of Object.keys(after.metrics || {})) {
+      const d = (Number(after.metrics?.[k]) || 0) - (Number(before.metrics?.[k]) || 0);
+      if (d !== 0) metricDelta[k] = d;
+    }
+    const valueDelta = {};
+    for (const k of Object.keys(after.values || {})) {
+      const d = (Number(after.values?.[k]) || 0) - (Number(before.values?.[k]) || 0);
+      if (d !== 0) valueDelta[k] = d;
+    }
+    const blindSpotChanged = (after.beliefs?.blindSpot || '') !== (before.beliefs?.blindSpot || '');
+    const defenseChanged = (after.defense || '') !== (before.defense || '');
+    const knowsChanged = JSON.stringify(after.beliefs?.knows || []) !== JSON.stringify(before.beliefs?.knows || []);
+    if (Object.keys(metricDelta).length || Object.keys(valueDelta).length || blindSpotChanged || defenseChanged || knowsChanged) {
+      nodeDiffs.push({ id, label: after.label, metricDelta, valueDelta, blindSpotChanged, defenseChanged, knowsChanged });
+    }
+  }
+  const bEdges = new Map((beforeGraph?.edges || []).map((e) => [e.id, e]));
+  const aEdges = new Map((afterGraph?.edges || []).map((e) => [e.id, e]));
+  const edgeDiffs = [];
+  for (const [id, after] of aEdges) {
+    const before = bEdges.get(id);
+    if (!before) edgeDiffs.push({ id, from: after.from, to: after.to, kind: after.kind, weight: after.weight, change: 'added' });
+    else if (before.kind !== after.kind || Number(before.weight) !== Number(after.weight) || before.channel !== after.channel) {
+      edgeDiffs.push({
+        id, from: after.from, to: after.to, kindBefore: before.kind, kindAfter: after.kind,
+        weightBefore: Number(before.weight), weightAfter: Number(after.weight), change: 'updated',
+      });
+    }
+  }
+  for (const [id, before] of bEdges) {
+    if (!aEdges.has(id)) edgeDiffs.push({ id, from: before.from, to: before.to, kind: before.kind, change: 'removed' });
+  }
+  return { nodeDiffs, edgeDiffs };
+}
+
+export function planOcEdit(graph, patch = {}, {
+  expectedOcRev = null,
+  observer = 'author',
+  providerState = { enabled: true, version: OC_MIND_MODULE_VERSION, providerId: 'studio.personality' },
+  at = null,
+  seed = 'oc-plan-v1',
+} = {}) {
+  const providerId = providerState?.providerId || 'studio.personality';
+  const version = providerState?.version || OC_MIND_MODULE_VERSION;
+  if (providerState?.enabled === false) {
+    return {
+      ok: false, code: 'PROVIDER_DISABLED', providerId, version,
+      affectedOperations: ['plan', 'apply'],
+      preservedDraft: patch,
+    };
+  }
+  if (ocMajor(version) !== ocMajor(OC_MIND_MODULE_VERSION)) {
+    return {
+      ok: false, code: 'PROVIDER_VERSION_MISMATCH', providerId, version,
+      affectedOperations: ['apply'],
+      preservedDraft: patch,
+    };
+  }
+  if (observer !== 'author') {
+    return { ok: false, code: 'FORBIDDEN_OBSERVER', observer, providerId, version };
+  }
+  const currentRev = ocGraphRevision(graph);
+  if (expectedOcRev && expectedOcRev !== currentRev) {
+    return { ok: false, code: 'STALE_OC_GRAPH', currentRev, expectedOcRev, preservedDraft: patch };
+  }
+  const draftGraph = cloneGraph(graph);
+  const edited = applyOcGraphEdit(draftGraph, patch || {});
+  if (!edited.ok) {
+    return { ok: false, code: edited.code, currentRev, preservedDraft: patch };
+  }
+  const diff = ocSummarizeDiff(graph, edited.graph);
+  const payload = {
+    schema: 'p1.oc_plan.v1',
+    providerId,
+    version,
+    baseRev: currentRev,
+    targetRev: ocGraphRevision(edited.graph),
+    at: at === null ? (Number(graph?.tick) || 0) : at,
+    seed: String(seed || 'oc-plan-v1'),
+    patch,
+  };
+  const planId = createHash('sha256').update(ocStable(payload)).digest('hex').slice(0, 20);
+  return {
+    ok: true,
+    planId,
+    plan: { ...payload, planId },
+    writeOccurred: false,
+    currentRev,
+    nextRev: payload.targetRev,
+    consequences: {
+      diff,
+      propagation: edited.propagation ? {
+        sourceId: edited.propagation.sourceId,
+        sourceLabel: edited.propagation.sourceLabel,
+        triggeredReaction: edited.propagation.triggeredReaction,
+        infoEvents: edited.propagation.infoEvents,
+        topDeltas: (edited.propagation.deltas || []).slice(0, 5),
+      } : null,
+      futures: edited.futures || [],
+      summary: `影响 ${diff.nodeDiffs.length} 位人物/节点，${diff.edgeDiffs.length} 条关系连线`
+        + (edited.propagation?.triggeredReaction ? `；${edited.propagation.triggeredReaction}` : ''),
+    },
+    previewGraph: edited.graph,
+  };
+}
+
+export function applyOcPlan(graph, {
+  plan = null,
+  commandId = '',
+  expectedOcRev = null,
+  authorization = null,
+  receipts = {},
+  providerState = { enabled: true, version: OC_MIND_MODULE_VERSION, providerId: 'studio.personality' },
+} = {}) {
+  const providerId = providerState?.providerId || 'studio.personality';
+  const version = providerState?.version || OC_MIND_MODULE_VERSION;
+  if (providerState?.enabled === false) {
+    return {
+      ok: false, code: 'PROVIDER_DISABLED', providerId, version, graph,
+      affectedOperations: ['apply'], preservedDraft: plan?.patch || null,
+    };
+  }
+  if (ocMajor(version) !== ocMajor(OC_MIND_MODULE_VERSION)) {
+    return {
+      ok: false, code: 'PROVIDER_VERSION_MISMATCH', providerId, version, graph,
+      affectedOperations: ['apply'], preservedDraft: plan?.patch || null,
+    };
+  }
+  const cmdId = String(commandId || '').trim();
+  if (!cmdId || !/^[A-Za-z0-9_.:-]{1,96}$/.test(cmdId)) {
+    return { ok: false, code: 'INVALID_COMMAND_ID', graph };
+  }
+  if (!plan?.planId || !plan?.patch) {
+    return { ok: false, code: 'INVALID_PLAN', graph };
+  }
+  const prior = receipts && Object.hasOwn(receipts, cmdId) ? receipts[cmdId] : null;
+  if (prior) {
+    if (prior.planId === plan.planId) {
+      return { ok: true, replayed: true, graph, receipt: prior, receipts };
+    }
+    return { ok: false, code: 'COMMAND_CONFLICT', graph, priorReceipt: prior };
+  }
+  if (!authorization || authorization.observer !== 'author') {
+    return { ok: false, code: 'AUTHORIZATION_REQUIRED', graph };
+  }
+  const currentRev = ocGraphRevision(graph);
+  const wantRev = expectedOcRev || plan.baseRev;
+  if (wantRev && wantRev !== currentRev) {
+    return { ok: false, code: 'STALE_OC_GRAPH', currentRev, expectedOcRev: wantRev, graph, preservedDraft: plan.patch };
+  }
+  const edited = applyOcGraphEdit(cloneGraph(graph), plan.patch);
+  if (!edited.ok) return { ok: false, code: edited.code, graph };
+  const afterRev = ocGraphRevision(edited.graph);
+  const diff = ocSummarizeDiff(graph, edited.graph);
+  const receipt = Object.freeze({
+    schema: 'p1.oc_receipt.v1',
+    commandId: cmdId,
+    planId: plan.planId,
+    providerId,
+    version,
+    domain: 'personality',
+    op: String(plan.patch.op || ''),
+    baseRev: currentRev,
+    afterRev,
+    tick: Number(edited.graph?.tick) || 0,
+    committed: true,
+    summary: `已提交 ${plan.patch.op}：人物变更 ${diff.nodeDiffs.length}，关系变更 ${diff.edgeDiffs.length}`,
+  });
+  const nextReceipts = { ...(receipts || {}), [cmdId]: receipt };
+  return {
+    ok: true, replayed: false, graph: edited.graph, propagation: edited.propagation,
+    futures: edited.futures, receipt, receipts: nextReceipts, diff,
+  };
 }

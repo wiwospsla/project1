@@ -34,10 +34,11 @@ export function checkTurn(ctx,projectId,body,domain='turn-receipt-v1') {
   return {key,fingerprint,commandId,epoch,projectId};
 }
 
-export function persistReceipt(ctx,command,turn) {
+export function persistReceipt(ctx,command,turn,extra) {
   if (!command?.key) return;
   const {commandId,epoch,projectId,key,fingerprint}=command;
   const receipt={commandId,epoch,projectId,turn};
-  ctx.db.prepare('INSERT INTO rp_kv(key,value) VALUES(?,?)').run(key,JSON.stringify({fingerprint,receipt}));
+  const stored=extra===undefined ? {fingerprint,receipt} : {fingerprint,receipt,...extra};
+  ctx.db.prepare('INSERT INTO rp_kv(key,value) VALUES(?,?)').run(key,JSON.stringify(stored));
   return receipt;
 }
