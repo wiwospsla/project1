@@ -53,8 +53,8 @@ html { font-size: var(--ui-scale); }
 
 body {
   margin: 0;
-  background: var(--bg-void);
-  color: var(--text-main);
+  background: var(--p1-color-bg, var(--bg-void));
+  color: var(--p1-color-ink, var(--text-main));
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   min-height: 100vh;
   overflow-x: hidden;

@@ -10,7 +10,8 @@
   --p1-header-ink:#fff6db;--p1-header-sub:#dfc499;
   --p1-serif:'Noto Serif SC','Songti SC',SimSun,serif;
   color-scheme:light;--ink:var(--p1-ink);--muted:var(--p1-ink-muted);--line:var(--p1-rule);--accent:var(--p1-pine);--panel:var(--p1-surface);
-  font:14px/1.55 system-ui,'Microsoft YaHei',sans-serif;color:var(--ink);background:var(--p1-paper);accent-color:var(--accent)
+  font:14px/1.55 system-ui,'Microsoft YaHei',sans-serif;color:var(--p1-color-ink,var(--ink));
+  background:var(--p1-color-bg,var(--p1-paper));accent-color:var(--accent)
 }
 *{box-sizing:border-box}
 body,h1,h2,fieldset{margin:0}

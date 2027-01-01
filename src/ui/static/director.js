@@ -999,6 +999,7 @@ function renderMultiTimeline() {
   const ruler = $('tl-ruler');
   const lanes = $('tl-lanes');
   const badge = $('tl-overlap-badge');
+  syncTlLanesSubject();
   hdrs.replaceChildren();
   ruler.replaceChildren();
   lanes.replaceChildren();
@@ -2518,6 +2519,13 @@ function detectTlClipDragMode(btn, clientX) {
   if (offsetX <= edge) return 'trim-left';
   if (offsetX >= width - edge) return 'trim-right';
   return 'move';
+}
+
+function syncTlLanesSubject() {
+  const lanes = $('tl-lanes');
+  if (!lanes) return;
+  const subId = workId ? String(workId) : '';
+  lanes.setAttribute('data-subject-id', subId);
 }
 
 function bindMultiTimelinePointerDrag() {

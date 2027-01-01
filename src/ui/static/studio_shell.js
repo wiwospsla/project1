@@ -1416,6 +1416,7 @@ function initStudioShell() {
         'aria-label': '故事因果星图（Cytoscape + Dagre）',
         'data-inspector-entry': '1',
         'data-source': 'starmap',
+        'data-subject-id': resolveActiveSubjectId(store.getState()),
       });
       const cyHandle = initStoryGraphCytoscape(cyHost, {
         vendors,
@@ -7138,6 +7139,27 @@ function initStudioShell() {
   window.addEventListener('error', (ev) => boundaryNotice('error', ev?.error || ev?.message));
   window.addEventListener('unhandledrejection', (ev) => boundaryNotice('promise', ev?.reason));
 
+  function resolveActiveSubjectId(st) {
+    const sel = st?.selected;
+    if (sel?.id && (sel.kind === 'actor' || sel.kind === 'scene')) return String(sel.id);
+    const actorId = st?.snap?.activeActorId || '';
+    return actorId ? String(actorId) : '';
+  }
+
+  function syncInspectorEntrySubjects(st) {
+    const subjectId = resolveActiveSubjectId(st);
+    const sel = st?.selected;
+    const subjectKind = sel?.id && (sel.kind === 'actor' || sel.kind === 'scene')
+      ? String(sel.kind)
+      : (subjectId ? 'actor' : '');
+    for (const id of ['ss-st-cy', 'subject-panel', 'asset-upload-panel', 'tl-lanes']) {
+      const node = document.getElementById(id);
+      if (!node) continue;
+      node.setAttribute('data-subject-id', subjectId);
+      node.setAttribute('data-subject-kind', subjectKind);
+    }
+  }
+
   // Subscribe ONCE to the unified store — zero duplicate state!
   let prevSubscribedCat = store.getState().activeCat;
   store.subscribe((st) => {
@@ -7146,6 +7168,7 @@ function initStudioShell() {
     }
     prevSubscribedCat = st.activeCat;
     syncLegacyVisibility(st.activeCat);
+    syncInspectorEntrySubjects(st);
     app.classList.toggle('play-mode-wide', st.activeCat === 'play');
     syncAudio(st.snap);
     const comp = ensureCompositor();

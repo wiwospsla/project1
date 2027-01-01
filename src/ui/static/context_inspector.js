@@ -3,9 +3,83 @@
 // Line length <= 140 cols.
 
 export const INSPECTOR_CONTAINER_ID = 'ctx-inspector';
+export const INSPECTOR_STYLE_ID = 'p1-ctx-inspector-style';
 export const INSPECTOR_SOURCES = Object.freeze(['starmap', 'subject', 'asset', 'track']);
 const SOURCE_SET = new Set(INSPECTOR_SOURCES);
 const INTERACTIVE_CONTROL_SELECTOR = 'button, input, select, textarea, option, label, a, summary, details';
+
+export const INSPECTOR_CSS = [
+  '#ctx-inspector {',
+  '  background: var(--p1-color-surface, #1d222a);',
+  '  color: var(--p1-color-ink, #e8edf2);',
+  '  border: 1px solid var(--p1-color-border, #343d4b);',
+  '  border-radius: 10px;',
+  '  padding: 12px;',
+  '  margin: 12px 0;',
+  '  box-sizing: border-box;',
+  "  font: 13px/1.5 system-ui, 'Microsoft YaHei', sans-serif;",
+  '}',
+  '#ctx-inspector[hidden] { display: none; }',
+  '#ctx-inspector .ctx-inspector-head {',
+  '  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;',
+  '  margin: 0 0 10px; padding: 8px 10px;',
+  '  background: var(--p1-color-surface-raised, #262d38);',
+  '  color: var(--p1-color-ink, #e8edf2);',
+  '  border: 1px solid var(--p1-color-border, #343d4b);',
+  '  border-radius: 8px;',
+  '}',
+  '#ctx-inspector .ctx-inspector-head h3 {',
+  '  margin: 0; font-size: 14px; color: var(--p1-color-ink, #e8edf2);',
+  '}',
+  '#ctx-inspector .ctx-inspector-head span {',
+  '  font-size: 12px; color: var(--p1-color-ink-muted, #9aa5b4);',
+  '}',
+  '#ctx-inspector .ctx-inspector-head button {',
+  '  margin-left: auto; padding: 4px 10px; border-radius: 6px; cursor: pointer;',
+  '  background: var(--p1-color-bg, #14171c);',
+  '  color: var(--p1-color-ink, #e8edf2);',
+  '  border: 1px solid var(--p1-color-border, #343d4b);',
+  '}',
+  '#ctx-inspector .ctx-inspector-body {',
+  '  display: flex; flex-direction: column; gap: 8px;',
+  '  color: var(--p1-color-ink, #e8edf2);',
+  '}',
+  '#ctx-inspector .ctx-inspector-body section {',
+  '  padding: 8px 10px; border-radius: 8px;',
+  '  background: var(--p1-color-bg, #14171c);',
+  '  color: var(--p1-color-ink, #e8edf2);',
+  '  border: 1px solid var(--p1-color-border, #343d4b);',
+  '}',
+  '#ctx-inspector .ctx-inspector-body h4 {',
+  '  margin: 0 0 6px; font-size: 12px; font-weight: 600;',
+  '  color: var(--p1-color-accent, #6c9bd2);',
+  '}',
+  '#ctx-inspector .ctx-inspector-body ul {',
+  '  margin: 0; padding-left: 18px; color: var(--p1-color-ink, #e8edf2);',
+  '}',
+  '#ctx-inspector .ctx-inspector-body li {',
+  '  color: var(--p1-color-ink, #e8edf2); line-height: 1.5; overflow-wrap: anywhere;',
+  '}',
+  '#ctx-inspector .ctx-inspector-empty,',
+  '#ctx-inspector .ctx-inspector-sec-empty,',
+  '#ctx-inspector[data-empty="1"] {',
+  '  color: var(--p1-color-ink-muted, #9aa5b4);',
+  '  background: var(--p1-color-surface, #1d222a);',
+  '}',
+].join('\n');
+
+export function ensureInspectorStyles(doc = typeof document !== 'undefined' ? document : undefined) {
+  if (!doc || typeof doc.getElementById !== 'function' || typeof doc.createElement !== 'function') return false;
+  if (doc.getElementById(INSPECTOR_STYLE_ID)) return false;
+  const mount = doc.head || doc.documentElement;
+  if (!mount || (typeof mount.append !== 'function' && typeof mount.appendChild !== 'function')) return false;
+  const style = doc.createElement('style');
+  style.id = INSPECTOR_STYLE_ID;
+  style.textContent = INSPECTOR_CSS;
+  if (typeof mount.append === 'function') mount.append(style);
+  else mount.appendChild(style);
+  return true;
+}
 
 const state = {
   open: false,
@@ -146,6 +220,7 @@ function buildMarkup(vm) {
 
 export function renderInspectorInto(root, payload) {
   if (!root) return null;
+  ensureInspectorStyles();
   const vm = buildInspectorViewModel(payload);
   setAttr(root, 'data-source', vm.source || '');
   setAttr(root, 'data-subject-id', vm.open ? vm.subjectId : '');
@@ -335,6 +410,7 @@ let domReadyBound = false;
 function attachAutoWire(doc) {
   if (autoWired || !doc || typeof doc.addEventListener !== 'function') return false;
   autoWired = true;
+  ensureInspectorStyles(doc);
   wireInspectorEntries(doc);
   return true;
 }
