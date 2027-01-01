@@ -11,6 +11,7 @@ import {
   sanitizeExportFilename,
   VENDOR_OSS_ASSETS,
 } from '/core/film_export.mjs';
+import { renderStylePackPanel } from './style_pack_panel.js';
 
 const $ = id => document.getElementById(id);
 const cameras = new Map(Object.entries({portrait:'立绘',wide:'全景',medium:'中景',close:'近景',panel:'分格',detail:'特写'}));
@@ -2025,3 +2026,144 @@ $('publish-dialog')?.addEventListener('close', () => {
   if (publishAbortController) publishAbortController.abort();
 });
 load();
+
+// G4: Append-only lazy mount for style pack panel inside #style-pack-section.
+// Visual domain produces suggestions only; applying reuses existing change()
+// paths so existing lock enforcement always rejects locked shots.
+function mapVisualSuggestions(draft, catalog) {
+  const packs = Array.isArray(draft?.packs) ? draft.packs : [];
+  const enabledVisual = packs.find((entry) => {
+    if (!entry?.enabled) return false;
+    const def = catalog.find((p) => p.id === entry.packId);
+    return def?.domain === 'visual';
+  });
+  const params = enabledVisual?.params || {};
+  const styleMap = { vn: 'vn', film: 'film', comic: 'comic', slow: 'vn', quick: 'comic', cinema: 'film' };
+  const rawTempo = String(params.shot_tempo ?? '');
+  const style = styleMap[rawTempo] || null;
+  const patch = {};
+  if (rawTempo === 'slow') patch.duration = 5;
+  else if (rawTempo === 'quick') patch.duration = 2;
+  if (params.soft_transition === true) patch.transition = 'fade';
+  else if (params.soft_transition === false) patch.transition = 'cut';
+  const motionMap = { none: 'none', subtle: 'drift', ken_burns: 'ken_burns', zoom_out: 'zoom_out', drift: 'drift' };
+  if (motionMap[params.motion_level]) patch.motion = motionMap[params.motion_level];
+  if (params.subtitle_mode === 'fade' || params.subtitle_mode === 'instant') {
+    patch.subtitleMode = params.subtitle_mode;
+  }
+  return { style, patch, hasPatch: Object.keys(patch).length > 0 };
+}
+
+function mountDirectorStylePackPanel() {
+  const section = $('style-pack-section');
+  const mount = $('style-pack-mount');
+  if (!section || !mount) return;
+  let loaded = false;
+  let loading = false;
+
+  const ensurePanelCss = () => {
+    if (document.querySelector('link[href="/style_pack_panel.css"]')) return;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '/style_pack_panel.css';
+    document.head?.append(link);
+  };
+
+  const renderFromState = (catalog, selection, routesReady, noteText = '') => {
+    const scopeId = workId ? `work:${workId}` : `project:${projectId || 'default'}`;
+    const panelApi = renderStylePackPanel(mount, {
+      catalog,
+      selection,
+      scope: { scopeType: workId ? 'work' : 'project', scopeId },
+      capabilities: { routesReady, canPreview: routesReady, canApply: false },
+      callbacks: {
+        onPreview: async (draft) => {
+          if (!routesReady) return;
+          try {
+            const res = await fetch('/api/style/plan', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                projectId: projectId || 'default',
+                scopeId,
+                packs: draft.packs,
+                expectedRev: Number.isInteger(selection?.rev) ? selection.rev : 0,
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data?.ok) {
+              notice(`风格建议预览失败：${data?.code || res.status}`);
+              return;
+            }
+            notice('已生成风格建议预览（未写回作品与存档）。');
+          } catch {
+            notice('风格建议预览请求失败，请稍后重试。');
+          }
+        },
+      },
+    });
+    const hostRoot = panelApi?.root;
+    if (!hostRoot) return;
+    const bar = document.createElement('div');
+    bar.className = 'spp-actions';
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'spp-btn spp-btn-primary';
+    applyBtn.textContent = '按风格建议重排当前作品（跳过锁定镜头）';
+    applyBtn.addEventListener('click', () => {
+      const { style, patch, hasPatch } = mapVisualSuggestions(panelApi.getDraft(), catalog);
+      if (style) {
+        change({ type: 'reflow', style });
+      }
+      if (hasPatch) {
+        change({ type: 'template', template: { patch } });
+      }
+      if (!style && !hasPatch) {
+        notice('当前未启用带视觉建议参数的风格包，未修改任何镜头。');
+      }
+    });
+    bar.append(applyBtn);
+    if (noteText) {
+      const note = document.createElement('small');
+      note.textContent = noteText;
+      bar.append(note);
+    }
+    hostRoot.append(bar);
+  };
+
+  const loadAndRender = async () => {
+    if (loaded || loading) return;
+    loading = true;
+    ensurePanelCss();
+    const scopeId = workId ? `work:${workId}` : `project:${projectId || 'default'}`;
+    const q = new URLSearchParams({ scopeId });
+    if (projectId) q.set('projectId', projectId);
+    try {
+      const [packsRes, selRes] = await Promise.all([
+        fetch('/api/style/packs', { cache: 'no-store' }),
+        fetch(`/api/style/selection?${q.toString()}`, { cache: 'no-store' }),
+      ]);
+      if (!packsRes.ok || !selRes.ok) {
+        renderFromState([], null, false, '风格服务暂不可用（仅显示说明）。');
+        return;
+      }
+      const packsData = await packsRes.json();
+      const selData = await selRes.json();
+      const catalog = Array.isArray(packsData?.packs) ? packsData.packs : [];
+      const selection = selData?.selection || null;
+      loaded = true;
+      renderFromState(catalog, selection, true, '视觉域仅提供建议值；执行仍跳过锁定镜头。');
+    } catch {
+      renderFromState([], null, false, '风格服务连接失败（仅显示说明）。');
+    } finally {
+      loading = false;
+    }
+  };
+
+  section.addEventListener('toggle', () => {
+    if (section.open) loadAndRender();
+  });
+  if (section.open) loadAndRender();
+}
+
+mountDirectorStylePackPanel();

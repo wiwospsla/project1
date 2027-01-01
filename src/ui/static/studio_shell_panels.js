@@ -5,6 +5,8 @@
 //   upsert_scene_exit / remove_scene_exit / travel_exit (道路) | upsert_page (规矩 all/any/not+指令) |
 //   add_flow_slot (牵线延迟保真) | solo_interact (6种单独陪玩) | AU branches + Cross-AU capsule.
 
+import { renderStylePackPanel } from './style_pack_panel.js';
+
 export const el = (tag, attrs = {}, text = null) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -556,6 +558,8 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
   }
 
   if (cat === 'world_model') return renderWorldModelPanel(panel, head, ctx);
+
+  if (cat === 'style') return renderStylePanel(panel, head, ctx);
 
   return null;
 }
@@ -2139,4 +2143,227 @@ function renderFullBackupSection(ctx) {
   renderLists();
   if (!cachedFullBackups) void loadBackups();
   return sec;
+}
+
+// ---- 风格包面板 (cat === 'style'): mounts shared renderStylePackPanel wired to /api/style/* ----
+const stylePanelState = {
+  catalog: [],
+  selection: null,
+  projectId: 'default',
+  scopeId: 'project:default',
+  loaded: false,
+  loading: false,
+  routesReady: true,
+  compilerRev: '',
+  effectHash: '',
+  statusText: '',
+  statusError: false,
+  previewNote: '',
+};
+
+function ensureStylePackCss() {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.querySelector('link[href="/style_pack_panel.css"]')) return;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = '/style_pack_panel.css';
+  document.head.append(link);
+}
+
+function buildStyleSelectionPayload(draft) {
+  const packs = Array.isArray(draft?.packs) ? draft.packs : [];
+  return packs
+    .filter((entry) => entry && entry.enabled !== false && typeof entry.packId === 'string')
+    .map((entry) => ({
+      packId: entry.packId,
+      packVersion: typeof entry.packVersion === 'string' ? entry.packVersion : '1.0.0',
+      enabled: true,
+      params: entry.params && typeof entry.params === 'object' ? { ...entry.params } : {},
+    }));
+}
+
+async function styleFetchJson(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: 'no-store',
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, ok: res.ok && data.ok !== false, data };
+}
+
+function renderStylePanel(panel, head, ctx) {
+  ensureStylePackCss();
+  head.append(el('strong', {}, '风格参数（Schema 驱动 · 预览不写回）'));
+  const statusEl = el('div', { class: 'ss-note', role: 'status' });
+  const previewEl = el('div', { class: 'ss-note' });
+  const host = el('div', { class: 'ss-style-pack-host', id: 'ss-style-pack-host' });
+
+  const setBanner = (msg, isErr = false) => {
+    stylePanelState.statusText = msg || '';
+    stylePanelState.statusError = Boolean(isErr);
+    statusEl.textContent = stylePanelState.statusText;
+    statusEl.className = isErr ? 'ss-note high' : 'ss-note';
+    statusEl.hidden = !stylePanelState.statusText;
+  };
+  const setPreviewNote = (msg) => {
+    stylePanelState.previewNote = msg || '';
+    previewEl.textContent = stylePanelState.previewNote;
+    previewEl.hidden = !stylePanelState.previewNote;
+  };
+
+  const mount = () => {
+    renderStylePackPanel(host, {
+      catalog: stylePanelState.catalog,
+      selection: stylePanelState.selection,
+      scope: { scopeType: 'project', scopeId: stylePanelState.scopeId },
+      compilerRev: stylePanelState.compilerRev,
+      effectHash: stylePanelState.effectHash,
+      capabilities: {
+        routesReady: stylePanelState.routesReady,
+        canApply: stylePanelState.routesReady,
+        canPreview: stylePanelState.routesReady,
+      },
+      callbacks: {
+        onPreview: async (draft) => {
+          setBanner('');
+          try {
+            const res = await styleFetchJson('POST', '/api/style/plan', {
+              projectId: stylePanelState.projectId,
+              scopeId: stylePanelState.scopeId,
+              packs: buildStyleSelectionPayload(draft),
+              expectedRev: Number.isInteger(stylePanelState.selection?.rev)
+                ? stylePanelState.selection.rev
+                : 0,
+            });
+            if (!res.ok) {
+              const code = res.data?.code || `HTTP_${res.status}`;
+              setBanner(`预演失败（${code}）：未写回存档。`, true);
+              return;
+            }
+            stylePanelState.compilerRev = String(res.data?.compilerRev || '');
+            stylePanelState.effectHash = String(res.data?.effectHash || '');
+            const sum = `预演完成（persisted: false）：预计 r${res.data?.nextRev ?? '?'}`;
+            setPreviewNote(sum);
+            mount();
+          } catch (err) {
+            setBanner(`预演失败：${err?.message || err}`, true);
+          }
+        },
+        onApply: async (draft, expectedRev) => {
+          setBanner('');
+          try {
+            const res = await styleFetchJson('POST', '/api/style/apply', {
+              projectId: stylePanelState.projectId,
+              scopeId: stylePanelState.scopeId,
+              packs: buildStyleSelectionPayload(draft),
+              expectedRev,
+              authorConfirmed: true,
+            });
+            if (res.status === 409 || res.data?.code === 'STYLE_REV_CONFLICT') {
+              setBanner('版本已变化，请刷新后重试', true);
+              await loadStyleState(true);
+              return;
+            }
+            if (!res.ok) {
+              const code = res.data?.code || `HTTP_${res.status}`;
+              setBanner(`保存失败（${code}）：未覆盖当前配置。`, true);
+              return;
+            }
+            const nextSel = res.data?.selection || stylePanelState.selection;
+            stylePanelState.selection = nextSel;
+            stylePanelState.compilerRev = String(res.data?.compilerRev || '');
+            stylePanelState.effectHash = String(res.data?.effectHash || '');
+            const h = String(nextSel?.selectionHash || '').slice(0, 12);
+            const msg = `已保存 r${res.data?.rev ?? nextSel?.rev ?? 0}`
+              + (h ? `（${h}）` : '');
+            setBanner(msg, false);
+            if (typeof ctx?.store?.setNotice === 'function') {
+              ctx.store.setNotice(msg, 'ok');
+            }
+            mount();
+          } catch (err) {
+            setBanner(`保存失败：${err?.message || err}`, true);
+          }
+        },
+        onRollback: async (targetRev) => {
+          setBanner('');
+          try {
+            const res = await styleFetchJson('POST', '/api/style/rollback', {
+              projectId: stylePanelState.projectId,
+              scopeId: stylePanelState.scopeId,
+              expectedRev: Number.isInteger(stylePanelState.selection?.rev)
+                ? stylePanelState.selection.rev
+                : 0,
+              targetRev,
+              authorConfirmed: true,
+            });
+            if (res.status === 409 || res.data?.code === 'STYLE_REV_CONFLICT') {
+              setBanner('版本已变化，请刷新后重试', true);
+              await loadStyleState(true);
+              return;
+            }
+            if (!res.ok) {
+              const code = res.data?.code || `HTTP_${res.status}`;
+              setBanner(`回滚失败（${code}）`, true);
+              return;
+            }
+            stylePanelState.selection = res.data?.selection || stylePanelState.selection;
+            setBanner(`已回滚至 r${targetRev}（新版本 r${res.data?.rev ?? '?'}）`, false);
+            mount();
+          } catch (err) {
+            setBanner(`回滚失败：${err?.message || err}`, true);
+          }
+        },
+      },
+    });
+  };
+
+  const loadStyleState = async (silent = false) => {
+    if (stylePanelState.loading) return;
+    stylePanelState.loading = true;
+    try {
+      const [packsRes, selRes] = await Promise.all([
+        styleFetchJson('GET', '/api/style/packs'),
+        styleFetchJson('GET', '/api/style/selection'),
+      ]);
+      if (!packsRes.ok || !selRes.ok) {
+        stylePanelState.routesReady = false;
+        if (!silent) setBanner('风格服务尚未接通（仅显示定义）', true);
+      } else {
+        stylePanelState.routesReady = true;
+        stylePanelState.catalog = Array.isArray(packsRes.data?.packs)
+          ? packsRes.data.packs
+          : [];
+        stylePanelState.selection = selRes.data?.selection || null;
+        if (selRes.data?.projectId) stylePanelState.projectId = selRes.data.projectId;
+        if (selRes.data?.scopeId) stylePanelState.scopeId = selRes.data.scopeId;
+      }
+      stylePanelState.loaded = true;
+    } catch {
+      stylePanelState.routesReady = false;
+      stylePanelState.loaded = true;
+      if (!silent) setBanner('风格服务尚未接通（仅显示定义）', true);
+    } finally {
+      stylePanelState.loading = false;
+      mount();
+    }
+  };
+
+  const refreshBtn = el('button', { type: 'button', class: 'ss-btn', id: 'ss-style-refresh' }, '刷新风格');
+  refreshBtn.addEventListener('click', () => {
+    setBanner('');
+    void loadStyleState(false);
+  });
+  head.append(refreshBtn);
+
+  setBanner(stylePanelState.statusText, stylePanelState.statusError);
+  setPreviewNote(stylePanelState.previewNote);
+  panel.append(head, statusEl, previewEl, host);
+  mount();
+  if (!stylePanelState.loaded && !stylePanelState.loading) {
+    void loadStyleState(false);
+  }
+  return panel;
 }

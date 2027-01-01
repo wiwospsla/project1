@@ -1,3 +1,4 @@
+import { renderStylePackPanel } from './style_pack_panel.js';
 // 同一扇 dialog 供独立页与工作台复用。调用方在事件返回时立即检查 open。
 function mountGallery() {
   if (document.getElementById('oc-gallery')) return;
@@ -31,7 +32,7 @@ function mountGallery() {
     (!v.visibility || ['public', 'visible', 'known'].includes(v.visibility));
   const list = items => Array.isArray(items) ? items.filter(visible) : [];
   const same = (a, b) => String(a) === String(b);
-  const tabs = { today:'今日人生', relations:'关系', journal:'手记', profile:'原始档案', looks:'外观工作室' };
+  const tabs = { today:'今日人生', relations:'关系', journal:'手记', profile:'原始档案', looks:'外观工作室', style:'风格' };
   const categories = { avatar:'头像', daily:'日常', expression:'表情', outfit:'服装', era:'时期' };
   const plans = { auto:'自主安排', rest:'休息', train:'训练', work:'工作', observe:'观察' };
   const root = el('dialog');
@@ -423,6 +424,7 @@ function mountGallery() {
     body.append(art, content);
     page.append(title, nav, body);
     if (tab === 'looks') { studio(art, content, previewId); page.scrollTop = restoreScroll; return; }
+    if (tab === 'style') { mountStyleTab(content); page.scrollTop = restoreScroll; return; }
     art.append(portrait(actor, active(actor), 'oc-frame'), hint(active(actor)?.label || '人物立绘'));
     // Optional cross-module links (shared shell / story / game)
     const links = actor.optionalLinks || {};
@@ -1274,6 +1276,248 @@ function mountGallery() {
     }));
     box.append(heading('版本历史'), historyList, row(apply, restore), studioReason, hint('原图受保护。保存只会新增版本，恢复原图会保留全部历史。'), heading('新增外观'), field('选择图片', file), sample, editor);
     preview();
+  }
+  let stylePreviewState = null;
+  function normalizeStyleDraftPacks(draft) {
+    if (!Array.isArray(draft?.packs)) return [];
+    return draft.packs
+      .filter(p => p && typeof p.packId === 'string' && p.packId.trim() !== '')
+      .map(p => ({
+        packId: p.packId,
+        packVersion: p.packVersion || '1.0.0',
+        enabled: p.enabled !== false,
+        params: p.params && typeof p.params === 'object' ? { ...p.params } : {},
+      }));
+  }
+  function buildStyleScope() {
+    const projectId = state?.projectId || 'default';
+    const actorId = actor?.id ? String(actor.id) : '';
+    return actorId
+      ? { scopeType: 'actor', scopeId: `actor:${actorId}`, projectId }
+      : { scopeType: 'project', scopeId: `project:${projectId}`, projectId };
+  }
+  async function fetchStyleJson(url, payload) {
+    const res = await fetch(url, {
+      cache: 'no-store',
+      ...(payload ? {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      } : {}),
+    });
+    let data = null;
+    try { data = await res.json(); } catch { data = null; }
+    return { res, data };
+  }
+  function paintStyleDiag(container, info) {
+    if (!container || !info) return;
+    const diag = makeTechDetails('风格编译诊断', [
+      ['rev', info.rev != null ? `r${info.rev}` : ''],
+      ['selectionHash', info.selectionHash || ''],
+      ['compilerRev', info.compilerRev || ''],
+      ['effectHash', info.effectHash || ''],
+    ]);
+    if (diag) container.append(diag);
+  }
+  async function mountStyleTab(content) {
+    const ticket = generation;
+    const host = el('div', 'oc-style-host');
+    content.append(host);
+    host.append(hint('正在加载风格配置…'));
+    const scope = buildStyleScope();
+    const qs = new URLSearchParams({ projectId: scope.projectId, scopeId: scope.scopeId });
+    let catalog = [];
+    let selection = null;
+    let routesReady = false;
+    try {
+      const packsResp = await fetchStyleJson('/api/style/packs');
+      if (ticket !== generation) return;
+      if (packsResp.res.ok && packsResp.data?.ok && Array.isArray(packsResp.data.packs)) {
+        catalog = packsResp.data.packs;
+        routesReady = true;
+      }
+    } catch {
+      catalog = [];
+      routesReady = false;
+    }
+    if (routesReady) {
+      try {
+        const selResp = await fetchStyleJson(`/api/style/selection?${qs.toString()}`);
+        if (ticket !== generation) return;
+        if (selResp.res.ok && selResp.data?.ok) {
+          selection = selResp.data.selection || null;
+        }
+      } catch {
+        selection = null;
+      }
+    }
+    if (ticket !== generation) return;
+    const paint = (curCatalog, curSelection, ready, diagInfo = null) => {
+      if (ticket !== generation) return;
+      const eff = diagInfo || stylePreviewState || curSelection?.effect || null;
+      const panelApi = renderStylePackPanel(host, {
+        catalog: curCatalog,
+        selection: curSelection,
+        scope,
+        capabilities: { routesReady: ready, canPreview: ready, canApply: ready },
+        compilerRev: eff?.compilerRev || curSelection?.compilerRev || '',
+        effectHash: eff?.effectHash || curSelection?.effectHash || '',
+        callbacks: {
+          onChange: () => {},
+          onPreview: async (draft) => {
+            if (!ready || ticket !== generation) return;
+            const expectedRev = Number.isInteger(curSelection?.rev) ? curSelection.rev : 0;
+            try {
+              const { res, data } = await fetchStyleJson('/api/style/plan', {
+                projectId: scope.projectId,
+                scopeId: scope.scopeId,
+                scope,
+                packs: normalizeStyleDraftPacks(draft),
+                expectedRev,
+              });
+              if (ticket !== generation) return;
+              if (!res.ok || !data?.ok) {
+                say(data?.message || data?.code || '风格预览失败。', true);
+                return;
+              }
+              stylePreviewState = {
+                rev: data.rev ?? expectedRev,
+                selectionHash: data.selectionHash || curSelection?.selectionHash || '',
+                compilerRev: data.effect?.compilerRev || data.compilerRev || '',
+                effectHash: data.effect?.effectHash || data.effectHash || '',
+              };
+              say('已完成风格预演（不写回存档）。');
+            } catch {
+              if (ticket === generation) say('风格预览请求失败，请稍后重试。', true);
+            }
+          },
+          onApply: async (draft, expectedRev) => {
+            if (!ready || ticket !== generation) return;
+            const packs = normalizeStyleDraftPacks(draft);
+            const revNum = Number.isInteger(expectedRev)
+              ? expectedRev
+              : (Number.isInteger(curSelection?.rev) ? curSelection.rev : 0);
+            try {
+              const { res, data } = await fetchStyleJson('/api/style/apply', {
+                projectId: scope.projectId,
+                scopeId: scope.scopeId,
+                scope,
+                packs,
+                expectedRev: revNum,
+                authorization: { observer: 'author' },
+              });
+              if (ticket !== generation) return;
+              if (res.status === 409 && data?.code === 'STYLE_REV_CONFLICT') {
+                say('版本已变化，请刷新后重试', true);
+                try {
+                  const freshSel = await fetchStyleJson(`/api/style/selection?${qs.toString()}`);
+                  const nextSel = freshSel.res.ok && freshSel.data?.ok
+                    ? (freshSel.data.selection || null)
+                    : curSelection;
+                  const prevRes = await fetchStyleJson('/api/style/plan', {
+                    projectId: scope.projectId,
+                    scopeId: scope.scopeId,
+                    scope,
+                    packs,
+                    expectedRev: Number.isInteger(nextSel?.rev) ? nextSel.rev : 0,
+                  });
+                  if (ticket !== generation) return;
+                  const nextDiag = prevRes.res.ok && prevRes.data?.ok
+                    ? {
+                      rev: nextSel?.rev ?? 0,
+                      selectionHash: nextSel?.selectionHash || '',
+                      compilerRev: prevRes.data.effect?.compilerRev || prevRes.data.compilerRev || '',
+                      effectHash: prevRes.data.effect?.effectHash || prevRes.data.effectHash || '',
+                    }
+                    : null;
+                  if (nextDiag) stylePreviewState = nextDiag;
+                  paint(curCatalog, nextSel, ready, nextDiag);
+                } catch { /* keep conflict message without auto-retrying apply */ }
+                return;
+              }
+              if (!res.ok || !data?.ok) {
+                say(data?.message || data?.code || '保存风格失败。', true);
+                return;
+              }
+              const nextSel = data.selection || curSelection;
+              const nextDiag = {
+                rev: data.rev ?? nextSel?.rev ?? revNum,
+                selectionHash: data.selectionHash || nextSel?.selectionHash || '',
+                compilerRev: data.effect?.compilerRev || data.compilerRev || '',
+                effectHash: data.effect?.effectHash || data.effectHash || '',
+              };
+              stylePreviewState = nextDiag;
+              paint(curCatalog, nextSel, ready, nextDiag);
+              say(`已保存风格 r${nextDiag.rev}`);
+            } catch {
+              if (ticket === generation) say('保存风格失败，请刷新核对。', true);
+            }
+          },
+          onRollback: async (targetRev) => {
+            if (!ready || ticket !== generation) return;
+            const revNum = Number.isInteger(curSelection?.rev) ? curSelection.rev : 0;
+            try {
+              const { res, data } = await fetchStyleJson('/api/style/rollback', {
+                projectId: scope.projectId,
+                scopeId: scope.scopeId,
+                scope,
+                expectedRev: revNum,
+                targetRev,
+                authorization: { observer: 'author' },
+              });
+              if (ticket !== generation) return;
+              if (res.status === 409 && data?.code === 'STYLE_REV_CONFLICT') {
+                say('版本已变化，请刷新后重试', true);
+                try {
+                  const freshSel = await fetchStyleJson(`/api/style/selection?${qs.toString()}`);
+                  const nextSel = freshSel.res.ok && freshSel.data?.ok
+                    ? (freshSel.data.selection || null)
+                    : curSelection;
+                  const draftPacks = normalizeStyleDraftPacks(panelApi.getDraft());
+                  const prevRes = await fetchStyleJson('/api/style/plan', {
+                    projectId: scope.projectId,
+                    scopeId: scope.scopeId,
+                    scope,
+                    packs: draftPacks,
+                    expectedRev: Number.isInteger(nextSel?.rev) ? nextSel.rev : 0,
+                  });
+                  if (ticket !== generation) return;
+                  const nextDiag = prevRes.res.ok && prevRes.data?.ok
+                    ? {
+                      rev: nextSel?.rev ?? 0,
+                      selectionHash: nextSel?.selectionHash || '',
+                      compilerRev: prevRes.data.effect?.compilerRev || prevRes.data.compilerRev || '',
+                      effectHash: prevRes.data.effect?.effectHash || prevRes.data.effectHash || '',
+                    }
+                    : null;
+                  if (nextDiag) stylePreviewState = nextDiag;
+                  paint(curCatalog, nextSel, ready, nextDiag);
+                } catch { /* keep conflict message without auto-retrying rollback */ }
+                return;
+              }
+              if (!res.ok || !data?.ok) {
+                say(data?.message || data?.code || '回滚风格失败。', true);
+                return;
+              }
+              const nextSel = data.selection || curSelection;
+              const nextDiag = {
+                rev: data.rev ?? nextSel?.rev ?? revNum,
+                selectionHash: data.selectionHash || nextSel?.selectionHash || '',
+                compilerRev: data.effect?.compilerRev || data.compilerRev || '',
+                effectHash: data.effect?.effectHash || data.effectHash || '',
+              };
+              stylePreviewState = nextDiag;
+              paint(curCatalog, nextSel, ready, nextDiag);
+              say(`已更新风格至 r${nextDiag.rev}`);
+            } catch {
+              if (ticket === generation) say('回滚风格失败，请刷新核对。', true);
+            }
+          },
+        },
+      });
+      paintStyleDiag(panelApi?.root, eff);
+    };
+    paint(catalog, selection, routesReady, null);
   }
   function open(id) {
     if (root.open) {

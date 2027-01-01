@@ -369,7 +369,7 @@ export function auditStoryProcess(state) {
 }
 
 // Compile the externalized storytelling table into a crisp steering block for ANY LLM prompt.
-export function compileStorySteeringBlock(state, { activeActorId = '' } = {}) {
+export function compileStorySteeringBlock(state, { activeActorId = '', styleEffect = null } = {}) {
   const modeLabel = state.structureMode === 'kishotenketsu' ? '起承转合(Kishōtenketsu)' : '冲突升级(McKee/StoryGrid)';
   const lines = [
     `【讲故事过程外置约束 · 叙事编排=${state.syuzhetMode} · 结构=${modeLabel}】`,
@@ -407,6 +407,13 @@ export function compileStorySteeringBlock(state, { activeActorId = '' } = {}) {
   }
   if (state.authorOverrides.length) {
     lines.push(`- 作者纠偏红线: ${state.authorOverrides.join('；')}`);
+  }
+  if (styleEffect && typeof styleEffect === 'object' && Array.isArray(styleEffect.prompt)) {
+    for (const line of styleEffect.prompt.slice(0, 16)) {
+      if (typeof line === 'string' && line.trim()) {
+        lines.push(line);
+      }
+    }
   }
   return lines.join('\n');
 }

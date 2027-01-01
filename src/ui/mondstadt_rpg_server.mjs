@@ -127,6 +127,8 @@ const assets = new Map([
   ['/oc-gallery', ['oc_gallery.html','text/html']],
   ['/oc_gallery.css', ['oc_gallery.css','text/css']],
   ['/oc_gallery.js', ['oc_gallery.js','application/javascript']],
+  ['/style_pack_panel.css', ['style_pack_panel.css', 'text/css']],
+  ['/style_pack_panel.js', ['style_pack_panel.js', 'application/javascript']],
   ['/story_compass.js', ['story_compass.js', 'application/javascript']],
   ['/story_compass.css', ['story_compass.css', 'text/css']],
   ['/subject_panel.js', ['subject_panel.js', 'application/javascript']], ['/subject_panel.css', ['subject_panel.css', 'text/css']],

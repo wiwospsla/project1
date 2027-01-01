@@ -349,13 +349,17 @@ function pushPromptEntry(prompt, raw, pack, touchedOutputs) {
   touchedOutputs.add('prompt');
 }
 
+function normalizeUnitNumber(value) {
+  return value > 1 ? round4(clamp(value / 100, 0, 1)) : round4(clamp(value, 0, 1));
+}
+
 function applyBuiltinParamEffect(paramKey, value, pack, decision, prompt, render, touchedOutputs) {
   const pushRule = (key, rule, channel = pack.domain || 'narrative', priority = 10) => {
     pushPromptEntry(prompt, { key, channel, rule, priority, value }, pack, touchedOutputs);
   };
 
   if (paramKey === 'pacing.density' || paramKey === 'pacingDensity') {
-    const v = round4(clamp(value, 0, 1));
+    const v = normalizeUnitNumber(value);
     decision.pacingDensity = v;
     decision.candidateWeights.actionBeat = round4(0.6 + v * 0.9);
     decision.candidateWeights.detailBeat = round4(1.4 - v * 0.8);
@@ -368,8 +372,28 @@ function applyBuiltinParamEffect(paramKey, value, pack, decision, prompt, render
     return true;
   }
 
+  if (paramKey === 'pacing') {
+    const pacingMap = {
+      '慢节奏': { v: 0.25, rule: '放慢场景推进节奏，保留环境停顿与呼吸感。' },
+      '均衡': { v: 0.5, rule: '场景推进与留白停顿保持均衡。' },
+      '紧凑': { v: 0.85, rule: '收紧场景推进节奏与动作节拍，减少冗余过渡。' },
+    };
+    const spec = pacingMap[value];
+    if (!spec) return false;
+    decision.pacingDensity = spec.v;
+    decision.candidateWeights.actionBeat = round4(0.6 + spec.v * 0.9);
+    decision.candidateWeights.detailBeat = round4(1.4 - spec.v * 0.8);
+    decision.tagBoosts['紧凑'] = round4((spec.v - 0.5) * 20);
+    decision.tagBoosts['慢节奏'] = round4((0.5 - spec.v) * 20);
+    render.shotRate = round4(3 + spec.v * 6);
+    pushRule('pacing', spec.rule, 'narrative', 20);
+    touchedOutputs.add('decision');
+    touchedOutputs.add('render');
+    return true;
+  }
+
   if (paramKey === 'dialogue.ratio' || paramKey === 'dialogueRatio') {
-    const v = round4(clamp(value, 0, 1));
+    const v = normalizeUnitNumber(value);
     decision.dialogueRatio = v;
     decision.candidateWeights.dialogueBeat = round4(0.5 + v * 1.1);
     decision.candidateWeights.subtle = round4(1.3 - v * 0.6);
@@ -381,12 +405,35 @@ function applyBuiltinParamEffect(paramKey, value, pack, decision, prompt, render
     return true;
   }
 
-  if (paramKey === 'detail.focus' || paramKey === 'detailFocus') {
+  if (paramKey === 'dialogue_density') {
+    const densityMap = {
+      '留白较多': { v: 0.25, rule: '降低对白密度，保留更多动作、视线与沉默留白。' },
+      '均衡': { v: 0.5, rule: '对白与动作描写保持均衡比例。' },
+      '对白密集': { v: 0.85, rule: '提高对白密度，以清晰对话推动场景交互。' },
+    };
+    const spec = densityMap[value];
+    if (!spec) return false;
+    decision.dialogueRatio = spec.v;
+    decision.candidateWeights.dialogueBeat = round4(0.5 + spec.v * 1.1);
+    decision.candidateWeights.subtle = round4(1.3 - spec.v * 0.6);
+    decision.candidateWeights.direct = round4(0.7 + spec.v * 0.7);
+    decision.tagBoosts['对白密集'] = round4((spec.v - 0.5) * 20);
+    decision.tagBoosts['留白较多'] = round4((0.5 - spec.v) * 20);
+    pushRule('dialogue_density', spec.rule, 'narrative', 18);
+    touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'detail.focus' || paramKey === 'detailFocus' || paramKey === 'detail_focus') {
     const focusMap = {
       environment: { weight: 0.75, tag: '环境意象', rule: '镜头优先捕捉环境光线、气味与空间边界。' },
+      '环境意象': { weight: 0.75, tag: '环境意象', rule: '镜头优先捕捉环境光线、气味与空间边界。' },
       action: { weight: 0.7, tag: '人物动作', rule: '镜头优先捕捉肢体停顿、视线与细微动作。' },
+      '人物动作': { weight: 0.7, tag: '人物动作', rule: '镜头优先捕捉肢体停顿、视线与细微动作。' },
       relation: { weight: 0.85, tag: '关系张力', rule: '镜头优先捕捉角色间距、试探与未说完的潜台词。' },
+      '关系张力': { weight: 0.85, tag: '关系张力', rule: '镜头优先捕捉角色间距、试探与未说完的潜台词。' },
       clue: { weight: 0.9, tag: '旧物线索', rule: '镜头优先捕捉已公开的旧物痕迹与前后呼应线索。' },
+      '旧物线索': { weight: 0.9, tag: '旧物线索', rule: '镜头优先捕捉已公开的旧物痕迹与前后呼应线索。' },
     };
     const spec = focusMap[value] || { weight: 0.65, tag: String(value), rule: `镜头优先聚焦于 ${value} 维度。` };
     decision.detailFocusWeight = spec.weight;
@@ -397,12 +444,264 @@ function applyBuiltinParamEffect(paramKey, value, pack, decision, prompt, render
   }
 
   if (paramKey === 'persona.restraint' || paramKey === 'restraint') {
-    const v = round4(clamp(value, 0, 1));
+    const v = normalizeUnitNumber(value);
     decision.restraintBias = v;
     decision.candidateWeights.subtle = round4(0.6 + v * 0.9);
     decision.candidateWeights.direct = round4(1.4 - v * 0.8);
-    pushRule('persona.restraint', `角色情绪外显克制度设为 ${v}，高值优先用动作与留白承载情绪。`, 'persona', 22);
+    pushRule('persona.restraint', `角色情绪外显克制度设为 ${v}，高值优先用动作与留白承载情绪。`, pack.domain || 'persona', 22);
     touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'action_ratio') {
+    const v = normalizeUnitNumber(value);
+    decision.candidateWeights.actionBeat = round4(0.5 + v * 1.1);
+    decision.candidateWeights.dialogueBeat = round4(1.3 - v * 0.6);
+    decision.dialogueRatio = round4(clamp(1 - v, 0, 1));
+    decision.tagBoosts['人物动作'] = round4((decision.tagBoosts['人物动作'] || 0) + (v - 0.5) * 20);
+    pushRule('action_ratio', `可见动作描写占比偏向 ${v}，同步压低冗余直白抒情。`, 'narrative', 20);
+    touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'keep_silence') {
+    const enabled = value === true;
+    decision.restraintBias = round4(clamp(decision.restraintBias + (enabled ? 0.12 : -0.12), 0, 1));
+    decision.candidateWeights.subtle = round4(clamp(decision.candidateWeights.subtle + (enabled ? 0.2 : -0.2), 0, 5));
+    decision.tagBoosts['留白较多'] = round4((decision.tagBoosts['留白较多'] || 0) + (enabled ? 10 : -10));
+    pushRule(
+      'keep_silence',
+      enabled ? '保留停顿与沉默留白，允许未言明的情绪悬置。' : '压缩无声停顿，减少空白间歇。',
+      'narrative',
+      17,
+    );
+    touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'clarity') {
+    const v = normalizeUnitNumber(value);
+    decision.candidateWeights.direct = round4(0.6 + v * 0.9);
+    decision.candidateWeights.subtle = round4(1.4 - v * 0.7);
+    decision.restraintBias = round4(clamp(1 - v, 0, 1));
+    pushRule('clarity', `表达直白度设为 ${v}，高值优先给出清晰立场与明确信息。`, 'narrative', 21);
+    touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'explicit_intent') {
+    const enabled = value === true;
+    decision.candidateWeights.direct = round4(clamp(decision.candidateWeights.direct + (enabled ? 0.25 : -0.2), 0, 5));
+    decision.tagBoosts['显式表意'] = round4(enabled ? 12 : -8);
+    pushRule(
+      'explicit_intent',
+      enabled ? '允许角色显式说出当下意图与态度，减少含混暗示。' : '保留隐含意图，避免角色直白剖白。',
+      'narrative',
+      17,
+    );
+    touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'echo_strength') {
+    const v = normalizeUnitNumber(value);
+    decision.candidateWeights.echo = round4(0.6 + v * 1.1);
+    decision.suspenseBias = round4(clamp(v * 0.8 + 0.1, 0, 1));
+    decision.tagBoosts['旧物线索'] = round4((decision.tagBoosts['旧物线索'] || 0) + (v - 0.5) * 20);
+    pushRule('echo_strength', `旧细节回响权重设为 ${v}，优先呼应已公开的意象与线索。`, 'narrative', 21);
+    touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'callback_window') {
+    const windowMap = {
+      recent: { boost: 4, suspense: 0.35, rule: '回溯跨度限定为近期场景，优先承接紧邻线索。' },
+      chapter: { boost: 8, suspense: 0.55, rule: '回溯跨度覆盖当前章节，编织中程呼应。' },
+      arc: { boost: 12, suspense: 0.75, rule: '回溯跨度覆盖整条篇章弧线，强化远距离回响。' },
+    };
+    const spec = windowMap[value];
+    if (!spec) return false;
+    decision.suspenseBias = spec.suspense;
+    decision.tagBoosts['旧物线索'] = round4((decision.tagBoosts['旧物线索'] || 0) + spec.boost);
+    pushRule('callback_window', spec.rule, 'narrative', 16);
+    touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'motif_strict') {
+    const enabled = value === true;
+    decision.tagBoosts['旧物线索'] = round4((decision.tagBoosts['旧物线索'] || 0) + (enabled ? 8 : -4));
+    decision.suspenseBias = round4(clamp(decision.suspenseBias + (enabled ? 0.1 : -0.1), 0, 1));
+    pushRule(
+      'motif_strict',
+      enabled ? '严格限定仅引用已公开线索与物象，禁止凭空补写秘密。' : '允许轻度延展关联意象，但仍不得越界泄密。',
+      'narrative',
+      19,
+    );
+    touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'style') {
+    if (!VALID_STYLES.has(value)) return false;
+    decision.preferredStyle = value;
+    if (value === 'subtle') decision.candidateWeights.subtle = round4(Math.max(decision.candidateWeights.subtle, 1.25));
+    if (value === 'direct') decision.candidateWeights.direct = round4(Math.max(decision.candidateWeights.direct, 1.25));
+    if (value === 'echo') decision.candidateWeights.echo = round4(Math.max(decision.candidateWeights.echo, 1.25));
+    pushRule('style', `默认回合叙事呈现偏向 "${value}"。`, 'narrative', 23);
+    touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'formality') {
+    const v = normalizeUnitNumber(value);
+    decision.restraintBias = round4(clamp(decision.restraintBias * 0.5 + v * 0.5, 0, 1));
+    decision.tagBoosts['正式措辞'] = round4((v - 0.5) * 20);
+    pushRule('formality', `角色措辞正式度设为 ${v}，高值保持书面与礼貌边界。`, 'persona', 18);
+    touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'defense_mode') {
+    const defenseMap = {
+      open: { restraint: 0.25, rule: '角色防御方式为坦诚开放，直接回应关切。' },
+      guarded: { restraint: 0.65, rule: '角色防御方式为保持戒心，先观察再表态。' },
+      deflect: { restraint: 0.75, rule: '角色防御方式为转移话题，以侧写回避核心。' },
+      dry_humor: { restraint: 0.55, rule: '角色防御方式为冷幽默化解压力与试探。' },
+    };
+    const spec = defenseMap[value];
+    if (!spec) return false;
+    decision.restraintBias = spec.restraint;
+    decision.tagBoosts[`defense:${value}`] = 10;
+    pushRule('defense_mode', spec.rule, 'persona', 19);
+    touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'keep_honorifics') {
+    const enabled = value === true;
+    decision.tagBoosts['保持称谓'] = enabled ? 10 : -5;
+    pushRule(
+      'keep_honorifics',
+      enabled ? '严格维持既有称谓习惯与距离感。' : '允许在熟悉语境下简化称谓。',
+      'persona',
+      15,
+    );
+    touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'reply_length') {
+    const lenMap = {
+      '短句': { shotRate: 7, dialogueRatio: 0.35, rule: '角色对白倾向短句利落，减少长段独白。' },
+      '均衡': { shotRate: 5, dialogueRatio: 0.5, rule: '角色对白句长保持均衡。' },
+      '偏长': { shotRate: 3.5, dialogueRatio: 0.7, rule: '允许角色使用较长句式展开论述与铺陈。' },
+    };
+    const spec = lenMap[value];
+    if (!spec) return false;
+    decision.dialogueRatio = spec.dialogueRatio;
+    render.shotRate = spec.shotRate;
+    pushRule('reply_length', spec.rule, 'persona', 14);
+    touchedOutputs.add('decision');
+    touchedOutputs.add('render');
+    return true;
+  }
+
+  if (paramKey === 'shot_tempo') {
+    const tempoMap = {
+      '舒缓': { shotRate: 3, pacing: 0.25, rule: '镜头切换保持舒缓长镜。' },
+      '均衡': { shotRate: 5, pacing: 0.5, rule: '镜头切换频率保持均衡。' },
+      '明快': { shotRate: 8, pacing: 0.85, rule: '镜头切换明快利落，缩短单镜停留。' },
+    };
+    const spec = tempoMap[value];
+    if (!spec) return false;
+    render.shotRate = spec.shotRate;
+    decision.pacingDensity = spec.pacing;
+    pushRule('shot_tempo', spec.rule, 'visual', 16);
+    touchedOutputs.add('decision');
+    touchedOutputs.add('render');
+    return true;
+  }
+
+  if (paramKey === 'motion_level') {
+    const v = normalizeUnitNumber(value);
+    const motion = v <= 0.1 ? 'none' : (v <= 0.45 ? 'drift' : (v <= 0.75 ? 'zoom_out' : 'ken_burns'));
+    render.motion = motion;
+    pushRule('motion_level', `运镜幅度设为 ${v}，映射为 ${motion}。`, 'visual', 15);
+    touchedOutputs.add('render');
+    return true;
+  }
+
+  if (paramKey === 'subtitle_mode') {
+    const subtitleMap = {
+      bottom: 'fade',
+      cinematic: 'fade',
+      minimal: 'instant',
+      off: 'instant',
+    };
+    const mapped = subtitleMap[value] || (VALID_SUBTITLE_MODES.has(value) ? value : null);
+    if (!mapped) return false;
+    render.subtitleMode = mapped;
+    pushRule('subtitle_mode', `字幕呈现模式设为 "${value}"（渲染映射：${mapped}）。`, 'visual', 14);
+    touchedOutputs.add('render');
+    return true;
+  }
+
+  if (paramKey === 'soft_transition') {
+    const enabled = value === true;
+    render.transition = enabled ? 'fade' : 'cut';
+    pushRule('soft_transition', enabled ? '优先采用柔和淡入淡出转场。' : '优先采用干脆硬切转场。', 'visual', 13);
+    touchedOutputs.add('render');
+    return true;
+  }
+
+  if (paramKey === 'layout_preset') {
+    const layoutMap = {
+      compact: 'compact',
+      standard: 'standard',
+      airy: 'spacious',
+      spacious: 'spacious',
+      split: 'split',
+    };
+    const mapped = layoutMap[value];
+    if (!mapped) return false;
+    render.editorialLayout = mapped;
+    pushRule('layout_preset', `分镜导出采用 "${value}" 版式模板（映射：${mapped}）。`, 'editorial', 14);
+    touchedOutputs.add('editorial');
+    return true;
+  }
+
+  if (paramKey === 'font_scale') {
+    const scale = round4(clamp(value, 80, 140));
+    decision.tagBoosts['editorial:font_scale'] = round4((scale - 100) / 2);
+    pushRule('font_scale', `分镜页字号缩放设为 ${scale}%。`, 'editorial', 12);
+    touchedOutputs.add('editorial');
+    touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'show_annotations') {
+    const enabled = value === true;
+    decision.tagBoosts['editorial:annotations'] = enabled ? 10 : 0;
+    pushRule('show_annotations', enabled ? '导出分镜页时显示备注注释栏。' : '导出分镜页时隐藏备注注释栏。', 'editorial', 11);
+    touchedOutputs.add('editorial');
+    touchedOutputs.add('decision');
+    return true;
+  }
+
+  if (paramKey === 'density_mode') {
+    const densityMap = {
+      '紧凑': { layout: 'compact', rate: 6.5, rule: '分镜页采用紧凑留白密度。' },
+      '适中': { layout: 'standard', rate: 5, rule: '分镜页采用适中留白密度。' },
+      '宽松': { layout: 'spacious', rate: 3.5, rule: '分镜页采用宽松留白密度。' },
+    };
+    const spec = densityMap[value];
+    if (!spec) return false;
+    render.editorialLayout = spec.layout;
+    render.shotRate = spec.rate;
+    pushRule('density_mode', spec.rule, 'editorial', 13);
+    touchedOutputs.add('editorial');
+    touchedOutputs.add('render');
     return true;
   }
 
@@ -412,7 +711,7 @@ function applyBuiltinParamEffect(paramKey, value, pack, decision, prompt, render
   }
 
   if (paramKey === 'narrative.suspense' || paramKey === 'suspense') {
-    const v = round4(clamp(value, 0, 1));
+    const v = normalizeUnitNumber(value);
     decision.suspenseBias = v;
     decision.candidateWeights.echo = round4(0.8 + v * 0.8);
     pushRule('narrative.suspense', `信息差与悬念保持度设为 ${v}，严禁提前泄底。`, 'narrative', 19);

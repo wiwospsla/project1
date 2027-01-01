@@ -1,7 +1,7 @@
 // HTTP route handler for P1 style plugin system (/api/style/*).
 // Follows resolve -> plan (dryRun preview, no write) -> apply (CAS expectedRev, 409 STYLE_REV_CONFLICT).
 // Uses style_selection_v1:* keys via ctx.getKv/ctx.setKv without adding them to rpDomains.
-import { evaluateModuleGate } from '../../core/module_runtime.mjs';
+import { evaluateModuleGate, hasAuthorAuthorization } from '../../core/module_runtime.mjs';
 import { listBuiltinStylePacks } from '../../core/style_builtin_packs.mjs';
 import {
   applyStyleSelection,
@@ -144,6 +144,12 @@ export async function handleStyleRoute({ method, pathname, request, response, ct
       if (!planned.ok) return send(statusForErrorCode(planned.code), planned);
       return send(200, { ...planned, persisted: false, dryRun: true });
     }
+    if (!hasAuthorAuthorization(body)) {
+      return send(403, {
+        ok: false,
+        code: 'AUTHORIZATION_REQUIRED',
+      });
+    }
     const gate = evaluateModuleGate(ctx.getKv, 'preference', ['style_apply']);
     if (!gate.ok) return send(gate.status || 409, gate);
     const applied = applyStyleSelection({
@@ -162,6 +168,12 @@ export async function handleStyleRoute({ method, pathname, request, response, ct
 
   if (method === 'POST' && pathname === '/api/style/rollback') {
     const body = await ctx.readBody(request, true);
+    if (!hasAuthorAuthorization(body)) {
+      return send(403, {
+        ok: false,
+        code: 'AUTHORIZATION_REQUIRED',
+      });
+    }
     const gate = evaluateModuleGate(ctx.getKv, 'preference', ['style_apply']);
     if (!gate.ok) return send(gate.status || 409, gate);
     const scope = resolveRequestScope(body, params, ctx);

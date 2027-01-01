@@ -5260,7 +5260,10 @@ function initStudioShell() {
   const groups = new Map();
   let currentSpace, currentCat;
   left.append(leftDrawerHead, subjectButton('人物、场景与事件'), navSearch, spaces, resultCount, clearSearch);
-  for (const [title, items] of NAV_GROUPS) {
+  for (const [title, rawItems] of NAV_GROUPS) {
+    const items = title === '演出' && !rawItems.some(([id]) => id === 'style')
+      ? [...rawItems, ['style', '风格参数']]
+      : rawItems;
     const tab = el('button', { type: 'button', class: 'ss-btn', 'data-ss-space': title }, title);
     tab.addEventListener('click', () => {
       currentSpace = title;
@@ -5276,8 +5279,8 @@ function initStudioShell() {
     for (const [id, label] of items) {
       const button = el('button', { type: 'button', class: 'ss-tree-item', 'data-ss-cat': id, 'data-label': label });
       button.append(el('span', {}, label), el('span', { class: 'ss-tree-badge' }));
-      button.addEventListener('click', () => navigate(id));
-      (findPanel(id).advanced ? more : group).append(button);
+      button.addEventListener('click', () => (id === 'style' ? store.setCat('style') : navigate(id)));
+      ((id === 'style' ? false : findPanel(id).advanced) ? more : group).append(button);
     }
     group.append(more);
     groups.set(title, { tab, group, heading, more });
