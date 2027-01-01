@@ -26,7 +26,9 @@ function topicsFor(studio,rp,project,epoch){
 import {testimony} from '../../core/testimony.mjs';
 import {opinionBeat} from '../../core/belief_disclosure.mjs';
 import {experienceView,experienceBeat,experienceTopics,planOptions} from '../../core/experience_view.mjs';
+import {actorBinding} from '../../core/actor_identity.mjs';
 import {lifeAction} from '../../core/life.mjs';
+import { buildMemoryRecallBlock } from '../../core/memory_index.mjs';
 import { storyStyle, chooseStyle, resolveTurnPreferencePolicy } from './story_style.mjs';
 import { buildPreferencePromptBlock } from '../../core/author_preference.mjs';
 import { planScene, guardScene, renderLocal, privateAction } from '../../core/story_compass.mjs';
@@ -521,11 +523,35 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     const ocDigest = oc.length === 1 ? `当前角色防御方式 ${oc[0].defense}` : '';
     const baseVersion = ctx.getRuntimeVersion();
     const prefPromptBlock = buildPreferencePromptBlock(prefPolicy, { characterPhilosophy: speaker?.philosophy || '' });
+    const recent = companionView(audience).history.slice(-2).map(h => h.content);
+    const boundActors = Object.values(studioCur.actors || {}).filter((a) => a && actorBinding(a) === companionId);
+    const companionActor = boundActors.length === 1 ? boundActors[0] : null;
+    const recallQuery = [playerAction, ...recent].filter(Boolean).join(' ').trim();
+    const memoryRecall = companionActor && recallQuery
+      ? buildMemoryRecallBlock(companionActor, {
+        query: recallQuery,
+        limit: 5,
+        viewer: 'self',
+        witness: companionId,
+        excludeKinds: ['gamelet_result'],
+        preset: isDsmp ? 'dsmp_s2' : 'windblume',
+      })
+      : { ok: true, engine: 'fallback', query: '', total: 0, matched: 0, usedIds: [], block: '', truncated: false };
+    if (memoryRecall.usedIds.length > 0) {
+      diag.record({
+        level: 'info',
+        scope: 'memory-recall',
+        traceId: nextTraceId(),
+        code: 'MEMORY_RECALL_INJECTED',
+        message: `matched=${memoryRecall.matched} used=${memoryRecall.usedIds.join(',')}`,
+      });
+    }
     if (prompt[0]?.role === 'system') {
-      const extraParts = [role, ocDigest, studioSteer, plan.steering, prefPromptBlock, ...(spCur.authorOverrides || [])].filter(Boolean);
+      const extraParts = [
+        role, ocDigest, studioSteer, plan.steering, prefPromptBlock, memoryRecall.block, ...(spCur.authorOverrides || []),
+      ].filter(Boolean);
       prompt[0] = { role: 'system', content: `${prompt[0].content}\n${extraParts.join('\n')}` };
     }
-    const recent = companionView(audience).history.slice(-2).map(h => h.content);
     const activeLore = retrieveActiveLore(cur.lorebook, [playerAction, ...recent]);
     const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
     const llmKey = process.env.P1_LLM_API_KEY || '';
@@ -665,6 +691,11 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
         selfSwitches: bus.gearState.selfSwitches,
       },
       visuals: resolveStageVisuals(nextState, liveUi, turnResult?.speaker || liveUi.companion),
+      memoryRecall: {
+        matched: memoryRecall.matched,
+        usedIds: memoryRecall.usedIds,
+        truncated: Boolean(memoryRecall.truncated),
+      },
       compiledPromptTurns: prompt.length,
     });
   }

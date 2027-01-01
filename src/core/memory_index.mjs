@@ -189,6 +189,9 @@ export function queryMemoryIndex(index, options = {}) {
   const branch = options.branch ? String(options.branch) : '';
   const witness = options.witness ? String(options.witness) : '';
   const kind = options.kind ? String(options.kind) : '';
+  const excludeKinds = Array.isArray(options.excludeKinds)
+    ? new Set(options.excludeKinds.map((k) => String(k || '')).filter(Boolean))
+    : null;
   const qRaw = String(options.query || options.q || '').trim();
   const qLower = qRaw.toLowerCase();
   const limit = normalizeLimit(options.limit, 50);
@@ -199,6 +202,7 @@ export function queryMemoryIndex(index, options = {}) {
     if (branch && entry.branch !== branch) return false;
     if (witness && entry.witness !== witness) return false;
     if (kind && entry.kind !== kind) return false;
+    if (excludeKinds && excludeKinds.has(String(entry?.kind || ''))) return false;
     return true;
   });
 
@@ -284,4 +288,116 @@ export function queryMemoryIndex(index, options = {}) {
 export function recallMemories(actorOrEntries, options = {}) {
   const index = createMemoryIndex(actorOrEntries, options);
   return queryMemoryIndex(index, options);
+}
+
+const MAX_RECALL_BLOCK_LIMIT = 8;
+const DEFAULT_RECALL_BLOCK_LIMIT = 5;
+const DEFAULT_RECALL_MAX_CHARS = 600;
+
+function normalizeBlockLimit(raw) {
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n <= 0) return DEFAULT_RECALL_BLOCK_LIMIT;
+  return Math.min(n, MAX_RECALL_BLOCK_LIMIT);
+}
+
+function normalizeMaxChars(raw) {
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n <= 0) return DEFAULT_RECALL_MAX_CHARS;
+  return n;
+}
+
+export function buildMemoryRecallBlock(actorOrEntries, options = {}) {
+  const query = String(options.query || options.q || '').trim();
+  const limit = normalizeBlockLimit(options.limit);
+  const maxChars = normalizeMaxChars(options.maxChars);
+  if (!query) {
+    return {
+      ok: true,
+      engine: 'fallback',
+      query: '',
+      total: 0,
+      matched: 0,
+      usedIds: [],
+      block: '',
+      truncated: false,
+    };
+  }
+  const recallOpts = {
+    query,
+    limit,
+    viewer: options.viewer ? String(options.viewer) : 'self',
+    branch: options.branch ? String(options.branch) : '',
+    witness: options.witness ? String(options.witness) : '',
+    kind: options.kind ? String(options.kind) : '',
+    excludeKinds: Array.isArray(options.excludeKinds) ? options.excludeKinds : undefined,
+    preset: options.preset,
+    MiniSearch: options.MiniSearch,
+  };
+  const res = recallMemories(actorOrEntries, recallOpts);
+  if (!res.items.length) {
+    return {
+      ok: true,
+      engine: res.engine,
+      query,
+      total: 0,
+      matched: 0,
+      usedIds: [],
+      block: '',
+      truncated: false,
+    };
+  }
+  const header = '【相关记忆】';
+  const usedIds = [];
+  const lines = [header];
+  let len = header.length;
+  let truncated = res.total > res.items.length;
+
+  for (let i = 0; i < res.items.length; i += 1) {
+    const entry = res.items[i];
+    const rawText = String(entry?.text || '').replace(/\s+/g, ' ').trim();
+    if (!rawText) continue;
+    const id = entryKey(entry, i);
+    const line = `- ${rawText}`;
+    const nextLen = len + 1 + line.length;
+    if (nextLen <= maxChars) {
+      lines.push(line);
+      usedIds.push(id);
+      len = nextLen;
+      continue;
+    }
+    truncated = true;
+    if (usedIds.length === 0) {
+      const budget = maxChars - header.length - 3;
+      if (budget > 1) {
+        const clipped = budget > 2 ? `${rawText.slice(0, budget - 1)}…` : rawText.slice(0, budget);
+        lines.push(`- ${clipped}`);
+        usedIds.push(id);
+      }
+    }
+    break;
+  }
+
+  if (!usedIds.length) {
+    return {
+      ok: true,
+      engine: res.engine,
+      query,
+      total: res.total,
+      matched: 0,
+      usedIds: [],
+      block: '',
+      truncated: true,
+    };
+  }
+
+  return {
+    ok: true,
+    engine: res.engine,
+    query,
+    total: res.total,
+    matched: res.total,
+    usedIds,
+    block: lines.join('\n'),
+    truncated,
+  };
 }
