@@ -144,7 +144,17 @@ const assets = new Map([
   ['/vendor/animejs/anime.umd.min.js', ['vendor/animejs/anime.umd.min.js', 'application/javascript']],
   ['/vendor/animejs/LICENSE.md', ['vendor/animejs/LICENSE.md', 'text/plain']],
   ['/vendor/vttjs/vtt.min.js', ['vendor/vttjs/vtt.min.js', 'application/javascript']],
-  ['/vendor/vttjs/LICENSE', ['vendor/vttjs/LICENSE', 'text/plain']]
+  ['/vendor/vttjs/LICENSE', ['vendor/vttjs/LICENSE', 'text/plain']],
+  ['/vendor/cytoscape/cytoscape.min.js', ['vendor/cytoscape/cytoscape.min.js', 'application/javascript']],
+  ['/vendor/cytoscape/LICENSE', ['vendor/cytoscape/LICENSE', 'text/plain']],
+  ['/vendor/dagre/dagre.min.js', ['vendor/dagre/dagre.min.js', 'application/javascript']],
+  ['/vendor/dagre/LICENSE', ['vendor/dagre/LICENSE', 'text/plain']],
+  ['/vendor/minisearch/minisearch.min.js', ['vendor/minisearch/minisearch.min.js', 'application/javascript']],
+  ['/vendor/minisearch/LICENSE', ['vendor/minisearch/LICENSE', 'text/plain']],
+  ['/vendor/fflate/fflate.min.js', ['vendor/fflate/fflate.min.js', 'application/javascript']],
+  ['/vendor/fflate/LICENSE', ['vendor/fflate/LICENSE', 'text/plain']],
+  ['/vendor/wavesurfer/wavesurfer.min.js', ['vendor/wavesurfer/wavesurfer.min.js', 'application/javascript']],
+  ['/vendor/wavesurfer/LICENSE', ['vendor/wavesurfer/LICENSE', 'text/plain']]
 ]);
 
 const assetExtensions = new Map([

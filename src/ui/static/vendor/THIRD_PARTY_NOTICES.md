@@ -36,3 +36,84 @@ This project vendors the following unmodified upstream bundles locally so that e
   - **Size:** `10175` bytes
   - **SHA-256:** `809fa1ed21450f59827d1e9aec720bbc4b687434fa22283c6cb5dd82a47ab9c0`
 - **License summary:** Apache License, Version 2.0 — Copyright (c) Mozilla Foundation and vtt.js contributors. Licensed under the Apache License, Version 2.0 (see `LICENSE` for full terms and conditions). Provided on an "AS IS" basis without warranties or conditions of any kind.
+
+## 3. cytoscape.js (MIT License)
+
+- **Repository:** https://github.com/cytoscape/cytoscape.js
+- **Version:** `3.35.1`
+- **Vendored bundle:** `src/ui/static/vendor/cytoscape/cytoscape.min.js`
+  - **Size:** `443591` bytes
+  - **SHA-256:** `01f8eb13651e2ab576d59b3757006707a916e460828707de37a34b40b7a0ff06`
+- **License file:** `src/ui/static/vendor/cytoscape/LICENSE`
+  - **Size:** `1082` bytes
+  - **SHA-256:** `eb319c6e6f233607f71e8e2f450391751883cfc0eeb3ca7ef574c13d1d9c2203`
+- **License:** MIT License
+- **License summary:** MIT License — Copyright (c) 2016-2026, The Cytoscape Consortium.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.
+
+## 4. @dagrejs/dagre (MIT License)
+
+- **Repository:** https://github.com/dagrejs/dagre
+- **Version:** `3.1.5`
+- **Vendored bundle:** `src/ui/static/vendor/dagre/dagre.min.js`
+  - **Size:** `50992` bytes
+  - **SHA-256:** `29084a30f9d1d5824566d24bdf78f7ae6ab46aa617af9be01401330ddd293809`
+- **License file:** `src/ui/static/vendor/dagre/LICENSE`
+  - **Size:** `1062` bytes
+  - **SHA-256:** `6a349742a6cb219d5a2fc8d0844f6d89a6efc62e20c664450d884fc7ff2d6015`
+- **License:** MIT License
+- **License summary:** MIT License — Copyright (c) 2012-2014 Chris Pettitt.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.
+
+## 5. minisearch (MIT License)
+
+- **Repository:** https://github.com/lucaong/minisearch
+- **Version:** `7.3.0`
+- **Vendored bundle:** `src/ui/static/vendor/minisearch/minisearch.min.js`
+  - **Size:** `19333` bytes
+  - **SHA-256:** `00be322cab880de6f531525e0618765c2789b605085d605ddf998e1d3258f774`
+- **License file:** `src/ui/static/vendor/minisearch/LICENSE`
+  - **Size:** `1051` bytes
+  - **SHA-256:** `70d37354d6395629fb99edb28cb37a5d356ffa24a48cd02a5def5b83a300a899`
+- **License:** MIT License
+- **License summary:** MIT License — Copyright 2022 Luca Ongaro.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.
+
+## 6. fflate (MIT License)
+
+- **Repository:** https://github.com/101arrowz/fflate
+- **Version:** `0.8.4`
+- **Vendored bundle:** `src/ui/static/vendor/fflate/fflate.min.js`
+  - **Size:** `34293` bytes
+  - **SHA-256:** `f1207c7b7730d0138d47f46498c8fcfbf55dcfd0a9c76aeafa3c9c1d8b0abc60`
+- **License file:** `src/ui/static/vendor/fflate/LICENSE`
+  - **Size:** `1069` bytes
+  - **SHA-256:** `0a1df3a083d0c010560aa342e87959c8c1070e6fd54545741f083f22d0c8b551`
+- **License:** MIT License
+- **License summary:** MIT License — Copyright (c) 2026 Arjun Barrett.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.
+
+## 7. wavesurfer.js (BSD 3-Clause License)
+
+- **Repository:** https://github.com/katspaugh/wavesurfer.js
+- **Version:** `8.1.7`
+- **Vendored bundle:** `src/ui/static/vendor/wavesurfer/wavesurfer.min.js`
+  - **Size:** `59376` bytes
+  - **SHA-256:** `8658071576d26c702f6acc5c540d8cef025a24edd884516119d5b5b71695324d`
+- **License file:** `src/ui/static/vendor/wavesurfer/LICENSE`
+  - **Size:** `1531` bytes
+  - **SHA-256:** `0fc992dc27cc34dde78bfeb024b4cadff6320f0dcbee2f1228efaeb533ca1364`
+- **License:** BSD 3-Clause License
+- **License summary:** BSD 3-Clause License — Copyright (c) 2012-2023, katspaugh and contributors.
+  All rights reserved. Redistribution and use in source and binary forms, with or without modification,
+  are permitted provided the copyright notice, conditions, and disclaimer are retained, and contributor
+  names are not used to endorse derived products without prior written permission.
+  Provided "AS IS" without warranty.
