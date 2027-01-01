@@ -2469,3 +2469,146 @@ function syncAudioWaveformFromSelection() {
 $('tl-clip-inspector')?.addEventListener('click', () => syncAudioWaveformFromSelection());
 $('tl-mode-multi')?.addEventListener('click', () => syncAudioWaveformFromSelection());
 $('tl-lanes')?.addEventListener('click', () => syncAudioWaveformFromSelection());
+
+// R6-Batch1 T5: Pointer drag and edge-trim for multi-track timeline clips.
+// Reuses existing editTimeline op shapes, applyTlOp commit path, and save flow.
+const TL_DRAG_EDGE_PX = 8;
+const TL_DRAG_THRESHOLD_PX = 3;
+let tlPointerDrag = null;
+let tlSuppressClickClipId = '';
+
+function buildTlPointerDragOp(state, deltaPx, pxPerSec, playhead) {
+  if (!state || !Number.isFinite(deltaPx) || !Number.isFinite(pxPerSec) || pxPerSec <= 0) return null;
+  const deltaSec = Number((deltaPx / pxPerSec).toFixed(3));
+  if (state.mode === 'move') {
+    const start = Math.max(0, Number((state.origStart + deltaSec).toFixed(3)));
+    return { type: 'moveClip', clipId: state.clipId, start, playhead };
+  }
+  if (state.mode === 'trim-left') {
+    return { type: 'trimClip', clipId: state.clipId, edge: 'left', delta: deltaSec, playhead };
+  }
+  if (state.mode === 'trim-right') {
+    return { type: 'trimClip', clipId: state.clipId, edge: 'right', delta: deltaSec, playhead };
+  }
+  return null;
+}
+
+function triggerExistingDirectorSave() {
+  if (demo || sourceSnapshot) return false;
+  const saveBtn = $('save');
+  if (!saveBtn || saveBtn.hidden || saveBtn.disabled) return false;
+  if (typeof saveBtn.onclick === 'function') {
+    saveBtn.onclick();
+    return true;
+  }
+  if (typeof saveBtn.click === 'function') {
+    saveBtn.click();
+    return true;
+  }
+  return false;
+}
+
+function detectTlClipDragMode(btn, clientX) {
+  const rect = typeof btn.getBoundingClientRect === 'function' ? btn.getBoundingClientRect() : null;
+  if (!rect || !Number.isFinite(clientX)) return 'move';
+  const offsetX = clientX - rect.left;
+  const width = Number(rect.width) || 0;
+  const edge = Math.min(TL_DRAG_EDGE_PX, Math.max(4, width * 0.25));
+  if (offsetX <= edge) return 'trim-left';
+  if (offsetX >= width - edge) return 'trim-right';
+  return 'move';
+}
+
+function bindMultiTimelinePointerDrag() {
+  const lanes = $('tl-lanes');
+  if (!lanes || lanes.dataset?.dragBound === '1') return;
+  if (lanes.dataset) lanes.dataset.dragBound = '1';
+
+  lanes.addEventListener('pointerdown', e => {
+    if (e.button !== undefined && e.button !== 0) return;
+    const btn = e.target?.closest?.('.tl-clip[data-clip-id]');
+    if (!btn || !hasEditableTimeline(board) || sourceSnapshot) return;
+    const clipId = btn.dataset.clipId;
+    const clip = board.timeline.clips.find(c => c.id === clipId);
+    if (!clip) return;
+    const trk = board.timeline.tracks.find(t => t.id === clip.trackId);
+    if (clip.locked || trk?.locked) {
+      tlMsg(trk?.locked ? '所属轨道已锁定，请先解锁轨道' : '片段已锁定，请先解锁片段');
+      return;
+    }
+    const mode = detectTlClipDragMode(btn, e.clientX);
+    tlPointerDrag = {
+      pointerId: e.pointerId,
+      clipId,
+      btn,
+      mode,
+      startX: e.clientX,
+      lastX: e.clientX,
+      origStart: clip.start,
+      origDuration: clip.duration,
+      origLeftPx: parseFloat(btn.style?.left) || clip.start * tlCurrentPxPerSec,
+      origWidthPx: parseFloat(btn.style?.width) || Math.max(22, clip.duration * tlCurrentPxPerSec),
+      moved: false,
+    };
+    if (typeof btn.setPointerCapture === 'function' && e.pointerId !== undefined) {
+      try { btn.setPointerCapture(e.pointerId); } catch {}
+    }
+  });
+
+  lanes.addEventListener('pointermove', e => {
+    const state = tlPointerDrag;
+    if (!state || e.pointerId !== state.pointerId) return;
+    const deltaPx = e.clientX - state.startX;
+    state.lastX = e.clientX;
+    if (!state.moved && Math.abs(deltaPx) < TL_DRAG_THRESHOLD_PX) return;
+    state.moved = true;
+    const minW = 22;
+    if (state.mode === 'move') {
+      const nextLeft = Math.max(0, state.origLeftPx + deltaPx);
+      state.btn.style.left = `${nextLeft}px`;
+    } else if (state.mode === 'trim-left') {
+      const clampedDelta = Math.min(state.origWidthPx - minW, deltaPx);
+      const nextLeft = Math.max(0, state.origLeftPx + clampedDelta);
+      const actualDelta = nextLeft - state.origLeftPx;
+      state.btn.style.left = `${nextLeft}px`;
+      state.btn.style.width = `${Math.max(minW, state.origWidthPx - actualDelta)}px`;
+    } else if (state.mode === 'trim-right') {
+      state.btn.style.width = `${Math.max(minW, state.origWidthPx + deltaPx)}px`;
+    }
+  });
+
+  const finishDrag = e => {
+    const state = tlPointerDrag;
+    if (!state || e.pointerId !== state.pointerId) return;
+    tlPointerDrag = null;
+    if (typeof state.btn.releasePointerCapture === 'function' && e.pointerId !== undefined) {
+      try { state.btn.releasePointerCapture(e.pointerId); } catch {}
+    }
+    if (!state.moved) return;
+    tlSuppressClickClipId = state.clipId;
+    const deltaPx = state.lastX - state.startX;
+    const playhead = typeof transport?.time === 'function' ? transport.time() : 0;
+    const op = buildTlPointerDragOp(state, deltaPx, tlCurrentPxPerSec, playhead);
+    const label = state.mode === 'move' ? '已拖动' : (state.mode === 'trim-left' ? '已左裁边' : '已右裁边');
+    const committed = op ? applyTlOp(op, label) : false;
+    if (committed) {
+      triggerExistingDirectorSave();
+    } else {
+      renderMultiTimeline();
+    }
+  };
+
+  lanes.addEventListener('pointerup', finishDrag);
+  lanes.addEventListener('pointercancel', finishDrag);
+  lanes.addEventListener('click', e => {
+    if (!tlSuppressClickClipId) return;
+    const btn = e.target?.closest?.('.tl-clip[data-clip-id]');
+    if (btn && btn.dataset.clipId === tlSuppressClickClipId) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    tlSuppressClickClipId = '';
+  }, true);
+}
+
+bindMultiTimelinePointerDrag();
