@@ -1,3 +1,12 @@
+import vm from 'node:vm';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  buildStoryGrammarRules,
+  compileStoryFactors,
+  generateStoryBeats,
+} from '../../core/story_grammar.mjs';
 import { createDefaultWorldSim, injectTextIntoSim, stepWorldSim, projectNodeFocus } from '../../core/world_sim_plus.mjs';
 import { ocRevision } from './oc_revision.mjs';
 import { matchIdentity } from '../../core/actor_identity.mjs';
@@ -187,9 +196,35 @@ const verifyOcBackbonePlan = (graph, provider, plan, { expectedOcRev = null, cur
 const storyPreset = (getKv) => getKv('rp_mainline_state')?.preset || 'windblume';
 const storyReceiptKey = (projectId, commandId) => JSON.stringify(['story-process-receipt-v1', projectId, commandId]);
 
+const STORY_GRAMMAR_BUNDLE = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'static',
+  'vendor',
+  'story-grammar',
+  'story-grammar.bundle.js',
+);
+let cachedStoryGrammar = null;
+const loadStoryGrammarModule = () => {
+  if (cachedStoryGrammar) return cachedStoryGrammar;
+  try {
+    const src = readFileSync(STORY_GRAMMAR_BUNDLE, 'utf8');
+    const sandbox = {};
+    sandbox.globalThis = sandbox;
+    sandbox.self = sandbox;
+    sandbox.window = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(src, sandbox, { filename: 'vendor/story-grammar/story-grammar.bundle.js' });
+    cachedStoryGrammar = sandbox.StoryGrammar || null;
+    return cachedStoryGrammar;
+  } catch {
+    return null;
+  }
+};
+
 export async function handleOcStoryRoute({ method, pathname, request, response, ctx }) {
   if (!pathname.startsWith('/api/story-process/') && !pathname.startsWith('/api/sim/')
-    && !pathname.startsWith('/api/oc-sim/')) return false;
+    && !pathname.startsWith('/api/oc-sim/') && pathname !== '/api/story/grammar-preview') return false;
   const { readBody, getKv, setKv, getOcGraph, transaction } = ctx;
   const parsedUrl = new URL(request.url, 'http://127.0.0.1');
   // Handlers below reply via 'return sendJson(...)'; make that signal handled.
@@ -638,6 +673,26 @@ export async function handleOcStoryRoute({ method, pathname, request, response, 
         });
       }
       patch = built.patch;
+    } else if (patch?.op === 'set_story_factors' && !Array.isArray(patch.factors)) {
+      if (observer !== 'author') {
+        return sendJson(response, 403, {
+          ok: false,
+          code: 'FORBIDDEN_OBSERVER',
+          observer,
+          epoch: runEpoch(ctx),
+          projectId: activeProjectId(getKv),
+        });
+      }
+      const sourceInput = patch.styleEffect || patch.factorsInput || patch.input || {};
+      const compiled = compileStoryFactors(sourceInput, loadStoryGrammarModule(), {
+        seed: patch.seed ?? body?.seed ?? 'story-factors-plan-v1',
+        count: patch.count,
+      });
+      patch = {
+        op: 'set_story_factors',
+        factors: compiled.factors,
+        ...(patch.mode === 'merge' ? { mode: 'merge' } : {}),
+      };
     }
     const res = planStoryEdit(sp, patch, {
       expectedStoryRev: body?.expectedStoryRev || null,
@@ -1042,6 +1097,24 @@ export async function handleOcStoryRoute({ method, pathname, request, response, 
     return sendJson(response, 200, {
       ...res,
       futures: previewThreeFutures(res.graph, srcId),
+    });
+  }
+
+  if (method === 'GET' && pathname === '/api/story/grammar-preview') {
+    const storyGrammar = loadStoryGrammarModule();
+    const inputFactors = {
+      pacing: parsedUrl.searchParams.get('pacing') ?? parsedUrl.searchParams.get('pacing_density') ?? undefined,
+      dialogueDensity: parsedUrl.searchParams.get('dialogueDensity') ?? parsedUrl.searchParams.get('dialogue_density') ?? undefined,
+      detailFocus: parsedUrl.searchParams.get('detailFocus') ?? parsedUrl.searchParams.get('detail_focus') ?? undefined,
+    };
+    const seed = parsedUrl.searchParams.get('seed') ?? 'preview-seed-1';
+    const count = Number(parsedUrl.searchParams.get('count') || 3);
+    const compiled = compileStoryFactors(inputFactors, storyGrammar, { seed, count });
+    return sendJson(response, compiled.ok ? 200 : 400, {
+      ...compiled,
+      readOnly: true,
+      provider: 'story-grammar',
+      version: '1.2.8',
     });
   }
 

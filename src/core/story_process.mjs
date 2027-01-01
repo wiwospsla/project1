@@ -25,9 +25,11 @@ export { createDsmpStoryProcessState };
 export const STORY_PROCESS_MODULE_VERSION = '1.0.0';
 export const STORY_PROVIDER_ID = 'studio.story';
 const STORY_VALID_CAUSAL_KINDS = new Set(['causes', 'enables', 'contradicts', 'foreshadows', 'reveals', 'blocks']);
+const STORY_VALID_FACTOR_KINDS = new Set(['structure', 'role', 'event', 'conflict', 'motif', 'arc']);
 const STORY_VALID_VISIBILITY = new Set(['public', 'author', 'restricted']);
 const STORY_MAX_FACTS = 64;
 const STORY_MAX_LINKS = 128;
+const STORY_MAX_FACTORS = 64;
 const STORY_MAX_HISTORY = 24;
 
 const CLEAN_VIEWS = new Set(['chronological', 'mystery', 'dramatic_irony', 'rashomon']);
@@ -408,6 +410,15 @@ export function compileStorySteeringBlock(state, { activeActorId = '', styleEffe
   if (state.authorOverrides.length) {
     lines.push(`- 作者纠偏红线: ${state.authorOverrides.join('；')}`);
   }
+  const factors = normalizeStoryFactorsList(state?.storyFactors);
+  if (factors.length > 0) {
+    const summary = summarizeStoryFactors(factors);
+    const dist = Object.entries(summary.byKind)
+      .filter(([, n]) => n > 0)
+      .map(([k, n]) => `${k}:${n}`)
+      .join(',');
+    lines.push(`- 结构化故事因子(StoryGrammar): 共 ${summary.count} 条 | 权重均值=${summary.avgStyleWeight} | 分布=${dist}`);
+  }
   if (styleEffect && typeof styleEffect === 'object' && Array.isArray(styleEffect.prompt)) {
     for (const line of styleEffect.prompt.slice(0, 16)) {
       if (typeof line === 'string' && line.trim()) {
@@ -517,6 +528,78 @@ function defaultCausalLinksFor(fabula) {
 }
 
 // Upgrade any legacy or newly created storyProcess state into a normalized editable story graph.
+function clampFactorWeight(raw, fallback = 0.5) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  if (n < 0) return 0;
+  if (n > 1) return 1;
+  return Math.round(n * 1000) / 1000;
+}
+
+function normalizeFactorStrings(raw, maxItems = 16) {
+  if (!Array.isArray(raw)) return freeze([]);
+  const cleaned = [...new Set(raw.map((v) => normText(v, 96)).filter(Boolean))].slice(0, maxItems);
+  return freeze(cleaned);
+}
+
+function normalizeStoryFactorRecord(raw, index = 0) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const kind = String(raw.kind || '').trim().toLowerCase();
+  if (!STORY_VALID_FACTOR_KINDS.has(kind)) return null;
+  const id = cleanId(raw.id, `sf_${kind}_${index + 1}`);
+  const params = raw.params && typeof raw.params === 'object' && !Array.isArray(raw.params)
+    ? freeze(cloneData(raw.params))
+    : freeze({});
+  return freeze({
+    id,
+    kind,
+    params,
+    preconditions: normalizeFactorStrings(raw.preconditions),
+    postconditions: normalizeFactorStrings(raw.postconditions),
+    styleWeight: clampFactorWeight(raw.styleWeight, 0.5),
+  });
+}
+
+function normalizeStoryFactorsList(raw) {
+  if (!Array.isArray(raw)) return freeze([]);
+  const byId = new Map();
+  for (let i = 0; i < raw.length; i += 1) {
+    const entry = normalizeStoryFactorRecord(raw[i], i);
+    if (!entry) continue;
+    byId.set(entry.id, entry);
+  }
+  return freeze([...byId.values()].slice(0, STORY_MAX_FACTORS));
+}
+
+function summarizeStoryFactors(rawFactors = []) {
+  const list = Array.isArray(rawFactors) ? rawFactors : [];
+  const byKind = {
+    structure: 0,
+    role: 0,
+    event: 0,
+    conflict: 0,
+    motif: 0,
+    arc: 0,
+  };
+  let weightSum = 0;
+  const ids = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    if (Object.prototype.hasOwnProperty.call(byKind, item.kind)) {
+      byKind[item.kind] += 1;
+    }
+    weightSum += clampFactorWeight(item.styleWeight, 0.5);
+    if (item.id) ids.push(item.id);
+  }
+  const avgStyleWeight = list.length > 0 ? Math.round((weightSum / list.length) * 1000) / 1000 : 0;
+  return freeze({
+    count: list.length,
+    byKind: freeze(byKind),
+    avgStyleWeight,
+    ids: freeze(ids),
+  });
+}
+
 // Strictly preserves existing fields and keeps standalone hand-authored mode working without world/model.
 export function ensureStoryWorkbenchState(rawState = null, preset = 'windblume') {
   const defaults = createStoryProcessState(preset);
@@ -595,6 +678,7 @@ export function ensureStoryWorkbenchState(rawState = null, preset = 'windblume')
   const provenance = base.provenance && typeof base.provenance === 'object'
     ? freeze({ ...base.provenance })
     : freeze({ mode: standaloneMode ? 'standalone_hand_authored' : 'hybrid', linkedWorldNodeId: '', linkedActorId: '' });
+  const storyFactors = normalizeStoryFactorsList(base.storyFactors);
 
   return freeze({
     ...base,
@@ -616,6 +700,7 @@ export function ensureStoryWorkbenchState(rawState = null, preset = 'windblume')
     presentationOrder,
     scriptDraft,
     provenance,
+    storyFactors,
     history,
   });
 }
@@ -800,12 +885,16 @@ function buildStoryBackboneRegistry(providerState = {}) {
     enabled: providerState.enabled !== false,
     readOnly: false,
     observers: ['author', 'player', 'public', 'jean', 'diluc', 'venti', 'flora', 'ally', 'rival'],
-    reads: ['story.fabula', 'story.causalLinks', 'story.presentationOrder', 'story.scriptDraft'],
-    writes: ['story.fabula', 'story.causalLinks', 'story.presentationOrder', 'story.scriptDraft', 'story.foreshadows'],
+    reads: ['story.fabula', 'story.causalLinks', 'story.presentationOrder', 'story.scriptDraft', 'story.storyFactors'],
+    writes: [
+      'story.fabula', 'story.causalLinks', 'story.presentationOrder',
+      'story.scriptDraft', 'story.foreshadows', 'story.storyFactors',
+    ],
     operations: [
       'upsert_fact', 'delete_fact', 'upsert_causal_link', 'delete_causal_link',
       'set_presentation_order', 'set_syuzhet_mode', 'set_script_draft',
       'set_standalone_mode', 'upsert_foreshadow', 'update_bdi', 'add_override',
+      'set_story_factors',
       'undo', 'restore_snapshot',
     ],
   }]);
@@ -1229,11 +1318,14 @@ export function resolveStoryWorkbench(state, {
     ? freeze(lifeCandidates)
     : projectLifeEventCandidates(studioState, { observer, actorId, preset: s.preset, storyState: s, branch });
   const lifeActors = listBindableLifeActors(studioState, { preset: s.preset });
+  const storyFactorSummary = summarizeStoryFactors(s.storyFactors);
   return freeze({
     ok: true,
     backbone: resolved,
     provider: prov,
     view,
+    storyFactors: freeze(cloneData(s.storyFactors)),
+    storyFactorSummary,
     activityCandidates: candidates,
     lifeCandidates: lifeCands,
     lifeActors,
@@ -1278,6 +1370,7 @@ function makeUndoSnapshot(state, reason = 'edit') {
     foreshadows: cloneData(state.foreshadows),
     authorOverrides: cloneData(state.authorOverrides),
     provenance: cloneData(state.provenance),
+    storyFactors: cloneData(state.storyFactors),
   });
 }
 
@@ -1423,6 +1516,21 @@ function applyStoryPatchPure(state, patch = {}) {
     next = out.state;
     summary = '新增作者纠偏红线';
     explanations.push('后续编译提示词将强制附带该红线。');
+  } else if (op === 'set_story_factors') {
+    if (!Array.isArray(patch.factors)) return { ok: false, code: 'INVALID_STORY_FACTORS' };
+    const normalized = normalizeStoryFactorsList(patch.factors);
+    if (patch.factors.length > 0 && normalized.length === 0) {
+      return { ok: false, code: 'INVALID_STORY_FACTORS' };
+    }
+    let nextFactors = normalized;
+    if (patch.mode === 'merge') {
+      const merged = new Map(s.storyFactors.map((item) => [item.id, item]));
+      for (const item of normalized) merged.set(item.id, item);
+      nextFactors = freeze([...merged.values()].slice(0, STORY_MAX_FACTORS));
+    }
+    next = freeze({ ...s, storyFactors: nextFactors });
+    summary = `更新结构化故事因子（共 ${nextFactors.length} 条）`;
+    explanations.push('结构化因子已写入权威 story state，并由 resolveStoryWorkbench 读取。');
   } else if (op === 'undo') {
     if (s.history.length === 0) return { ok: false, code: 'NOTHING_TO_UNDO' };
     const snap = s.history[s.history.length - 1];
@@ -1438,6 +1546,7 @@ function applyStoryPatchPure(state, patch = {}) {
       foreshadows: freeze(snap.foreshadows),
       authorOverrides: freeze(snap.authorOverrides),
       provenance: freeze(snap.provenance),
+      storyFactors: normalizeStoryFactorsList(snap.storyFactors),
       history: freeze(s.history.slice(0, -1)),
     });
     summary = `撤销至 rev ${snap.rev}（${snap.reason}）`;
@@ -1458,6 +1567,7 @@ function applyStoryPatchPure(state, patch = {}) {
       foreshadows: freeze(snap.foreshadows),
       authorOverrides: freeze(snap.authorOverrides),
       provenance: freeze(snap.provenance),
+      storyFactors: normalizeStoryFactorsList(snap.storyFactors),
     });
     summary = `恢复快照 ${snap.snapId}（rev ${snap.rev}）`;
     explanations.push('恢复操作本身也会生成新版本与新快照，便于再次回退。');
