@@ -177,3 +177,84 @@ test('modified files respect 140-column limit and server <= 1250 lines', () => {
   const serverLines = read('src/ui/mondstadt_rpg_server.mjs').split(LINE_SPLIT).length;
   assert.ok(serverLines <= 1250, `mondstadt_rpg_server.mjs has ${serverLines} lines (max 1250)`);
 });
+
+function createFakeEmitter() {
+  const listeners = new Map();
+  return {
+    addEventListener(type, fn, options) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push({ fn, once: Boolean(options && options.once) });
+    },
+    async dispatch(type) {
+      const list = listeners.get(type) || [];
+      listeners.set(type, list.filter((entry) => !entry.once));
+      for (const entry of list) await entry.fn();
+    },
+    count(type) {
+      return (listeners.get(type) || []).length;
+    },
+  };
+}
+
+test('style_tokens_client wires immediate, DOMContentLoaded, and window load auto-refresh idempotently', async () => {
+  const src = read('src/ui/static/style_tokens_client.js');
+  assert.ok(src.includes('autoRefreshStyleTokens();'), 'must invoke autoRefreshStyleTokens immediately at module top');
+  assert.match(src, /readyState === 'loading'[\s\S]*addEventListener\('DOMContentLoaded'/);
+  assert.match(src, /readyState !== 'complete'[\s\S]*addEventListener\('load'/);
+  assert.ok(!src.includes('setInterval'), 'must not poll with setInterval');
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+  const emitterDoc = createFakeEmitter();
+  const doc = {
+    ...createFakeDoc(),
+    readyState: 'loading',
+    addEventListener: emitterDoc.addEventListener,
+  };
+  const win = createFakeEmitter();
+  const css = ':root { --p1-color-bg: #090d14; --p1-color-ink: #eef3f8; }';
+
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevFetch = globalThis.fetch;
+  let calls = 0;
+  try {
+    globalThis.document = doc;
+    globalThis.window = win;
+    globalThis.fetch = async () => {
+      calls += 1;
+      if (calls < 3) return { ok: false, status: 503, json: async () => ({}) };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, source: 'selection', hash: 'h2', css }),
+      };
+    };
+
+    const modUrl = new URL('../src/ui/static/style_tokens_client.js', import.meta.url);
+    modUrl.search = `?retry-test=${Date.now()}`;
+    await import(modUrl.href);
+    await flush();
+
+    assert.equal(calls, 1, 'attempt 1 must fire immediately on module evaluation');
+    assert.equal(doc.getElementById(STYLE_TOKENS_STYLE_ID), null);
+    assert.equal(emitterDoc.count('DOMContentLoaded'), 1);
+    assert.equal(win.count('load'), 1);
+
+    doc.readyState = 'interactive';
+    await emitterDoc.dispatch('DOMContentLoaded');
+    await flush();
+    assert.equal(calls, 2, 'attempt 2 must fire on DOMContentLoaded when node is still missing');
+    assert.equal(doc.getElementById(STYLE_TOKENS_STYLE_ID), null);
+
+    doc.readyState = 'complete';
+    await win.dispatch('load');
+    await flush();
+    assert.equal(calls, 3, 'attempt 3 must fire on window load when prior attempts failed');
+    assert.equal(doc.head.children.length, 1);
+    assert.equal(doc.getElementById(STYLE_TOKENS_STYLE_ID).textContent, css);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.fetch = prevFetch;
+  }
+});

@@ -1,13 +1,13 @@
 /* Warm paper/pine/gold OC Propagator Canvas inheriting shared --p1-* tokens from studio_shell.css */
 .oc-lab-shell {
-  --oc-edge-trust: #1e6b52;
-  --oc-edge-suspicion: #925c0f;
-  --oc-edge-conceal: #5f4799;
-  --oc-edge-conflict: #a82e24;
-  --oc-edge-debt: #9e4b16;
-  --oc-edge-constrain: #2a5d7c;
+  --oc-edge-trust: #5ec49f;
+  --oc-edge-suspicion: #e3b354;
+  --oc-edge-conceal: #b39be8;
+  --oc-edge-conflict: #eb7e73;
+  --oc-edge-debt: #e69d63;
+  --oc-edge-constrain: #72b2da;
   --oc-node-oc-bg: var(--p1-surface);
-  --oc-node-oc-stroke: var(--p1-rule-strong, #beb39d);
+  --oc-node-oc-stroke: var(--p1-rule-strong, #455164);
   --oc-node-group-bg: var(--p1-mint-bg);
   --oc-node-group-stroke: var(--p1-pine);
   --oc-node-event-bg: var(--p1-gold-soft);
@@ -21,7 +21,7 @@
   border-radius: 12px;
   background: var(--p1-surface);
   color: var(--p1-ink);
-  color-scheme: light;
+  color-scheme: dark;
   overflow: hidden;
   box-shadow: var(--oc-canvas-shadow);
   min-width: 0;
@@ -58,7 +58,7 @@
   font-family: var(--p1-serif);
   font-size: 0.94rem;
   font-weight: 700;
-  color: var(--p1-pine-deep);
+  color: var(--p1-color-ink, #e8edf2);
   letter-spacing: 0.03em;
 }
 .oc-lab-sub {
@@ -103,12 +103,13 @@
 .oc-btn.primary {
   background: var(--p1-pine);
   border-color: var(--p1-pine);
-  color: var(--p1-header-ink);
+  color: var(--p1-on-accent, #090d14);
   font-weight: 600;
 }
 .oc-btn.primary:hover:not(:disabled) {
   background: var(--p1-pine-deep);
   border-color: var(--p1-pine-deep);
+  color: var(--p1-color-ink, #e8edf2);
 }
 .oc-btn.is-active {
   background: var(--p1-gold-soft);
@@ -122,8 +123,9 @@
   color: var(--p1-err-ink);
 }
 .oc-btn.danger:hover:not(:disabled) {
-  background: #f2cec2;
-  border-color: #c27866;
+  background: var(--p1-err-bg);
+  border-color: var(--p1-err-ink);
+  color: var(--p1-err-ink);
 }
 .oc-lab-body {
   display: grid;
@@ -174,7 +176,7 @@
   stroke-width: 2;
 }
 .oc-node.is-selected .oc-node-rect {
-  stroke: var(--p1-pine-deep);
+  stroke: var(--p1-pine);
   stroke-width: 2.8;
 }
 .oc-node.is-link-source .oc-node-rect {
@@ -270,7 +272,7 @@
   gap: 6px 10px;
   padding: 5px 10px;
   border-radius: 8px;
-  background: rgba(255, 253, 248, 0.94);
+  background: color-mix(in srgb, var(--p1-color-surface, #1d222a) 94%, transparent);
   border: 1px solid var(--p1-rule);
   font-size: 0.7rem;
   color: var(--p1-ink);
@@ -429,7 +431,7 @@
   min-width: 0;
 }
 .oc-future strong {
-  color: var(--p1-pine-deep);
+  color: var(--p1-color-ink, #e8edf2);
   display: block;
   margin-bottom: 3px;
   font-size: 0.78rem;

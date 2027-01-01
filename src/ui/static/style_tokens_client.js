@@ -124,14 +124,73 @@ export async function refreshStyleTokens(opts = {}) {
   };
 }
 
-let autoRefreshed = false;
+let autoRefreshInFlight = null;
+let autoRefreshApplied = false;
+let domConfirmBound = false;
+let loadConfirmBound = false;
 
-export function autoRefreshStyleTokens() {
-  if (autoRefreshed) return false;
-  if (typeof document === 'undefined' || typeof fetch !== 'function') return false;
-  autoRefreshed = true;
-  void refreshStyleTokens();
+function hasStyleTokensNode(doc = typeof document !== 'undefined' ? document : null, id = STYLE_TOKENS_STYLE_ID) {
+  return Boolean(doc && typeof doc.getElementById === 'function' && doc.getElementById(id));
+}
+
+function triggerAutoRefresh(opts = {}) {
+  const doc = opts.doc || (typeof document !== 'undefined' ? document : null);
+  const fetchFn = opts.fetchImpl || (typeof fetch === 'function' ? fetch : null);
+  const id = typeof opts.id === 'string' && opts.id.trim() ? opts.id.trim() : STYLE_TOKENS_STYLE_ID;
+  if (!doc || !fetchFn) return false;
+  if (autoRefreshApplied && hasStyleTokensNode(doc, id)) return false;
+  if (autoRefreshInFlight) return false;
+  autoRefreshInFlight = refreshStyleTokens(opts)
+    .then((res) => {
+      if (res && res.ok) autoRefreshApplied = true;
+      return res;
+    })
+    .catch(() => ({ ok: false, code: 'AUTO_REFRESH_ERROR' }))
+    .finally(() => {
+      autoRefreshInFlight = null;
+    });
   return true;
+}
+
+function bindAutoRefreshRetries(opts = {}) {
+  const doc = opts.doc || (typeof document !== 'undefined' ? document : null);
+  const win = opts.win || (typeof window !== 'undefined' ? window : null);
+  const id = typeof opts.id === 'string' && opts.id.trim() ? opts.id.trim() : STYLE_TOKENS_STYLE_ID;
+  if (!doc) return;
+  if (!domConfirmBound && typeof doc.addEventListener === 'function' && doc.readyState === 'loading') {
+    domConfirmBound = true;
+    doc.addEventListener('DOMContentLoaded', () => {
+      try {
+        if (!hasStyleTokensNode(doc, id)) triggerAutoRefresh(opts);
+      } catch {
+        // Keep existing styles and avoid throwing during DOMContentLoaded retry.
+      }
+    }, { once: true });
+  }
+  if (!loadConfirmBound && win && typeof win.addEventListener === 'function' && doc.readyState !== 'complete') {
+    loadConfirmBound = true;
+    win.addEventListener('load', () => {
+      try {
+        if (!hasStyleTokensNode(doc, id)) triggerAutoRefresh(opts);
+      } catch {
+        // Keep existing styles and avoid throwing during window load retry.
+      }
+    }, { once: true });
+  }
+}
+
+export function autoRefreshStyleTokens(opts = {}) {
+  const doc = opts.doc || (typeof document !== 'undefined' ? document : null);
+  const fetchFn = opts.fetchImpl || (typeof fetch === 'function' ? fetch : null);
+  if (!doc || !fetchFn) return false;
+  let started = false;
+  try {
+    started = triggerAutoRefresh(opts);
+  } catch {
+    started = false;
+  }
+  bindAutoRefreshRetries(opts);
+  return started;
 }
 
 autoRefreshStyleTokens();
