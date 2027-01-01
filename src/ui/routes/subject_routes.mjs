@@ -22,6 +22,7 @@ import {
 } from '../../core/mode_composition.mjs';
 import { resolveInspector } from '../../core/inspector_context.mjs';
 import { resolvePuppetRig, planPuppetRig, applyPuppetRig } from '../../core/puppet_rig.mjs';
+import { planPipelineRun, applyPipelineRun, resolvePipelineRun } from '../../core/ai_pipeline.mjs';
 
 const XSTATE_VENDOR_URL = new URL('../' + 'static/vendor/xstate/xstate.esm.js', import.meta.url).href;
 let cachedXstate = null;
@@ -293,7 +294,67 @@ export async function handleSubjectPuppetRig({ method, pathname, request, respon
   return send(200, { ok: true, replayed: true, studioRev: st.studioRev || 0, receipt: applied.receipt, ...resolved });
 }
 
+export async function handleSubjectPipeline({ method, pathname, request, response, ctx }) {
+  const send = (status, payload) => ctx.sendJson(response, status, payload);
+  await ensureVendoredXstate();
+  const st = ctx.getKv('unified_studio_state') || createEmptyStudioState();
+  if (pathname === '/api/subject/pipeline') {
+    if (method !== 'GET') return send(405, { ok: false, code: 'METHOD_NOT_ALLOWED' });
+    const url = new URL(request.url || '/api/subject/pipeline', 'http://127.0.0.1');
+    const subjectId = url.searchParams.get('subjectId') || '';
+    const puppetId = url.searchParams.get('puppetId') || undefined;
+    const modeId = url.searchParams.get('modeId') || undefined;
+    const resolved = resolvePipelineRun(st, { subjectId, puppetId, modeId });
+    return send(200, { ...resolved, studioRev: st.studioRev || 0 });
+  }
+  if (method !== 'POST') return send(405, { ok: false, code: 'METHOD_NOT_ALLOWED' });
+  const body = await ctx.readBody(request);
+  const plan = body?.plan
+    ? { ok: true, plan: body.plan, planId: body.plan.planId, steps: body.plan.steps, preview: body.preview || null }
+    : planPipelineRun(st, body || {});
+  if (!plan.ok) {
+    const status = plan.code === 'MODE_CYCLE_DETECTED' ? 409 : 400;
+    return send(status, plan);
+  }
+  if (pathname === '/api/subject/pipeline/plan') {
+    return send(200, {
+      ok: true,
+      previewOnly: true,
+      planId: plan.planId,
+      plan: plan.plan,
+      steps: plan.steps || null,
+      preview: plan.preview || null,
+      blockers: plan.blockers || [],
+    });
+  }
+  const commandId = typeof body?.commandId === 'string' ? body.commandId : '';
+  const applied = applyPipelineRun(st, plan, { commandId });
+  if (!applied.ok) {
+    const status = applied.code === 'COMMAND_CONFLICT' ? 409 : 400;
+    return send(status, applied);
+  }
+  const subjectId = plan.plan?.subjectId || body?.subjectId || '';
+  const puppetId = plan.plan?.puppetId || body?.puppetId || undefined;
+  if (!applied.replayed) {
+    const next = { ...applied.state, studioRev: (st.studioRev || 0) + 1 };
+    ctx.transaction(() => {
+      const rec = recordHistoryStep(normalizeHistory(ctx.getKv('unified_studio_history')), st, next, { label: 'ai_pipeline' });
+      ctx.setKv('unified_studio_state', next);
+      ctx.setKv('unified_studio_history', rec.history);
+    });
+    const resolved = resolvePipelineRun(next, { subjectId, puppetId });
+    return send(200, { ok: true, replayed: false, studioRev: next.studioRev, receipt: applied.receipt, ...resolved });
+  }
+  const resolved = resolvePipelineRun(st, { subjectId, puppetId });
+  return send(200, { ok: true, replayed: true, studioRev: st.studioRev || 0, receipt: applied.receipt, ...resolved });
+}
+
 export async function handleSubjects({method,pathname,request,response,ctx}) {
+  if (pathname === '/api/subject/pipeline'
+    || pathname === '/api/subject/pipeline/plan'
+    || pathname === '/api/subject/pipeline/apply') {
+    return handleSubjectPipeline({ method, pathname, request, response, ctx });
+  }
   if (pathname === '/api/subject/puppet/rig'
     || pathname === '/api/subject/puppet/rig/plan'
     || pathname === '/api/subject/puppet/rig/apply') {
