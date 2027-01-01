@@ -28,6 +28,8 @@
     dialog.setAttribute('aria-labelledby', 'subject-title');
     dialog.setAttribute('data-inspector-entry', '1');
     dialog.setAttribute('data-source', 'subject');
+    const activeSubjectId = typeof window.p1ActiveSubjectId === 'function' ? window.p1ActiveSubjectId() : '';
+    dialog.setAttribute('data-subject-id', activeSubjectId ? String(activeSubjectId) : '');
     const head = el('div', 'sp-head');
     const title = el('h2', '', '主体浏览');
     title.id = 'subject-title';
@@ -472,7 +474,8 @@
     function render() {
       const current = data.current;
       const label = (kind, id) => find({ kind, id })?.name || id;
-      live.textContent = '当前生效 · ' + [label('scene', current.scene), slotLabel(current.slot), label('actor', current.actorId)].filter(Boolean).join(' / ');
+      const parts = [label('scene', current.scene), slotLabel(current.slot), label('actor', current.actorId)];
+      live.textContent = '当前生效 · ' + parts.filter(Boolean).join(' / ');
       back.disabled = !history.length;
       layout.hidden = false;
       renderList();

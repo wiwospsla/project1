@@ -1502,6 +1502,7 @@ function initStudioShell() {
         });
         svgWrap.append(cyHost);
         card.append(svgWrap);
+        syncInspectorEntrySubjects(store.getState());
       }
     }
     if (!svgWrap.firstChild) {
@@ -7145,6 +7146,7 @@ function initStudioShell() {
     const actorId = st?.snap?.activeActorId || '';
     return actorId ? String(actorId) : '';
   }
+  window.p1ActiveSubjectId = () => resolveActiveSubjectId(store.getState());
 
   function syncInspectorEntrySubjects(st) {
     const subjectId = resolveActiveSubjectId(st);

@@ -380,7 +380,12 @@ export function wireInspectorEntries(root, opts = {}) {
     const ds = entry.dataset || {};
     const source = ds.source || (typeof entry.getAttribute === 'function' ? entry.getAttribute('data-source') : '') || '';
     if (!SOURCE_SET.has(source)) return;
-    const subjectId = ds.subjectId || (typeof entry.getAttribute === 'function' ? entry.getAttribute('data-subject-id') : '') || '';
+    let subjectId = ds.subjectId || (typeof entry.getAttribute === 'function' ? entry.getAttribute('data-subject-id') : '') || '';
+    if (!subjectId && typeof window !== 'undefined' && typeof window.p1ActiveSubjectId === 'function') {
+      const fallback = window.p1ActiveSubjectId();
+      subjectId = fallback ? String(fallback) : '';
+      if (subjectId) setAttr(entry, 'data-subject-id', subjectId);
+    }
     const subjectKind = ds.subjectKind || (typeof entry.getAttribute === 'function' ? entry.getAttribute('data-subject-kind') : '') || '';
     const focus = ds.focus || (typeof entry.getAttribute === 'function' ? entry.getAttribute('data-focus') : '') || null;
     const playhead = ds.playhead || (typeof entry.getAttribute === 'function' ? entry.getAttribute('data-playhead') : '') || null;
