@@ -23,6 +23,12 @@ import {
 import { resolveInspector } from '../../core/inspector_context.mjs';
 import { resolvePuppetRig, planPuppetRig, applyPuppetRig } from '../../core/puppet_rig.mjs';
 import { planPipelineRun, applyPipelineRun, resolvePipelineRun } from '../../core/ai_pipeline.mjs';
+import {
+  planIntentRun,
+  applyIntentRun,
+  undoIntentRun,
+  resolveIntentRun,
+} from '../../core/intent_orchestrator.mjs';
 
 const XSTATE_VENDOR_URL = new URL('../' + 'static/vendor/xstate/xstate.esm.js', import.meta.url).href;
 let cachedXstate = null;
@@ -349,7 +355,77 @@ export async function handleSubjectPipeline({ method, pathname, request, respons
   return send(200, { ok: true, replayed: true, studioRev: st.studioRev || 0, receipt: applied.receipt, ...resolved });
 }
 
+export async function handleSubjectIntent({ method, pathname, request, response, ctx }) {
+  const send = (status, payload) => ctx.sendJson(response, status, payload);
+  await ensureVendoredXstate();
+  const st = ctx.getKv('unified_studio_state') || createEmptyStudioState();
+  if (pathname === '/api/subject/intent') {
+    if (method !== 'GET') return send(405, { ok: false, code: 'METHOD_NOT_ALLOWED' });
+    const url = new URL(request.url || '/api/subject/intent', 'http://127.0.0.1');
+    const commandId = url.searchParams.get('commandId') || '';
+    const resolved = resolveIntentRun(st, { commandId });
+    if (!resolved.ok) return send(400, resolved);
+    return send(200, { ...resolved, studioRev: st.studioRev || 0 });
+  }
+  if (method !== 'POST') return send(405, { ok: false, code: 'METHOD_NOT_ALLOWED' });
+  const body = await ctx.readBody(request);
+  if (pathname === '/api/subject/intent/undo') {
+    const commandId = typeof body?.commandId === 'string' ? body.commandId : '';
+    const undone = undoIntentRun(st, { commandId });
+    if (!undone.ok) return send(400, undone);
+    const next = { ...undone.state, studioRev: (st.studioRev || 0) + 1 };
+    ctx.transaction(() => {
+      const rec = recordHistoryStep(normalizeHistory(ctx.getKv('unified_studio_history')), st, next, { label: 'intent_undo' });
+      ctx.setKv('unified_studio_state', next);
+      ctx.setKv('unified_studio_history', rec.history);
+    });
+    return send(200, { ok: true, studioRev: next.studioRev, receipt: undone.receipt });
+  }
+  const plan = body?.plan
+    ? { ok: true, plan: body.plan, planId: body.plan.planId, intent: body.plan.intent, steps: body.steps || null, preview: body.preview }
+    : planIntentRun(st, body || {});
+  if (!plan.ok) {
+    const status = plan.code === 'MODE_CYCLE_DETECTED' ? 409 : 400;
+    return send(status, plan);
+  }
+  if (pathname === '/api/subject/intent/plan') {
+    return send(200, {
+      ok: true,
+      previewOnly: true,
+      planId: plan.planId,
+      plan: plan.plan,
+      intent: plan.intent || null,
+      needsClarify: Boolean(plan.needsClarify),
+      steps: plan.steps || null,
+      preview: plan.preview || null,
+      reasons: plan.reasons || [],
+    });
+  }
+  const commandId = typeof body?.commandId === 'string' ? body.commandId : '';
+  const applied = applyIntentRun(st, plan, { commandId, at: body?.at ?? null });
+  if (!applied.ok) {
+    const status = applied.code === 'COMMAND_CONFLICT' ? 409 : 400;
+    return send(status, applied);
+  }
+  if (!applied.replayed) {
+    const next = { ...applied.state, studioRev: (st.studioRev || 0) + 1 };
+    ctx.transaction(() => {
+      const rec = recordHistoryStep(normalizeHistory(ctx.getKv('unified_studio_history')), st, next, { label: 'intent_apply' });
+      ctx.setKv('unified_studio_state', next);
+      ctx.setKv('unified_studio_history', rec.history);
+    });
+    return send(200, { ok: true, replayed: false, studioRev: next.studioRev, receipt: applied.receipt });
+  }
+  return send(200, { ok: true, replayed: true, studioRev: st.studioRev || 0, receipt: applied.receipt });
+}
+
 export async function handleSubjects({method,pathname,request,response,ctx}) {
+  if (pathname === '/api/subject/intent'
+    || pathname === '/api/subject/intent/plan'
+    || pathname === '/api/subject/intent/apply'
+    || pathname === '/api/subject/intent/undo') {
+    return handleSubjectIntent({ method, pathname, request, response, ctx });
+  }
   if (pathname === '/api/subject/pipeline'
     || pathname === '/api/subject/pipeline/plan'
     || pathname === '/api/subject/pipeline/apply') {
