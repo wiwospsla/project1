@@ -6,9 +6,14 @@ import { sniffImageDimensions, validateImageDimensions } from '../../core/render
 import { computeContentKey, findDuplicateAsset, buildAssetIndex, planOrphanGc } from '../../core/asset_pipeline.mjs';
 import { buildAssetAudit } from '../../infrastructure/asset_storage.mjs';
 import { mediaKey } from '../../core/subject_index.mjs';
-import { recordHistoryStep } from '../../core/sharded_history.mjs';
+import { recordHistoryStep, normalizeHistory } from '../../core/sharded_history.mjs';
 import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { evaluateModuleGate } from '../../core/module_runtime.mjs';
+import {
+  planAssetClassification,
+  applyAssetClassification,
+  resolveAssetCoordinates,
+} from '../../core/asset_classifier.mjs';
 
 // Asset routes. ctx: { sendJson, readBody, getKv, setKv, transaction, listAssets, assetRoot, allowedSlots,
 //   assetExtensions, maxAssetBytes, insertAsset, deleteAssetRow, getAssetSlots, setAssetSlots }.
@@ -269,6 +274,69 @@ export async function handleAssetRoute({ method, pathname, request, response, ct
     }
     const reclaimBytes = targets.reduce((n, a) => n + (a.sizeBytes || 0), 0);
     return send(response, 200, { ok: true, dryRun: false, deletedIds: targets.map((a) => a.assetId), reclaimBytes });
+  }
+
+  if (method === 'GET' && pathname === '/api/assets/coordinates') {
+    const url = new URL(request.url || '/api/assets/coordinates', 'http://127.0.0.1');
+    const p = url.searchParams;
+    const atRaw = p.get('at');
+    const at = atRaw !== null && atRaw !== '' && Number.isFinite(Number(atRaw)) ? Number(atRaw) : undefined;
+    const st = getKv('unified_studio_state', null) || createEmptyStudioState();
+    const resolved = resolveAssetCoordinates(st, {
+      subjectId: p.get('subjectId') || undefined,
+      layer: p.get('layer') || undefined,
+      usage: p.get('usage') || undefined,
+      at,
+      includeReview: p.has('includeReview') ? p.get('includeReview') : undefined,
+    });
+    return send(response, 200, { ...resolved, studioRev: st.studioRev || 0 });
+  }
+
+  if (method === 'POST' && pathname === '/api/assets/coordinates/plan') {
+    const body = await readBody(request, true);
+    const st = getKv('unified_studio_state', null) || createEmptyStudioState();
+    const metaMap = getKv('asset_meta_map', {}) || {};
+    const planned = planAssetClassification(st, { ...(body || {}), metaMap: body?.metaMap || metaMap });
+    return send(response, planned.ok ? 200 : 400, planned);
+  }
+
+  if (method === 'POST' && pathname === '/api/assets/coordinates/apply') {
+    const body = await readBody(request, true);
+    const st = getKv('unified_studio_state', null) || createEmptyStudioState();
+    const metaMap = getKv('asset_meta_map', {}) || {};
+    const plan = body?.plan
+      ? { ok: true, plan: body.plan, planId: body.plan.planId }
+      : planAssetClassification(st, { ...(body || {}), metaMap: body?.metaMap || metaMap });
+    if (!plan.ok) return send(response, 400, plan);
+    const commandId = typeof body?.commandId === 'string' ? body.commandId : '';
+    const applied = applyAssetClassification(st, plan, { commandId });
+    if (!applied.ok) {
+      const status = applied.code === 'COMMAND_CONFLICT' ? 409 : 400;
+      return send(response, status, applied);
+    }
+    if (!applied.replayed) {
+      const next = { ...applied.state, studioRev: (st.studioRev || 0) + 1 };
+      transaction(() => {
+        const hist = normalizeHistory(getKv('unified_studio_history'));
+        const rec = recordHistoryStep(hist, st, next, { label: 'asset_coordinates' });
+        setKv('unified_studio_state', next);
+        setKv('unified_studio_history', rec.history);
+      });
+      return send(response, 200, {
+        ok: true,
+        replayed: false,
+        studioRev: next.studioRev,
+        receipt: applied.receipt,
+        assetCoordinates: next.assetCoordinates,
+      });
+    }
+    return send(response, 200, {
+      ok: true,
+      replayed: true,
+      studioRev: st.studioRev || 0,
+      receipt: applied.receipt,
+      assetCoordinates: st.assetCoordinates || {},
+    });
   }
 
   return false;
