@@ -14,6 +14,7 @@
 <script type="module" src="/art_assist.js"></script>
 <script type="module" src="/production_assistant.js"></script>
 <script type="module" src="/director.js"></script>
+<script type="module" src="/context_inspector.js"></script>
 </head>
 <body>
 <header><a href="/start" style="color:inherit">首页</a><h1>演出制作</h1><span id="status" role="status">读取中…</span>
@@ -159,7 +160,7 @@
     <div id="tl-track-headers"></div>
     <div id="tl-multi-scroll" tabindex="0" aria-label="独立多轨画布">
       <div id="tl-ruler"></div>
-      <div id="tl-lanes"></div>
+      <div id="tl-lanes" data-inspector-entry="1" data-source="track"></div>
       <i id="tl-playhead" hidden></i>
     </div>
   </div>
@@ -206,4 +207,5 @@
   </div>
 </div>
 </main>
+<aside id="ctx-inspector" class="ctx-inspector" data-source="" data-subject-id="" data-empty="1" hidden aria-label="统一检视器"></aside>
 </body></html>

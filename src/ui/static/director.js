@@ -12,6 +12,7 @@ import {
   VENDOR_OSS_ASSETS,
 } from '/core/film_export.mjs';
 import { renderStylePackPanel } from './style_pack_panel.js';
+import { wireInspectorEntries } from './context_inspector.js';
 
 const $ = id => document.getElementById(id);
 const cameras = new Map(Object.entries({portrait:'立绘',wide:'全景',medium:'中景',close:'近景',panel:'分格',detail:'特写'}));
@@ -2612,3 +2613,4 @@ function bindMultiTimelinePointerDrag() {
 }
 
 bindMultiTimelinePointerDrag();
+wireInspectorEntries(document);

@@ -15,6 +15,7 @@
 <script type="module" src="./oc_lab.js"></script>
 <!-- P1_SUBJECT_PANEL -->
 <script type="module" src="./studio_shell.js"></script>
+<script type="module" src="./context_inspector.js"></script>
 <script type="module">
   const response = await fetch('/api/life');
   if (response.ok && (await response.json()).actors) {
@@ -706,7 +707,7 @@ src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">
 <output id="world-hash-badge" class="badge">Tick 0 · Hash —</output>
 </details>
 </header>
-<section id="asset-upload-panel" class="director-panel" aria-labelledby="asset-upload-title">
+<section id="asset-upload-panel" class="director-panel" aria-labelledby="asset-upload-title" data-inspector-entry="1" data-source="asset">
 <h3 id="asset-upload-title">本地素材上传与槽位绑定</h3>
 <label for="asset-slot">素材槽位</label>
 <select id="asset-slot" name="assetSlot">
@@ -942,5 +943,6 @@ value="自由表达优先，追求诗歌灵感，敢于改约" maxlength="140">
 <script type="module">
 // Panel toggle handlers live solely in mondstadt_rpg.js to prevent double-binding race!
 </script>
+<aside id="ctx-inspector" class="ctx-inspector" data-source="" data-subject-id="" data-empty="1" hidden aria-label="统一检视器"></aside>
 </body>
 </html>

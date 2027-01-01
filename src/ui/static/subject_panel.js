@@ -26,6 +26,8 @@
     const dialog = el('dialog');
     dialog.id = 'subject-panel';
     dialog.setAttribute('aria-labelledby', 'subject-title');
+    dialog.setAttribute('data-inspector-entry', '1');
+    dialog.setAttribute('data-source', 'subject');
     const head = el('div', 'sp-head');
     const title = el('h2', '', '主体浏览');
     title.id = 'subject-title';

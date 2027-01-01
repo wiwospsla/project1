@@ -13,6 +13,7 @@ import {
   renderExtendedCenterPanel, renderExtendedInspector, renderCanonicalOwnershipCard,
 } from './studio_shell_panels.js';
 import { LEGACY_DOM_PANELS, buildNavGroups, findLegacyPanelById, findPanel, matchesPanel } from './panel_registry.js';
+import { wireInspectorEntries } from './context_inspector.js';
 import {
   computeDagreStoryLayout,
   getStoryGraphVendors,
@@ -1413,6 +1414,8 @@ function initStudioShell() {
         style: 'width:100%;height:320px;',
         role: 'img',
         'aria-label': '故事因果星图（Cytoscape + Dagre）',
+        'data-inspector-entry': '1',
+        'data-source': 'starmap',
       });
       const cyHandle = initStoryGraphCytoscape(cyHost, {
         vendors,
@@ -7180,6 +7183,7 @@ function initStudioShell() {
 
   renderBackboneBar();
   refreshBackboneStatus();
+  wireInspectorEntries(document);
   store.refresh().then((snap) => {
     const ctx = restoreReturnContext();
     if (!ctx) return;

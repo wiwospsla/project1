@@ -20,6 +20,7 @@ import {
   setModeEngineLoader,
   XSTATE_VERSION,
 } from '../../core/mode_composition.mjs';
+import { resolveInspector } from '../../core/inspector_context.mjs';
 
 const XSTATE_VENDOR_URL = new URL('../' + 'static/vendor/xstate/xstate.esm.js', import.meta.url).href;
 let cachedXstate = null;
@@ -218,7 +219,36 @@ export async function handleSubjectModes({ method, pathname, request, response, 
   return send(200, { ok: true, replayed: true, studioRev: st.studioRev || 0, receipt: applied.receipt, modes: st.modes || {} });
 }
 
+export async function handleSubjectInspector({ method, request, response, ctx }) {
+  const send = (status, payload) => ctx.sendJson(response, status, payload);
+  if (method !== 'GET') return send(405, { ok: false, code: 'METHOD_NOT_ALLOWED' });
+  const url = new URL(request.url || '/api/subject/inspector', 'http://127.0.0.1');
+  const p = url.searchParams;
+  const rawPlayhead = p.get('playhead');
+  const playhead = rawPlayhead === null || rawPlayhead === ''
+    ? null
+    : (Number.isFinite(Number(rawPlayhead)) ? Number(rawPlayhead) : rawPlayhead);
+  const stored = ctx.getKv('unified_studio_state');
+  const state = stored && typeof stored === 'object' ? stored : {};
+  const result = resolveInspector({
+    state,
+    subjectId: p.get('subjectId') || '',
+    subjectKind: p.get('subjectKind') || '',
+    source: p.get('source') || '',
+    returnTo: p.get('returnTo'),
+    focus: p.get('focus'),
+    playhead,
+  });
+  if (!result.ok) {
+    return send(400, result);
+  }
+  return send(200, result);
+}
+
 export async function handleSubjects({method,pathname,request,response,ctx}) {
+  if (pathname === '/api/subject/inspector') {
+    return handleSubjectInspector({ method, request, response, ctx });
+  }
   if (pathname === '/api/subject/modes' || pathname === '/api/subject/modes/apply') {
     return handleSubjectModes({ method, pathname, request, response, ctx });
   }
