@@ -13,6 +13,34 @@ import { createSceneCard } from '../../core/entity_cards.mjs';
 import { uploadAsset } from './asset_routes.mjs';
 import { runEpoch } from './turn_receipts.mjs';
 import { evaluateModuleGate } from '../../core/module_runtime.mjs';
+import {
+  resolveModeContext,
+  planModeComposition,
+  applyModeComposition,
+  setModeEngineLoader,
+  XSTATE_VERSION,
+} from '../../core/mode_composition.mjs';
+
+const XSTATE_VENDOR_URL = new URL('../' + 'static/vendor/xstate/xstate.esm.js', import.meta.url).href;
+let cachedXstate = null;
+let xstateLoadPromise = null;
+function ensureVendoredXstate() {
+  if (xstateLoadPromise) return xstateLoadPromise;
+  xstateLoadPromise = import(XSTATE_VENDOR_URL)
+    .then((mod) => {
+      if (mod && typeof mod.createMachine === 'function') {
+        cachedXstate = { createMachine: mod.createMachine, createActor: mod.createActor, version: XSTATE_VERSION };
+      }
+      return cachedXstate;
+    })
+    .catch(() => {
+      cachedXstate = null;
+      return null;
+    });
+  return xstateLoadPromise;
+}
+setModeEngineLoader(() => cachedXstate);
+ensureVendoredXstate();
 
 function readTerraAtlasSources(ctx) {
   const st = ctx.getKv('unified_studio_state') || createEmptyStudioState();
@@ -138,7 +166,62 @@ export async function handleTerraAtlasDetail({method,request,response,ctx}) {
   return send(200, detail);
 }
 
+export async function handleSubjectModes({ method, pathname, request, response, ctx }) {
+  const send = (status, payload) => ctx.sendJson(response, status, payload);
+  await ensureVendoredXstate();
+  const isApply = pathname === '/api/subject/modes/apply';
+  if (method !== (isApply ? 'POST' : 'GET')) {
+    return send(405, { ok: false, code: 'METHOD_NOT_ALLOWED' });
+  }
+  const st = ctx.getKv('unified_studio_state') || createEmptyStudioState();
+  if (!isApply) {
+    const url = new URL(request.url || '/api/subject/modes', 'http://127.0.0.1');
+    const p = url.searchParams;
+    const atRaw = p.get('at');
+    const at = atRaw !== null && atRaw !== '' && Number.isFinite(Number(atRaw)) ? Number(atRaw) : undefined;
+    const resolved = resolveModeContext(st, {
+      rootId: p.get('rootId') || undefined,
+      subjectId: p.get('subjectId') || undefined,
+      usage: p.get('usage') || undefined,
+      at,
+    });
+    return send(resolved.ok ? 200 : 400, {
+      ...resolved,
+      studioRev: st.studioRev || 0,
+      modes: st.modes && typeof st.modes === 'object' ? st.modes : {},
+    });
+  }
+  const body = await ctx.readBody(request);
+  const plan = body?.plan ? { ok: true, plan: body.plan, planId: body.plan.planId } : planModeComposition(st, body || {});
+  if (!plan.ok) {
+    const status = plan.code === 'MODE_CYCLE_DETECTED' ? 409 : 400;
+    return send(status, plan);
+  }
+  if (body?.preview === true) {
+    return send(200, { ok: true, previewOnly: true, planId: plan.planId, preview: plan.preview || null, plan: plan.plan });
+  }
+  const commandId = typeof body?.commandId === 'string' ? body.commandId : '';
+  const applied = applyModeComposition(st, plan, { commandId });
+  if (!applied.ok) {
+    const status = applied.code === 'COMMAND_CONFLICT' ? 409 : 400;
+    return send(status, applied);
+  }
+  if (!applied.replayed) {
+    const next = { ...applied.state, studioRev: (st.studioRev || 0) + 1 };
+    ctx.transaction(() => {
+      const rec = recordHistoryStep(normalizeHistory(ctx.getKv('unified_studio_history')), st, next, { label: 'mode_composition' });
+      ctx.setKv('unified_studio_state', next);
+      ctx.setKv('unified_studio_history', rec.history);
+    });
+    return send(200, { ok: true, replayed: false, studioRev: next.studioRev, receipt: applied.receipt, modes: next.modes });
+  }
+  return send(200, { ok: true, replayed: true, studioRev: st.studioRev || 0, receipt: applied.receipt, modes: st.modes || {} });
+}
+
 export async function handleSubjects({method,pathname,request,response,ctx}) {
+  if (pathname === '/api/subject/modes' || pathname === '/api/subject/modes/apply') {
+    return handleSubjectModes({ method, pathname, request, response, ctx });
+  }
   if (pathname === '/api/terra-atlas/resolve') {
     return handleTerraAtlasResolve({method,request,response,ctx});
   }

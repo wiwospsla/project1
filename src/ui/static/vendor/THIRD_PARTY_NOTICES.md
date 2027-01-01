@@ -139,3 +139,23 @@ This project vendors the following unmodified upstream bundles locally so that e
   Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
   and/or sell copies, subject to retaining the copyright and permission notice.
   Provided "AS IS" without warranty.
+
+## 9. xstate (MIT License)
+
+- **Repository:** https://github.com/statelyai/xstate
+- **Version:** `5.33.5`
+- **Vendored bundle:** `src/ui/static/vendor/xstate/xstate.esm.js`
+  - **Upstream path:** `dist/xstate.esm.js`
+  - **Size:** `19108` bytes
+  - **SHA-256:** `bb5c43fa9f158be25effa6db1336b2a05a4cddf07042b65ced58dc5485eef5bd`
+- **Vendored runtime ESM chunks (sibling imports of `dist/xstate.esm.js`):**
+  `xstate-actors.esm.js`, `raise-effbee0c.esm.js`, `StateMachine-ae06a22b.esm.js`, `assign-1f0d7720.esm.js`, `log-6a5e50a8.esm.js`, `xstate-dev.esm.js`
+- **License file:** `src/ui/static/vendor/xstate/LICENSE`
+  - **Upstream path:** `LICENSE`
+  - **Size:** `1083` bytes
+  - **SHA-256:** `542d926d7bbb099785e322d1d5574c539d51942e52ec8adce2be4629ba81fc7f`
+- **License:** MIT License
+- **License summary:** MIT License — Copyright (c) 2015 David Khourshid.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.

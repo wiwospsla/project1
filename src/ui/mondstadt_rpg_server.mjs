@@ -164,7 +164,11 @@ const assets = new Map([
   ['/vendor/wavesurfer/regions.min.js', ['vendor/wavesurfer/regions.min.js', 'application/javascript']],
   ['/vendor/wavesurfer/LICENSE', ['vendor/wavesurfer/LICENSE', 'text/plain']],
   ['/vendor/story-grammar/story-grammar.bundle.js', ['vendor/story-grammar/story-grammar.bundle.js', 'application/javascript']],
-  ['/vendor/story-grammar/LICENSE', ['vendor/story-grammar/LICENSE', 'text/plain']]
+  ['/vendor/story-grammar/LICENSE', ['vendor/story-grammar/LICENSE', 'text/plain']],
+  ['/vendor/xstate/xstate.esm.js', ['vendor/xstate/xstate.esm.js', 'application/javascript']],
+  ['/vendor/xstate/LICENSE', ['vendor/xstate/LICENSE', 'text/plain']],
+  ...['xstate-actors', 'raise-effbee0c', 'StateMachine-ae06a22b', 'assign-1f0d7720', 'log-6a5e50a8', 'xstate-dev']
+    .map((n) => [`/vendor/xstate/${n}.esm.js`, [`vendor/xstate/${n}.esm.js`, 'application/javascript']])
 ]);
 
 const assetExtensions = new Map([
@@ -1139,7 +1143,7 @@ export function createMondstadtRpgServer({
       if (styleHandled) return;
       const prefHandled = await handlePreferences({ method, pathname, request, response, ctx: routeCtx });
       if (prefHandled) return;
-      if (pathname.startsWith('/api/subjects') || pathname.startsWith('/api/terra-atlas/')) {
+      if (pathname.startsWith('/api/subject') || pathname.startsWith('/api/terra-atlas/')) {
         return await handleSubjects({ method, pathname, request, response, ctx: routeCtx });
       }
       const assetHandled = await handleAssetRoute({ method, pathname, request, response, ctx: routeCtx });

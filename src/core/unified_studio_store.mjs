@@ -82,6 +82,7 @@ import {
   appendActivityTimelineEntry,
   TRUSTED_RESOLUTION_PROVIDERS,
 } from './activity_engine.mjs';
+import { buildModeTreeSummary } from './mode_composition.mjs';
 
 const DEFAULT_SLOT_HUB = createDefaultSlotHub();
 
@@ -174,10 +175,11 @@ export function normalizeStudioState(state, opts = {}) {
   }
   const fromVersion = hasExplicitVersion ? state.version : (schemaVer === 1 ? 0 : schemaVer);
   if (schemaVer === targetVersion && fromVersion === targetVersion && rawSchema === state.schema) {
+    const withModes = state.modes === undefined ? { ...state, modes: {} } : state;
     return {
       ok: true,
       code: 'OK',
-      state,
+      state: withModes,
       schema: state.schema,
       version: targetVersion,
       fromSchema: state.schema,
@@ -223,6 +225,9 @@ export function normalizeStudioState(state, opts = {}) {
   const finalSchema = ver === STUDIO_STATE_VERSION ? STUDIO_STATE_SCHEMA : `p1.studio_state.v${ver}`;
   if (current.schema !== finalSchema || current.version !== ver) {
     current = { ...current, schema: finalSchema, version: ver };
+  }
+  if (current.modes === undefined) {
+    current = { ...current, modes: {} };
   }
   return {
     ok: true,
@@ -284,6 +289,7 @@ export function createEmptyStudioState() {
     auBranches: [],
     cube: createEmptyCube(),
     ego: ensureExternalEgo(null),
+    modes: {},
     pluginRegistry: ensurePluginRegistry({}),
   };
 }
@@ -390,6 +396,7 @@ export function buildStudioSnapshot(state) {
     slots: listAllSlots(st),
     cube: st.cube && st.cube.schema === 'p1.story_cube.v1' ? st.cube : createEmptyCube(),
     ego: syncExternalEgoFromStudio(st, { sp: resolveStoryProcess(st) }),
+    modes: buildModeTreeSummary(st),
     pluginRegistry: ensurePluginRegistry(st),
     chatBubbles: projectChatBubbles(st),
     letterDossier: projectLetterDossier(st),
