@@ -156,7 +156,9 @@ const assets = new Map([
   ['/vendor/fflate/LICENSE', ['vendor/fflate/LICENSE', 'text/plain']],
   ['/vendor/wavesurfer/wavesurfer.min.js', ['vendor/wavesurfer/wavesurfer.min.js', 'application/javascript']],
   ['/vendor/wavesurfer/regions.min.js', ['vendor/wavesurfer/regions.min.js', 'application/javascript']],
-  ['/vendor/wavesurfer/LICENSE', ['vendor/wavesurfer/LICENSE', 'text/plain']]
+  ['/vendor/wavesurfer/LICENSE', ['vendor/wavesurfer/LICENSE', 'text/plain']],
+  ['/vendor/story-grammar/story-grammar.bundle.js', ['vendor/story-grammar/story-grammar.bundle.js', 'application/javascript']],
+  ['/vendor/story-grammar/LICENSE', ['vendor/story-grammar/LICENSE', 'text/plain']]
 ]);
 
 const assetExtensions = new Map([

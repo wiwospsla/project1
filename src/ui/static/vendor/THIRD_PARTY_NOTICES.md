@@ -121,3 +121,21 @@ This project vendors the following unmodified upstream bundles locally so that e
   are permitted provided the copyright notice, conditions, and disclaimer are retained, and contributor
   names are not used to endorse derived products without prior written permission.
   Provided "AS IS" without warranty.
+
+## 8. story-grammar (MIT License)
+
+- **Repository:** https://github.com/videlais/story-grammar
+- **Version:** `1.2.8`
+- **Vendored bundle:** `src/ui/static/vendor/story-grammar/story-grammar.bundle.js`
+  - **Upstream path:** `dist/story-grammar.bundle.js`
+  - **Size:** `60185` bytes
+  - **SHA-256:** `46e639518726a7f7a6d2b765dea27fa551a50c8c2f11195d96f2f07794bb82dd`
+- **License file:** `src/ui/static/vendor/story-grammar/LICENSE`
+  - **Upstream path:** `LICENSE`
+  - **Size:** `1064` bytes
+  - **SHA-256:** `afa45afc6766225d7791f0647b8b575eb349e53c9ad117decdcca0ab457bf557`
+- **License:** MIT License
+- **License summary:** MIT License — Copyright (c) 2025 Dan Cox.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.
