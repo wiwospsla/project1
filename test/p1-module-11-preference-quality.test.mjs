@@ -201,8 +201,12 @@ test('pure core: scopes precedence, multi-explanation, custom dimensions, undo/r
   assert.equal(q.mechanicalViolations.length, 6);
   assert.equal(q.causalViolations.length, 1);
   assert.equal(q.knowledgeViolations.length, 1);
+  const rawTokenRe = new RegExp(
+    'DANGLING_FORESHADOWS|CAUSAL_TIME_REVERSED|NO_HIDDEN_FACT_FOR_IRONY'
+    + '|OMNISCIENT_RISK|STORY_GRID_INCOMPLETE|MISSING_MCKEE_GAP|f_act_',
+  );
   for (const mv of q.mechanicalViolations) {
-    assert.ok(!/DANGLING_FORESHADOWS|CAUSAL_TIME_REVERSED|NO_HIDDEN_FACT_FOR_IRONY|OMNISCIENT_RISK|STORY_GRID_INCOMPLETE|MISSING_MCKEE_GAP|f_act_/.test(mv.message),
+    assert.ok(!rawTokenRe.test(mv.message),
       `Quality violation message leaked raw token: ${mv.message}`);
   }
   assert.ok(q.mechanicalViolations[1].message.includes('伏笔'), 'DANGLING_FORESHADOWS must map to Chinese explanation');

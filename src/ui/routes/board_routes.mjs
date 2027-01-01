@@ -361,8 +361,12 @@ function sanitizeFactSources(raw) {
       : (typeof item.branch === 'string' ? item.branch.trim().slice(0, 48) : '');
     if (branch) entry.branch = branch;
     if (Number.isFinite(Number(src.tick ?? item.tick))) entry.tick = Math.max(0, Math.round(Number(src.tick ?? item.tick)));
-    if (Number.isFinite(Number(src.lifeTick ?? item.lifeTick))) entry.lifeTick = Math.max(0, Math.round(Number(src.lifeTick ?? item.lifeTick)));
-    if (Number.isFinite(Number(src.worldTick ?? item.worldTick))) entry.worldTick = Math.max(0, Math.round(Number(src.worldTick ?? item.worldTick)));
+    if (Number.isFinite(Number(src.lifeTick ?? item.lifeTick))) {
+      entry.lifeTick = Math.max(0, Math.round(Number(src.lifeTick ?? item.lifeTick)));
+    }
+    if (Number.isFinite(Number(src.worldTick ?? item.worldTick))) {
+      entry.worldTick = Math.max(0, Math.round(Number(src.worldTick ?? item.worldTick)));
+    }
     const visibility = typeof src.visibility === 'string' ? src.visibility.trim().slice(0, 24)
       : (typeof item.visibility === 'string' ? item.visibility.trim().slice(0, 24) : '');
     if (visibility) entry.visibility = visibility;
@@ -602,7 +606,8 @@ export async function handleBoard({method, request, response, ctx, independent =
     return readBoard({request, ctx, send});
   }
   if (!body) return send(405, {ok: false, code: 'METHOD_NOT_ALLOWED'});
-  const directorGate = evaluateModuleGate(ctx.getKv, 'director', [body.op || (Object.hasOwn(body, 'workId') ? 'work_write' : 'board_save')]);
+  const directorOp = body.op || (Object.hasOwn(body, 'workId') ? 'work_write' : 'board_save');
+  const directorGate = evaluateModuleGate(ctx.getKv, 'director', [directorOp]);
   if (!directorGate.ok) return send(directorGate.status, { ...directorGate, readOnly: true });
   const preset = currentPreset(ctx);
   const projectId = activeProjectId(ctx);

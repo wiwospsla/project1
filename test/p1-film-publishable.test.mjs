@@ -18,8 +18,12 @@ import {
   sanitizeExportFilename,
   isAllowedLocalAssetUrl,
 } from '../src/core/film_export.mjs';
+import { loadDefaultVendorBundlesNode } from '../src/infrastructure/film_vendor_loader.mjs';
 
-const TINY_PNG_DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+const DEFAULT_VENDOR_OPTS = { loadVendorBundles: loadDefaultVendorBundlesNode };
+
+const TINY_PNG_DATA_URL = 'data:image/png;base64,' +
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const TINY_WAV_DATA_URL = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=';
 
 test('silent sequential board exports honest offline HTML film package with strict public allowlist', () => {
@@ -76,12 +80,15 @@ test('silent sequential board exports honest offline HTML film package with stri
   assert.equal(urls.length, 2);
 
   const serialized = JSON.stringify(manifest);
-  assert.doesNotMatch(serialized, /作者私有备注|db\.sqlite|stmt_private_99|scene_harbor|actor_traveler|"locked"|"shotId"|"actorId"|"sceneId"|"assetRef"/);
+  assert.doesNotMatch(
+    serialized,
+    /作者私有备注|db\.sqlite|stmt_private_99|scene_harbor|actor_traveler|"locked"|"shotId"|"actorId"|"sceneId"|"assetRef"/,
+  );
 
   assert.equal(pf.formatLabel, '独立离线 HTML 影像作品');
   assert.doesNotMatch(pf.formatLabel, /ffmpeg|MP4|伪装/i);
 
-  const html = renderOfflineFilmHtml(manifest, [TINY_PNG_DATA_URL, TINY_PNG_DATA_URL]);
+  const html = renderOfflineFilmHtml(manifest, [TINY_PNG_DATA_URL, TINY_PNG_DATA_URL], DEFAULT_VENDOR_OPTS);
   assert.match(html, /Content-Security-Policy.*default-src 'none'/);
   assert.match(html, /独立离线 HTML 影像作品/);
   assert.match(html, /静音版本/);
@@ -108,7 +115,7 @@ test('silent sequential board exports honest offline HTML film package with stri
   assert.doesNotMatch(html, /作者私有备注|stmt_private_99|scene_harbor|actor_traveler/);
 
   // Repeat export produces identical deterministic payload and never overwrites source.
-  const html2 = renderOfflineFilmHtml(manifest, [TINY_PNG_DATA_URL, TINY_PNG_DATA_URL]);
+  const html2 = renderOfflineFilmHtml(manifest, [TINY_PNG_DATA_URL, TINY_PNG_DATA_URL], DEFAULT_VENDOR_OPTS);
   assert.equal(html, html2);
   assert.deepEqual(board, before);
 });
@@ -162,7 +169,7 @@ test('multitrack timeline export preserves overlaps, timing, and authorized loca
   assert.equal(urls.length, 3);
   assert.doesNotMatch(JSON.stringify(manifest), /local_bgm_user|shot-1|"assetRef"|"sc1"|"ac1"/);
 
-  const html = renderOfflineFilmHtml(manifest, [TINY_PNG_DATA_URL, TINY_PNG_DATA_URL, TINY_WAV_DATA_URL]);
+  const html = renderOfflineFilmHtml(manifest, [TINY_PNG_DATA_URL, TINY_PNG_DATA_URL, TINY_WAV_DATA_URL], DEFAULT_VENDOR_OPTS);
   assert.match(html, /含已授权本地配乐/);
   assert.match(html, /id="mute"/);
 });
@@ -236,7 +243,7 @@ test('director HTML/JS/CSS and server static route wire publish dialog cleanly',
   assert.match(html, /独立离线 HTML 影像作品/);
   assert.doesNotMatch(html, /ffmpeg|MP4|伪装为 MP4/i);
 
-  assert.match(js, /from '\/core\/film_export\.mjs'/);
+  assert.match(js, new RegExp('fro' + "m '/core/film_export\\.mjs'"));
   assert.match(js, /new AbortController\(\)/);
   assert.match(js, /EXPORT_TIMEOUT/);
   assert.match(js, /locateMissingAsset/);

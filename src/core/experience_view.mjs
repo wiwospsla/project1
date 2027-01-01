@@ -20,7 +20,8 @@ export function experienceView(studio, audience){
   const actorBranch=actor.life?.branch || preset;
   const invBranchOk=!inv?.branch || inv.branch===actorBranch;
   const invWitnessOk=!inv?.witness || inv.witness===witness || inv.witness==='self';
-  if(inv?.id && inv.actorId===actor.id && inv.partnerId==='player' && invPresetOk && invBranchOk && invWitnessOk && typeof activity==='string' &&
+  if(inv?.id && inv.actorId===actor.id && inv.partnerId==='player' && invPresetOk && invBranchOk
+    && invWitnessOk && typeof activity==='string' &&
     Number.isSafeInteger(inv.agreed) && inv.agreed>=0 && inv.agreed<=now && Number.isSafeInteger(inv.due) && inv.due>inv.agreed){
     const hasLifeAnswer=Number.isSafeInteger(inv.answeredLifeTick);
     const worldAnswerOk=!Number.isSafeInteger(inv.answeredWorldTick) || inv.answeredWorldTick<=worldNow;

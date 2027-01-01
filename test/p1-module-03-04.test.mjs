@@ -135,7 +135,20 @@ test('Module 03-04: independent OC life, >24 persistent searchable timeline, dis
   assert.match(divergedEditEntry.text, /更新日程 · 夜里修剪花枝（先浇水）/);
 
   // Explicit note/branch edit updates those fields while keeping id/createdAtTick/done
-  r = lifeAction(st, { op: 'saveTask', actorId: oc.id, taskId, slot: 'dusk', title: '扎风车菊花束', action: 'train', note: '新配色', branch: 'alt_edit_branch' }, { rp });
+  r = lifeAction(
+    st,
+    {
+      op: 'saveTask',
+      actorId: oc.id,
+      taskId,
+      slot: 'dusk',
+      title: '扎风车菊花束',
+      action: 'train',
+      note: '新配色',
+      branch: 'alt_edit_branch',
+    },
+    { rp },
+  );
   assert.equal(r.ok, true);
   st = r.state;
   const task1AfterExplicit = st.actors[oc.id].life.scheduleTasks[0];
@@ -296,7 +309,10 @@ test('Module 03-04 routes: create independent OC, disable world/story providers,
   lifeAfterRestart.stop();
 });
 
-test('Module 03-04 routes: inline saveTask edit preserves metadata, records one timeline entry, leaves unrelated task untouched, and persists across restart', async () => {
+test(
+  'Module 03-04 routes: inline saveTask edit preserves metadata, records one timeline entry, '
+  + 'leaves unrelated task untouched, and persists across restart',
+  async () => {
   const { ctx, kv } = makeMockCtx();
   kv.set('rp_mainline_state', createRpWorldState());
   kv.set('unified_studio_state', createEmptyStudioState());
@@ -410,7 +426,10 @@ test('Module 03-04 routes: inline saveTask edit preserves metadata, records one 
   lifeAfterRestart.stop();
 });
 
-test('Module 03-04 lifecycle: deterministic due-now slot eligibility, defer/cancel/reopen transitions, active vs history, legacy compatibility, and restart persistence', async () => {
+test(
+  'Module 03-04 lifecycle: deterministic due-now slot eligibility, defer/cancel/reopen transitions, '
+  + 'active vs history, legacy compatibility, and restart persistence',
+  async () => {
   // Deterministic 4-slot cycle: step 0/1 -> morning, 2 -> afternoon, 3 -> dusk, 4 -> night, 5 -> morning
   assert.equal(slotForLifeTick(0), 'morning');
   assert.equal(slotForLifeTick(1), 'morning');
@@ -442,8 +461,28 @@ test('Module 03-04 lifecycle: deterministic due-now slot eligibility, defer/canc
       witness: 'witness_self',
       scheduleTasks: [
         // Legacy task format: no status/updatedAtTick/cancelledAtTick/deferredUntilTick/executedAtTick
-        { id: 'legacy_done', slot: 'morning', title: '旧已完成任务', action: 'work', note: '旧档', done: true, branch: 'garden_branch', createdAtTick: 0, completedAtTick: 0 },
-        { id: 'legacy_open', slot: 'afternoon', title: '旧待办任务', action: 'observe', note: '旧档待办', done: false, branch: 'garden_branch', createdAtTick: 0, completedAtTick: null },
+        {
+          id: 'legacy_done',
+          slot: 'morning',
+          title: '旧已完成任务',
+          action: 'work',
+          note: '旧档',
+          done: true,
+          branch: 'garden_branch',
+          createdAtTick: 0,
+          completedAtTick: 0,
+        },
+        {
+          id: 'legacy_open',
+          slot: 'afternoon',
+          title: '旧待办任务',
+          action: 'observe',
+          note: '旧档待办',
+          done: false,
+          branch: 'garden_branch',
+          createdAtTick: 0,
+          completedAtTick: null,
+        },
       ],
       timeline: [],
       log: [],
@@ -463,7 +502,19 @@ test('Module 03-04 lifecycle: deterministic due-now slot eligibility, defer/canc
   assert.equal(snapActor.historyTasks[0].effectiveStatus, 'completed');
 
   // Add a morning task (due at step 1), a morning task to defer, and an any-slot task to cancel
-  let r = lifeAction(st, { op: 'saveTask', actorId: oc.id, slot: 'morning', title: '修剪晨露花枝', action: 'work', note: '清晨必做', witness: 'w_1' }, { rp });
+  let r = lifeAction(
+    st,
+    {
+      op: 'saveTask',
+      actorId: oc.id,
+      slot: 'morning',
+      title: '修剪晨露花枝',
+      action: 'work',
+      note: '清晨必做',
+      witness: 'w_1',
+    },
+    { rp },
+  );
   assert.equal(r.ok, true);
   st = r.state;
   const deferTaskId = st.actors[oc.id].life.scheduleTasks.at(-1).id;
@@ -473,7 +524,19 @@ test('Module 03-04 lifecycle: deterministic due-now slot eligibility, defer/canc
   st = r.state;
   const cancelTaskId = st.actors[oc.id].life.scheduleTasks.at(-1).id;
 
-  r = lifeAction(st, { op: 'saveTask', actorId: oc.id, slot: 'morning', title: '晨间浇水', action: 'train', note: '当前到期', witness: 'w_1' }, { rp });
+  r = lifeAction(
+    st,
+    {
+      op: 'saveTask',
+      actorId: oc.id,
+      slot: 'morning',
+      title: '晨间浇水',
+      action: 'train',
+      note: '当前到期',
+      witness: 'w_1',
+    },
+    { rp },
+  );
   assert.equal(r.ok, true);
   st = r.state;
   const dueTaskId = st.actors[oc.id].life.scheduleTasks.at(-1).id;
@@ -592,14 +655,28 @@ test('Module 03-04 lifecycle: deterministic due-now slot eligibility, defer/canc
   assert.equal(resOff._status, 200);
 
   const resTask = makeRes();
-  await life.handle('POST', { url: '/api/life', _body: { op: 'saveTask', actorId: cid, slot: 'morning', title: '点亮风车灯', action: 'work', witness: 'self' } }, resTask);
+  await life.handle(
+    'POST',
+    {
+      url: '/api/life',
+      _body: { op: 'saveTask', actorId: cid, slot: 'morning', title: '点亮风车灯', action: 'work', witness: 'self' },
+    },
+    resTask,
+  );
   assert.equal(resTask._status, 200);
   const resSnap1 = makeRes();
   await life.handle('GET', { url: '/api/life' }, resSnap1);
   const tId = resSnap1._data.actors.find((a) => a.id === cid).scheduleTasks[0].id;
 
   const resDefer = makeRes();
-  await life.handle('POST', { url: '/api/life', _body: { op: 'deferTask', actorId: cid, taskId: tId, deferredUntilTick: null, witness: 'self' } }, resDefer);
+  await life.handle(
+    'POST',
+    {
+      url: '/api/life',
+      _body: { op: 'deferTask', actorId: cid, taskId: tId, deferredUntilTick: null, witness: 'self' },
+    },
+    resDefer,
+  );
   assert.equal(resDefer._status, 200);
 
   // Indefinite defer must not execute on soloStep

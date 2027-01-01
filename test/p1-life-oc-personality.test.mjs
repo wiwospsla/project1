@@ -307,7 +307,10 @@ test('read-only GET /api/life and /api/gallery do not persist default oc_mind_gr
   }
 });
 
-test('HTTP /api/life preview is read-only, stale ocGraphRev rejects 409 zero write, valid command commits once and replays idempotently', async () => {
+test(
+  'HTTP /api/life preview is read-only, stale ocGraphRev rejects 409 zero write, '
+  + 'valid command commits once and replays idempotently',
+  async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p1-life-oc-'));
   let srv = makeServer(dir);
   try {

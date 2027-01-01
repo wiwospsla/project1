@@ -342,7 +342,9 @@ test('serialized offline player runs standalone without director closure variabl
   assert.equal(elements.get('resume').hidden, false);
 });
 
-test('T21: director UI exposes non-destructive multitrack CTA, humanizes provenance, and server blocks sourceSnapshot mutation', async () => {
+test(
+  'T21: director UI exposes non-destructive multitrack CTA, humanizes provenance, and server blocks sourceSnapshot mutation',
+  async () => {
   const html = readFileSync(new URL('../src/ui/static/director.html', import.meta.url), 'utf8');
   const js = readFileSync(new URL('../src/ui/static/director.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../src/ui/static/director.css', import.meta.url), 'utf8');

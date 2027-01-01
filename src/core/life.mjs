@@ -4,7 +4,7 @@ import {advanceSignals} from './scene_signals.mjs';
 import { lifeScope } from './life_scope.mjs';
 import { matchIdentity, actorBinding } from './actor_identity.mjs';
 import { resolveDuty, reviewDuty } from './world_norms.mjs';
-import { projectGameletEvent } from './unified_studio_store.mjs';
+import { projectGameletEvent } from './gamelet_event_projection.mjs';
 import { resolveOcSubject, OC_MIND_MODULE_VERSION } from './oc_mind_engine.mjs';
 
 function dutyActor(card,context) {
@@ -837,7 +837,10 @@ export function planSharedInvitation(state, actor, scene, options = {}) {
   if (shared.actorId && shared.actorId !== actor.id) return { eligible: false, offer: false, disposition: 'blocked', reason: '' };
   const invStatus = actor.life?.invitation?.status;
   if (invStatus === 'open' || invStatus === 'booked') return { eligible: false, offer: false, disposition: 'blocked', reason: '' };
-  if (options.tired || options.alert || options.revisit || options.pending || options.requestPending || (options.plan && options.plan !== 'auto')) {
+  if (
+    options.tired || options.alert || options.revisit || options.pending ||
+    options.requestPending || (options.plan && options.plan !== 'auto')
+  ) {
     return { eligible: false, offer: false, disposition: 'blocked', reason: '' };
   }
   const rel = actor.relations?.player || {};
@@ -1115,7 +1118,10 @@ export function lifeAction(state, body, context={}) {
       const next = { ...a, life: { ...a.life, plan:action, reason:action === 'auto' ? '自己安排' : `下一拍：${jobs[action][0]}` } };
       return { ok:true,state:{...state,actors:{...state.actors,[a.id]:next}} };
     }
-    if (op === 'saveTask' || op === 'toggleTask' || op === 'deferTask' || op === 'cancelTask' || op === 'reopenTask' || op === 'deleteTask') {
+    if (
+      op === 'saveTask' || op === 'toggleTask' || op === 'deferTask' ||
+      op === 'cancelTask' || op === 'reopenTask' || op === 'deleteTask'
+    ) {
       const branch = resolveBranch(a, { branch: body.branch }, markCtx);
       const witness = resolveWitness(a, { witness: body.witness }, markCtx);
       const tasks = normalizeScheduleTasks(a);
@@ -1423,7 +1429,14 @@ export function lifeAction(state, body, context={}) {
       if(hasBranchMismatch || hasWitnessMismatch || hasPresetMismatch)return {ok:false,code:'STALE_INVITATION'};
       if(action!=='attend'){
         const nextPlan={...inv,actorId:a.id,partnerId:'player',status:'booked'};
-        if(action==='cancel')Object.assign(nextPlan,{status:'cancelled',answered:state.tick,answeredLifeTick:now,answeredWorldTick:worldNow});
+        if (action === 'cancel') {
+          Object.assign(nextPlan, {
+            status: 'cancelled',
+            answered: state.tick,
+            answeredLifeTick: now,
+            answeredWorldTick: worldNow,
+          });
+        }
         else if(action==='book')Object.assign(nextPlan,{due:now+1,agreed:now,agreedWorldTick:worldNow});
         else Object.assign(nextPlan,{due:Math.max(now,inv.due)+1,rescheduled:true});
         const detail=action==='cancel'?'取消约定':`${action==='book'?'约好':'改期到'}生活第 ${nextPlan.due} 步`;
@@ -1450,7 +1463,14 @@ export function lifeAction(state, body, context={}) {
         return {ok:false,code:'STALE_INVITATION'};
       }
       if(!later && !body.accept){
-        const next=markWithMeta(a,state.tick,`你婉拒了${inv.label}的邀请`,{invitation:{...inv,status:'declined',answered:state.tick,answeredLifeTick:now,answeredWorldTick:worldNow}},{
+        const declinedInvite = {
+          ...inv,
+          status: 'declined',
+          answered: state.tick,
+          answeredLifeTick: now,
+          answeredWorldTick: worldNow,
+        };
+        const next=markWithMeta(a,state.tick,`你婉拒了${inv.label}的邀请`,{invitation:declinedInvite},{
           kind:'invite',
           sceneId:scene?.id||inv.sceneId||null,
           sceneName:scene?.name||state.scenes[inv.sceneId]?.name||null,
@@ -1474,7 +1494,18 @@ export function lifeAction(state, body, context={}) {
     else if(scene && !['open','booked'].includes(inv?.status) && ['tend_quiet','train_skill'].includes(activityId)){
       const witnessId = resolveWitness(a, { witness: body.witness }, markCtx);
       const sharedBranch = resolveBranch(a, { branch: body.branch }, markCtx);
-      patch.sharedActivity={sceneId:scene.id,interactionId:activityId,label,tick:state.tick,lifeTick:now,worldTick:worldNow,actorId:a.id,preset:reqPreset,branch:sharedBranch,witness:witnessId};
+      patch.sharedActivity = {
+        sceneId: scene.id,
+        interactionId: activityId,
+        label,
+        tick: state.tick,
+        lifeTick: now,
+        worldTick: worldNow,
+        actorId: a.id,
+        preset: reqPreset,
+        branch: sharedBranch,
+        witness: witnessId,
+      };
     }
     const memo=note ? ` · ${publish?'现场可见':'仅记手记'} · ${note}` : '';
     const visibility = note && !publish ? 'private' : 'public';
@@ -1550,7 +1581,20 @@ export function lifeAction(state, body, context={}) {
       if (sharedPlan.eligible && sharedPlan.offer) {
         const shared=card.life.sharedActivity;
         const inviteId=JSON.stringify([id,sc.id,shared.tick,shared.interactionId,tick]);
-        dutyPatch.invitation={...shared,id:inviteId,actorId:id,partnerId:'player',status:'open',offered:tick,offeredLifeTick:lifeTick,offeredWorldTick:worldTick,branch:sharedPlan.branch,preset:sharedPlan.preset,witness:sharedPlan.witness,disposition:sharedPlan.disposition};
+        dutyPatch.invitation = {
+          ...shared,
+          id: inviteId,
+          actorId: id,
+          partnerId: 'player',
+          status: 'open',
+          offered: tick,
+          offeredLifeTick: lifeTick,
+          offeredWorldTick: worldTick,
+          branch: sharedPlan.branch,
+          preset: sharedPlan.preset,
+          witness: sharedPlan.witness,
+          disposition: sharedPlan.disposition,
+        };
         dutyPatch.sharedActivity=null;
         entry+=` · 邀请你一起${shared.label}`;
       } else if (sharedPlan.eligible && sharedPlan.disposition === 'hold_back') {

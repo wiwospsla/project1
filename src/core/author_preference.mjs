@@ -1155,12 +1155,21 @@ export function generateSameFactsDraftPair({
     autoPreferenceWrite: false,
     qualityClaimNotice: '同事实草稿对比仅用于结构与盲评流程验证，不代表文学质量已提升。',
     slots: {
-      left: { slot: 'left', displayLabel: '草稿甲', candidateId: left.candidateId, contentHash: left.contentHash, factsHash: left.factsHash, text: left.text, charCount: left.charCount },
-      right: { slot: 'right', displayLabel: '草稿乙', candidateId: right.candidateId, contentHash: right.contentHash, factsHash: right.factsHash, text: right.text, charCount: right.charCount },
+      left: {
+        slot: 'left', displayLabel: '草稿甲', candidateId: left.candidateId,
+        contentHash: left.contentHash, factsHash: left.factsHash, text: left.text, charCount: left.charCount,
+      },
+      right: {
+        slot: 'right', displayLabel: '草稿乙', candidateId: right.candidateId,
+        contentHash: right.contentHash, factsHash: right.factsHash, text: right.text, charCount: right.charCount,
+      },
     },
     sealedMapping: {
       left: { candidateId: left.candidateId, style: left.style, label: left.label, reason: left.reason, contentHash: left.contentHash },
-      right: { candidateId: right.candidateId, style: right.style, label: right.label, reason: right.reason, contentHash: right.contentHash },
+      right: {
+        candidateId: right.candidateId, style: right.style, label: right.label,
+        reason: right.reason, contentHash: right.contentHash,
+      },
       orderMethod: typeof swapOverride === 'boolean' ? 'test_override' : 'csprng',
       swapped: swap,
     },
@@ -1392,7 +1401,10 @@ export function revokeBlindPairEval(storeRaw, cmd = {}, { projectId = 'default',
   }
   next.revocations = [
     ...next.revocations,
-    { scopeId: pair.workId ? `work:${pair.workId}` : (pair.actorId ? `actor:${pair.actorId}` : `project:${projectId}`), op: 'revoke_blind_eval', pairId, evalId, turn },
+    {
+      scopeId: pair.workId ? `work:${pair.workId}` : (pair.actorId ? `actor:${pair.actorId}` : `project:${projectId}`),
+      op: 'revoke_blind_eval', pairId, evalId, turn,
+    },
   ].slice(-MAX_REVOCATIONS);
   next.rev += 1;
   return {

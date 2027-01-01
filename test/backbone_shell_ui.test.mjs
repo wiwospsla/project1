@@ -17,7 +17,13 @@ test('studio_shell integrates shared backbone bar, null studioRev guard, and mob
   assert.match(shellJs, /observer:\s*['"]author['"]/);
 
   // Explicit null guard wrapping st.snap.studioRev read inside store.subscribe
-  assert.match(shellJs, /if\s*\(st\.snap\s*&&\s*st\.snap\.studioRev\s*!=\s*null\)\s*\{\s*app\.dataset\.studioRev\s*=\s*String\(st\.snap\.studioRev\);/);
+  assert.match(
+    shellJs,
+    new RegExp(
+      'if\\s*\\(st\\.snap\\s*&&\\s*st\\.snap\\.studioRev\\s*!=\\s*null\\)'
+      + '\\s*\\{\\s*app\\.dataset\\.studioRev\\s*=\\s*String\\(st\\.snap\\.studioRev\\);',
+    ),
+  );
   assert.match(shellJs, /if\s*\(st\.snap\)\s*comp\.setStudio\(st\.snap\)/);
 
   // Mobile accessible disclosure menu keeps F9 Database & undo/redo reachable

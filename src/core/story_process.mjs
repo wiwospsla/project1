@@ -17,7 +17,7 @@ import {
   applyBackbone,
 } from './backbone_contract.mjs';
 import { createDsmpStoryProcessState } from './story_process_presets.mjs';
-import { projectGameletEvents } from './unified_studio_store.mjs';
+import { projectGameletEvents } from './gamelet_event_projection.mjs';
 import { actorBinding } from './actor_identity.mjs';
 import { mergeTimelineEntries } from './life.mjs';
 export { createDsmpStoryProcessState };
@@ -1341,7 +1341,10 @@ function applyStoryPatchPure(state, patch = {}) {
     if (report.hasCycle) warnings.push(`检测到因果环路：${report.cycleNodes.join(' → ')}（建议改为 contradicts 或调整方向）。`);
     for (const anomaly of report.temporalAnomalies) {
       if (anomaly.linkId === link.id) {
-        warnings.push(`因果时间倒置（CAUSAL_TIME_REVERSED）：${anomaly.from}（拍 ${anomaly.fromTick}）晚于 ${anomaly.to}（拍 ${anomaly.toTick}），请核对方向或事实拍号（呈现顺序仍可独立倒叙）。`);
+        warnings.push(
+          `因果时间倒置（CAUSAL_TIME_REVERSED）：${anomaly.from}（拍 ${anomaly.fromTick}）` +
+          `晚于 ${anomaly.to}（拍 ${anomaly.toTick}），请核对方向或事实拍号（呈现顺序仍可独立倒叙）。`,
+        );
       }
     }
   } else if (op === 'delete_causal_link') {

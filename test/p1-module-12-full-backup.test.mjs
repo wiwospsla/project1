@@ -644,7 +644,11 @@ test('full_backup flags missing media as incomplete in list, preview, and recove
   }
 });
 
-test('full_backup round46 restore preserves storyDraftProvenance.factSources, story fact provenance, sourceRef/sourceSnapshot, and assets', { timeout: 60000 }, async () => {
+test(
+  'full_backup round46 restore preserves storyDraftProvenance.factSources, '
+  + 'story fact provenance, sourceRef/sourceSnapshot, and assets',
+  { timeout: 60000 },
+  async () => {
   const srcDir = mkdtempSync(join(tmpdir(), 'p1-m12-prov-src-'));
   const dstDir = mkdtempSync(join(tmpdir(), 'p1-m12-prov-dst-'));
   let srcSrv;

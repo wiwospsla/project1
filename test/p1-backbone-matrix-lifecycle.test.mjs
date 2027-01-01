@@ -63,7 +63,10 @@ test('backbone status reports authoritative 01-12 module codes and strict contra
   }
 });
 
-test('all 6 newly gated route domains enforce 503 disabled / 409 mismatch / no-write / recover while keeping read-only and safe recovery intact', async () => {
+test(
+  'all 6 newly gated route domains enforce 503 disabled / 409 mismatch / no-write / recover '
+  + 'while keeping read-only and safe recovery intact',
+  async () => {
   const { req, close } = await startTempServer();
   try {
     const setProv = async (moduleId, op, extra = {}) => {

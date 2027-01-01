@@ -178,7 +178,10 @@ async function invokeController(controller, { method, pathname, body = {}, url =
   return captured;
 }
 
-test('running job cancel before adapter file return aborts signal, discloses billing, ignores late result, leaves assets/candidates/work unchanged, and never restarts adapter', async () => {
+test(
+  'running job cancel before adapter file return aborts signal, discloses billing, '
+  + 'ignores late result, leaves assets/candidates/work unchanged, and never restarts adapter',
+  async () => {
   const env = makeIsolatedEnv('p1-prod-cancel-late-');
   const entered = createDeferred();
   const release = createDeferred();
@@ -303,7 +306,10 @@ test('running job cancel before adapter file return aborts signal, discloses bil
   }
 });
 
-test('running job cancel while adapter rejects on abort keeps cancelled status (never flipped to failed), preserves zero assets/candidates/work, and never restarts adapter', async () => {
+test(
+  'running job cancel while adapter rejects on abort keeps cancelled status (never flipped to failed), '
+  + 'preserves zero assets/candidates/work, and never restarts adapter',
+  async () => {
   const env = makeIsolatedEnv('p1-prod-cancel-reject-');
   const entered = createDeferred();
   const adapterSettled = createDeferred();

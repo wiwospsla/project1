@@ -43,7 +43,7 @@ test('server Helium handles a blank model field and offline turns skip the provi
   try {
     const {port}=await app.start(0,'127.0.0.1');
     const base=`http://127.0.0.1:${port}`;
-    const page=await (await fetch(base)).text();
+    const page=await (await fetch(`${base}/workbench`)).text();
     assert.match(page,/id="rp-llm-model"[^>]*value=""/);
     const turn=async offline=>(await fetch(`${base}/api/rp/turn`,{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({action:'看看广场',model:'',offline,llmBaseUrl:settings.P1_LLM_BASE_URL+'/ignored'})})).json();

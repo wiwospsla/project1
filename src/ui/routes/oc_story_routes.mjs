@@ -586,7 +586,8 @@ export async function handleOcStoryRoute({ method, pathname, request, response, 
         if (!existingSrc || existingSrc.type !== 'life_event') return false;
         if (srcId && existingSrc.id === srcId) return true;
         if (srcActorId && srcEventId && existingSrc.actorId === srcActorId && existingSrc.eventId === srcEventId) return true;
-        if (srcActorId && srcEventId && typeof existingSrc.id === 'string' && existingSrc.id.startsWith(`${srcActorId}:${srcEventId}@`)) return true;
+        if (srcActorId && srcEventId && typeof existingSrc.id === 'string'
+          && existingSrc.id.startsWith(`${srcActorId}:${srcEventId}@`)) return true;
         return false;
       });
       if (duplicate) {

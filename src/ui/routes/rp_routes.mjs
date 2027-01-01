@@ -498,7 +498,8 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
         const agreement=records.find(e=>e.kind==='agreement');
         const option=agreement && planOptions(agreement).find(c=>c.action===playerAction);
         if(!option||followKey({...agreement,action:playerAction},cur.turn)!==followId)return stale();
-        const result=lifeAction(studioCur,{op:'planTogether',actorId:agreement.actorId,inviteId:agreement.id,action:option.command});
+        const result=lifeAction(studioCur,{op:'planTogether',actorId:agreement.actorId,inviteId:agreement.id,action:option.command},
+          {rp:audience});
         if(!result.ok)return stale();
         const actors=result.state.actors;
         const due=actors[agreement.actorId].life.invitation.due;

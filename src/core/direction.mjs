@@ -9,7 +9,7 @@
  * replay 清空已通过的等待点。编辑作品也重置播放，单纯锁定不重置。
  * settleTurn 的 settings、run 和返回的 board 分别保存。仅提交成功的新 run 后发布一次演出。
  */
-export const DIRECTOR_TRANSITIONS = Object.freeze(['fade', 'cut', 'page']);
+export const DIRECTOR_TRANSITIONS = Object.freeze(['fade', 'cut', 'page', 'wipe']);
 export const DIRECTOR_MOTIONS = Object.freeze(['none', 'ken_burns', 'zoom_out', 'drift']);
 export const DIRECTOR_SUBTITLE_MODES = Object.freeze(['fade', 'instant']);
 

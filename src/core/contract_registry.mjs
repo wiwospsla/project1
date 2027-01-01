@@ -1,4 +1,4 @@
-﻿// Single registry of active p1.*.v1 schemas. Pure ESM, no I/O, no ambient globals.
+// Single registry of active p1.*.v1 schemas. Pure ESM, no I/O, no ambient globals.
 const C = (schema, owner, writerKey, migration = 'none') => Object.freeze({
   schema, version: 1, owner, writerKey, migration,
 });
@@ -22,10 +22,24 @@ export const SCHEMA_CONTRACTS = Object.freeze([
   C('p1.txt_draft.v1', 'src/core/slice_of_life.mjs', 'kv:txt_drafts'),
   C('p1.scene_mechanics.v1', 'src/core/story_process.mjs', 'kv:scene_mechanics'),
   C('p1.story_grid_scene.v1', 'src/core/story_process.mjs', 'kv:story_grid'),
+  C('p1.style_effect.v1', 'src/core/style_compiler.mjs', 'derived:style_effect', 'style_upcaster_v1'),
+  C('p1.style_pack.v1', 'src/core/style_pack_schema.mjs', 'kv:style_packs', 'style_upcaster_v1'),
+  C('p1.style_selection.v1', 'src/core/style_pack_schema.mjs', 'kv:style_selection_v1', 'style_upcaster_v1'),
   C('p1.vibe_patch.v1', 'src/core/vibe_compiler.mjs', 'kv:vibe_patches'),
 ]);
 
 const BY_ID = new Map(SCHEMA_CONTRACTS.map((c) => [c.schema, c]));
+const VERSION_STR_RE = /^v?(\d+)(?:\.\d+){0,2}$/i;
+
+export function normalizeContractVersion(version) {
+  if (Number.isInteger(version) && version >= 0) return version;
+  if (typeof version === 'string') {
+    const trimmed = version.trim();
+    const m = VERSION_STR_RE.exec(trimmed);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
 
 export function getContract(schemaId) {
   return BY_ID.get(schemaId) || null;
@@ -43,7 +57,11 @@ export function validateContractEnvelope(schemaId, payload) {
     if (payload.schema !== schemaId) errors.push('schema_mismatch');
     const v = payload.version;
     if (v === undefined || v === null || v === '') errors.push('version_missing');
-    else if (contract && v !== contract.version) errors.push('version_unsupported');
+    else if (contract) {
+      const norm = normalizeContractVersion(v);
+      const target = normalizeContractVersion(contract.version);
+      if (norm === null || target === null || norm !== target) errors.push('version_unsupported');
+    }
   }
   return { ok: errors.length === 0, errors };
 }
@@ -54,7 +72,7 @@ export function runSchemaMigrations(doc, schemaId, migrations = []) {
   const contract = BY_ID.get(schemaId);
   if (!contract) return fail(null, null, 'unknown_schema');
   if (!isObj(doc) || doc.schema !== schemaId) return fail(null, contract.version, 'schema_mismatch');
-  const from = doc.version;
+  const from = normalizeContractVersion(doc.version);
   if (!Number.isInteger(from)) return fail(null, contract.version, 'version_missing');
   const target = contract.version;
   if (from > target) return fail(from, target, 'version_from_future');

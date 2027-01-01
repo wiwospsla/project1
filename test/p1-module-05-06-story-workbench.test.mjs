@@ -662,7 +662,9 @@ test('security: public/actor export never leaks scriptDraft, hidden facts, or pr
   }
 });
 
-test('bridge: public committed activity event -> candidate -> author preview -> apply with provenance -> replay once -> export', async () => {
+test(
+  'bridge: public committed activity event -> candidate -> author preview -> apply with provenance -> replay once -> export',
+  async () => {
   const studio = createEmptyStudioState();
   studio.preset = 'windblume';
   studio.scenes.sc_pub = {
@@ -895,7 +897,10 @@ test('bridge: public committed activity event -> candidate -> author preview -> 
   }
 });
 
-test('reconnect causal link: preview zero-write, apply persists new endpoint without altering presentation order, replay once, stale rejects', async () => {
+test(
+  'reconnect causal link: preview zero-write, apply persists new endpoint '
+  + 'without altering presentation order, replay once, stale rejects',
+  async () => {
   const ctx = createMemoryCtx();
   const { server, reqJson } = await startRouteServer(ctx);
   try {
@@ -934,7 +939,15 @@ test('reconnect causal link: preview zero-write, apply persists new endpoint wit
     const selfLoopPlan = await reqJson('POST', '/api/story-process/plan', {
       observer: 'author',
       expectedStoryRev: rev1,
-      patch: { op: 'upsert_causal_link', id: targetLink.id, from: 'f1', to: 'f1', kind: targetLink.kind, visibility: targetLink.visibility, note: targetLink.note },
+      patch: {
+        op: 'upsert_causal_link',
+        id: targetLink.id,
+        from: 'f1',
+        to: 'f1',
+        kind: targetLink.kind,
+        visibility: targetLink.visibility,
+        note: targetLink.note,
+      },
     });
     assert.equal(selfLoopPlan.status, 400);
     assert.equal(selfLoopPlan.data.code, 'INVALID_CAUSAL_LINK');
@@ -1018,7 +1031,9 @@ test('reconnect causal link: preview zero-write, apply persists new endpoint wit
   }
 });
 
-test('causal temporal validation: detects tick reversal (232 -> 0), allows valid/equal/unknown ticks and flashback presentation order', () => {
+test(
+  'causal temporal validation: detects tick reversal (232 -> 0), allows valid/equal/unknown ticks and flashback presentation order',
+  () => {
   // 1. Inverted causal link: later tick 232 causes earlier tick 0
   const base = createStoryProcessState('windblume');
   const invertedState = ensureStoryWorkbenchState({

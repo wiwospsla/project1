@@ -49,7 +49,9 @@ async function startGuardedServer(dir) {
 
 const cmdId = (prefix) => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(16).slice(2, 8)}`;
 
-test('pure core: same-public-facts draft pair produces distinct readable text, hides mapping while blind, rejects stale hash/workRev', () => {
+test(
+  'pure core: same-public-facts draft pair produces distinct readable text, hides mapping while blind, rejects stale hash/workRev',
+  () => {
   const facts = {
     scene: '风花节广场',
     companion: '温迪',

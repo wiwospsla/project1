@@ -49,7 +49,10 @@ function doShared(state, actorId = 'venti', interactionId = 'train_skill', extra
   return r.state;
 }
 
-test('planSharedInvitation differs by relationship (trust vs resentment), never mutates input, and hides private hold_back motive from public timeline', () => {
+test(
+  'planSharedInvitation differs by relationship (trust vs resentment), never mutates input, '
+  + 'and hides private hold_back motive from public timeline',
+  () => {
   const base = doShared(makeState(), 'venti', 'train_skill');
   const warm = withRelation(base, 'venti', { trust: 80, resentment: 5 });
   const tense = withRelation(base, 'venti', { trust: 20, resentment: 75 });

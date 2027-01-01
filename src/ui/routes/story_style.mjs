@@ -642,7 +642,12 @@ export async function handlePreferences({ method, pathname, request, response, c
     const cmdCheck = validatePreferenceCommandPayload(body, projectId, epoch);
     if (!cmdCheck.ok) return send(cmdCheck.status, { ok: false, code: cmdCheck.code });
 
-    const command = checkTurn(ctx, projectId, { ...body, op: 'rate_blind_pair', commandId: cmdCheck.commandId, projectId, epoch }, PREF_RECEIPT_DOMAIN);
+    const command = checkTurn(
+      ctx,
+      projectId,
+      { ...body, op: 'rate_blind_pair', commandId: cmdCheck.commandId, projectId, epoch },
+      PREF_RECEIPT_DOMAIN,
+    );
     if (command?.error) return send(command.error === 'INVALID_COMMAND_ID' ? 400 : 409, { ok: false, code: command.error });
     if (command?.prior) {
       const saved = ctx.getKv(JSON.stringify([PREF_RECEIPT_DOMAIN, projectId, command.prior.commandId]), null);
@@ -701,7 +706,12 @@ export async function handlePreferences({ method, pathname, request, response, c
     const cmdCheck = validatePreferenceCommandPayload(body, projectId, epoch);
     if (!cmdCheck.ok) return send(cmdCheck.status, { ok: false, code: cmdCheck.code });
 
-    const command = checkTurn(ctx, projectId, { ...body, op: 'revoke_blind_pair', commandId: cmdCheck.commandId, projectId, epoch }, PREF_RECEIPT_DOMAIN);
+    const command = checkTurn(
+      ctx,
+      projectId,
+      { ...body, op: 'revoke_blind_pair', commandId: cmdCheck.commandId, projectId, epoch },
+      PREF_RECEIPT_DOMAIN,
+    );
     if (command?.error) return send(command.error === 'INVALID_COMMAND_ID' ? 400 : 409, { ok: false, code: command.error });
     if (command?.prior) {
       const saved = ctx.getKv(JSON.stringify([PREF_RECEIPT_DOMAIN, projectId, command.prior.commandId]), null);
@@ -756,7 +766,12 @@ export async function handlePreferences({ method, pathname, request, response, c
       const workRes = validateWorkScope(ctx, projectId, preset, existingPair.workId);
       if (!workRes.ok) return send(workRes.status, { ok: false, code: workRes.code });
       if (Number(workRes.entry?.rev ?? 0) !== Number(existingPair.workBaseRev)) {
-        return send(409, { ok: false, code: 'STALE_WORK_VERSION', expectedWorkBaseRev: existingPair.workBaseRev, currentWorkRev: Number(workRes.entry?.rev ?? 0) });
+        return send(409, {
+          ok: false,
+          code: 'STALE_WORK_VERSION',
+          expectedWorkBaseRev: existingPair.workBaseRev,
+          currentWorkRev: Number(workRes.entry?.rev ?? 0),
+        });
       }
     }
     const { sp, snapshot } = readPublicFactsSnapshot(ctx, rp, existingPair.baseTask?.visibleAction || '');

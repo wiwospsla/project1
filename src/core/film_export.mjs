@@ -81,21 +81,29 @@ export const VENDOR_OSS_ASSETS = Object.freeze({
   }),
 });
 
-const DEFAULT_ANIME_MIT_NOTICE = `MIT License
+const DEFAULT_ANIME_MIT_NOTICE = 'MIT License\n\n' +
+  'Copyright (c) 2025 Julian Garnier\n\n' +
+  'Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated ' +
+  'documentation files (the "Software"), to deal in the Software without restriction, including without ' +
+  'limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of ' +
+  'the Software, and to permit persons to whom the Software is furnished to do so, subject to the following ' +
+  'conditions:\n\n' +
+  'The above copyright notice and this permission notice shall be included in all copies or substantial ' +
+  'portions of the Software.\n\n' +
+  'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT ' +
+  'LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO ' +
+  'EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER ' +
+  'IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE ' +
+  'USE OR OTHER DEALINGS IN THE SOFTWARE.';
 
-Copyright (c) 2025 Julian Garnier
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.`;
-
-const DEFAULT_VTT_APACHE_NOTICE = `Apache License, Version 2.0 (January 2004)
-http://www.apache.org/licenses/
-
-mozilla/vtt.js (bundled vtt.min.js)
-Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the License. Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.`;
+const DEFAULT_VTT_APACHE_NOTICE = 'Apache License, Version 2.0 (January 2004)\n' +
+  'http://www.apache.org/licenses/\n\n' +
+  'mozilla/vtt.js (bundled vtt.min.js)\n' +
+  'Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in ' +
+  'compliance with the License. Unless required by applicable law or agreed to in writing, software ' +
+  'distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY ' +
+  'KIND, either express or implied. See the License for the specific language governing permissions and ' +
+  'limitations under the License.';
 
 function formatVttTimestamp(sec) {
   const msTotal = Math.max(0, Math.round((Number(sec) || 0) * 1000));
@@ -173,7 +181,12 @@ export function findAspectPreset(presetId) {
 
 const DEFAULT_TITLE_CARD_SECONDS = 2.0;
 const DEFAULT_END_CARD_SECONDS = 2.5;
-const FORBIDDEN_INTERNAL_KEY_RE = /^(workId|projectId|shotId|actorId|sceneId|assetRef|sourceRef|sourceSnapshot|storyDraftProvenance|privateNote|statementId|locked|resumed|draft|password|token|secret|apiKey|cookie|dbPath|sqlitePath)$/i;
+const FORBIDDEN_INTERNAL_KEY_RE = new RegExp(
+  '^(workId|projectId|shotId|actorId|sceneId|assetRef|sourceRef|sourceSnapshot|' +
+  'storyDraftProvenance|privateNote|statementId|locked|resumed|draft|password|' +
+  'token|secret|apiKey|cookie|dbPath|sqlitePath)$',
+  'i',
+);
 const SENSITIVE_TEXT_RE = /(?:[A-Za-z]:\\|\/(?:Users|home|var|etc|tmp)\/|sqlite\b|BEGIN [A-Z ]+PRIVATE KEY|sk-[A-Za-z0-9_-]{16,})/i;
 
 function isRecord(v) {
@@ -365,7 +378,9 @@ export function preflightFilmExport(board, opts = {}) {
             field,
             label: cleanText(shot.speaker || shot.text || `第 ${idx + 1} 镜`, 40),
             reason: 'MISSING_LOCAL_ASSET',
-            actionHint: field === 'sound' ? `定位到第 ${idx + 1} 镜，重新选择本地自有配乐或设为「无配乐」。` : `定位到第 ${idx + 1} 镜，重新绑定${fieldLabels[field]}图片或设为「无${fieldLabels[field]}」。`,
+            actionHint: field === 'sound'
+              ? `定位到第 ${idx + 1} 镜，重新选择本地自有配乐或设为「无配乐」。`
+              : `定位到第 ${idx + 1} 镜，重新绑定${fieldLabels[field]}图片或设为「无${fieldLabels[field]}」。`,
           });
         } else if (!isAllowedLocalAssetUrl(url)) {
           missingAssets.push({
@@ -582,13 +597,24 @@ const OFFLINE_PLAYER_CSS = `
   font:14px/1.55 system-ui,'Microsoft YaHei',sans-serif;
 }
 *{box-sizing:border-box}
-body{margin:0;min-height:100dvh;background:#101918;color:#f5f0e6;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px}
+body{
+  margin:0;min-height:100dvh;background:#101918;color:#f5f0e6;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px
+}
 .film-shell{width:min(1120px,100%);display:flex;flex-direction:column;gap:12px}
 .film-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:0 2px}
 .film-head h1{margin:0;font-size:18px;font-family:'Noto Serif SC','Songti SC',SimSun,serif;color:#fff6db;letter-spacing:.04em}
 .film-badge{font-size:12px;color:#dfc499;background:#193e38;border:1px solid #3c6b61;border-radius:999px;padding:2px 10px}
-.film-viewport{position:relative;width:100%;max-height:74dvh;margin:0 auto;display:flex;align-items:center;justify-content:center;overflow:hidden;border-radius:12px;background:#090f0e;box-shadow:0 20px 64px #00000070;border:1px solid #2b4440}
-#stage{position:relative;width:100%;max-width:100%;max-height:74dvh;overflow:hidden;isolation:isolate;background:radial-gradient(ellipse at 72% 28%,#3b4f4b,transparent 58%),linear-gradient(155deg,#1f2d2c,#0d1514 82%);color:#fff;container-type:inline-size}
+.film-viewport{
+  position:relative;width:100%;max-height:74dvh;margin:0 auto;
+  display:flex;align-items:center;justify-content:center;overflow:hidden;
+  border-radius:12px;background:#090f0e;box-shadow:0 20px 64px #00000070;border:1px solid #2b4440
+}
+#stage{
+  position:relative;width:100%;max-width:100%;max-height:74dvh;overflow:hidden;isolation:isolate;
+  background:radial-gradient(ellipse at 72% 28%,#3b4f4b,transparent 58%),linear-gradient(155deg,#1f2d2c,#0d1514 82%);
+  color:#fff;container-type:inline-size
+}
 #stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-1;transition:transform .25s ease}
 #stage #person{object-fit:contain;transform-origin:center 20%}
 #stage[data-camera=wide] #person{transform:scale(.69);transform-origin:bottom}
@@ -596,26 +622,52 @@ body{margin:0;min-height:100dvh;background:#101918;color:#f5f0e6;display:flex;fl
 #stage[data-camera=close] img{transform:scale(1.42)}
 #stage[data-camera=detail] img{transform:scale(1.75)}
 #stage[data-style=film]{box-shadow:inset 0 18px 0 #07090a,inset 0 -18px 0 #07090a}
-#stage[data-style=film] #subtitle{text-align:center;background:linear-gradient(transparent,#000d 45%);inset:auto 0 18px;border-radius:0;padding:5% 6% 3%}
+#stage[data-style=film] #subtitle{
+  text-align:center;background:linear-gradient(transparent,#000d 45%);
+  inset:auto 0 18px;border-radius:0;padding:5% 6% 3%
+}
 #stage[data-style=comic]{border:5px solid #e7e5d8}
-#stage[data-style=comic] #subtitle{background:#fffdf3;color:#151616;border:2px solid #151616;border-radius:16px;width:fit-content;max-width:90%}
+#stage[data-style=comic] #subtitle{
+  background:#fffdf3;color:#151616;border:2px solid #151616;
+  border-radius:16px;width:fit-content;max-width:90%
+}
 #stage[data-style=comic] #name{color:#24554a}
-#slate{position:absolute;top:4%;left:3.5%;font-size:clamp(11px,1.5cqw,14px);background:#0000007a;color:#f5ebd4;border-radius:5px;padding:3px 9px;backdrop-filter:blur(2px)}
+#slate{
+  position:absolute;top:4%;left:3.5%;font-size:clamp(11px,1.5cqw,14px);
+  background:#0000007a;color:#f5ebd4;border-radius:5px;padding:3px 9px;backdrop-filter:blur(2px)
+}
 #slate:empty{display:none}
-#phase-pill{position:absolute;top:4%;right:3.5%;z-index:6;font-size:clamp(11px,1.5cqw,13px);background:#193e38e6;color:#f4e9cd;border:1px solid #b88446aa;border-radius:999px;padding:2px 9px}
+#phase-pill{
+  position:absolute;top:4%;right:3.5%;z-index:6;font-size:clamp(11px,1.5cqw,13px);
+  background:#193e38e6;color:#f4e9cd;border:1px solid #b88446aa;border-radius:999px;padding:2px 9px
+}
 #phase-pill:empty{display:none}
-#subtitle{position:absolute;inset:auto 4% 6%;padding:3% 4%;background:#0c1413d9;border-radius:8px;max-height:58%;overflow:auto;overflow-wrap:anywhere;font-size:clamp(14px,3cqw,28px);line-height:1.45;white-space:pre-wrap;text-shadow:0 1px 3px #000}
+#subtitle{
+  position:absolute;inset:auto 4% 6%;padding:3% 4%;background:#0c1413d9;border-radius:8px;
+  max-height:58%;overflow:auto;overflow-wrap:anywhere;font-size:clamp(14px,3cqw,28px);
+  line-height:1.45;white-space:pre-wrap;text-shadow:0 1px 3px #000
+}
 #subtitle[hidden]{display:none}
 #name{display:block;color:#dfc499;font-size:.8em;margin-bottom:.15em;font-weight:600}
 #name:empty{display:none}
-#card-overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:8%;text-align:center;background:radial-gradient(circle at 50% 42%,#24554a48,#0b1312f0 74%);z-index:5}
+#card-overlay{
+  position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:12px;padding:8%;text-align:center;
+  background:radial-gradient(circle at 50% 42%,#24554a48,#0b1312f0 74%);z-index:5
+}
 #card-overlay[hidden]{display:none}
-#card-title{font-family:'Noto Serif SC','Songti SC',SimSun,serif;font-size:clamp(22px,5cqw,48px);color:#fff6db;letter-spacing:.08em;line-height:1.25}
+#card-title{
+  font-family:'Noto Serif SC','Songti SC',SimSun,serif;
+  font-size:clamp(22px,5cqw,48px);color:#fff6db;letter-spacing:.08em;line-height:1.25
+}
 #card-sub{font-size:clamp(13px,2.2cqw,20px);color:#dfc499;max-width:85%}
 #card-meta{font-size:clamp(11px,1.6cqw,14px);color:#b7c9c3;margin-top:6px}
 .film-controls{background:#182422;border:1px solid #2b4440;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
 .film-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-button{font:inherit;font-size:14px;padding:7px 14px;border-radius:7px;border:1px solid #486b63;background:#203632;color:#f6efdf;cursor:pointer;white-space:nowrap}
+button{
+  font:inherit;font-size:14px;padding:7px 14px;border-radius:7px;
+  border:1px solid #486b63;background:#203632;color:#f6efdf;cursor:pointer;white-space:nowrap
+}
 button:hover:enabled{background:#294943;border-color:#b88446}
 button.primary{background:#b88446;border-color:#b88446;color:#1d140a;font-weight:650}
 button.primary:hover:enabled{background:#cea068}
@@ -624,13 +676,24 @@ button:focus-visible,input:focus-visible{outline:3px solid #e0a85b;outline-offse
 #seek{width:100%;accent-color:#b88446;cursor:pointer;margin:0}
 #clock{margin-left:auto;font-variant-numeric:tabular-nums;font-size:13px;color:#dfc499}
 .film-foot{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:#9eb3ad}
-.oss-licenses{width:min(1120px,100%);margin-top:8px;border:1px solid #2b4440;border-radius:8px;background:#14201e;color:#c9d8d3;font-size:12px}
+.oss-licenses{
+  width:min(1120px,100%);margin-top:8px;border:1px solid #2b4440;
+  border-radius:8px;background:#14201e;color:#c9d8d3;font-size:12px
+}
 .oss-licenses summary{cursor:pointer;padding:8px 12px;color:#dfc499;font-weight:600;user-select:none}
 .oss-licenses-body{padding:0 12px 12px;display:grid;gap:10px}
 .oss-license-block{border-top:1px dashed #2e4b45;padding-top:8px}
 .oss-license-block h2{margin:0 0 4px;font-size:13px;color:#fff6db;font-family:system-ui,'Microsoft YaHei',sans-serif}
-.oss-provenance{margin:4px 0;font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.45;color:#9eb3ad;overflow-wrap:anywhere}
-.oss-license-block pre{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.45;color:#b7c9c3;max-height:180px;overflow:auto;background:#0e1716;padding:8px;border-radius:6px;border:1px solid #243c37}
+.oss-provenance{
+  margin:4px 0;font-family:ui-monospace,Consolas,monospace;
+  font-size:11px;line-height:1.45;color:#9eb3ad;overflow-wrap:anywhere
+}
+.oss-license-block pre{
+  margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;
+  font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.45;
+  color:#b7c9c3;max-height:180px;overflow:auto;
+  background:#0e1716;padding:8px;border-radius:6px;border:1px solid #243c37
+}
 #stage img.ken-burns-active{transition:none}
 @media(max-width:680px){
   body{padding:10px;justify-content:flex-start}
@@ -722,14 +785,14 @@ function offlineFilmPlayerRuntime(work, files, webVttText) {
   let motionTimeline = null;
   const animeLib = window.anime;
   const hasAnime = Boolean(animeLib && typeof animeLib.createTimeline === 'function');
-  const normTransition = v => (v === 'cut' || v === 'page' || v === 'fade') ? v : 'fade';
+  const normTransition = v => (v === 'cut' || v === 'page' || v === 'wipe' || v === 'fade') ? v : 'fade';
   const normMotion = v => (v === 'ken_burns' || v === 'zoom_out' || v === 'drift' || v === 'none') ? v : 'none';
   const normSubMode = v => (v === 'instant' || v === 'fade') ? v : 'fade';
   const bgLayer = document.createElement('div');
   const actorLayer = document.createElement('div');
   // Proxy state objects driven deterministically by anime.js createTimeline().seek(ms)
-  const bgAnimState = { scale: 1, x: 0, y: 0, opacity: 1 };
-  const actorAnimState = { scale: 1, x: 0, y: 0, opacity: 1 };
+  const bgAnimState = { scale: 1, x: 0, y: 0, opacity: 1, wipeRight: 0 };
+  const actorAnimState = { scale: 1, x: 0, y: 0, opacity: 1, wipeRight: 0 };
   const subAnimState = { opacity: 1 };
   const cardAnimState = { opacity: 1 };
 
@@ -758,13 +821,22 @@ function offlineFilmPlayerRuntime(work, files, webVttText) {
     }, startMs);
     // Segment entry transition
     if (transition === 'cut') {
-      tl.add(state, { opacity: [1, 1], duration: Math.min(20, durMs), ease: 'linear' }, startMs);
+      tl.add(state, { opacity: [1, 1], wipeRight: [0, 0], duration: Math.min(20, durMs), ease: 'linear' }, startMs);
     } else if (transition === 'page') {
       const trMs = Math.max(40, Math.min(380, Math.round(durMs * 0.25)));
       const baseX = mVars.translateX[0];
       tl.add(state, {
         opacity: [0.25, 1],
         x: [baseX + 26, baseX],
+        wipeRight: [0, 0],
+        duration: trMs,
+        ease: 'outCubic',
+      }, startMs);
+    } else if (transition === 'wipe') {
+      const trMs = Math.max(40, Math.min(450, Math.round(durMs * 0.3)));
+      tl.add(state, {
+        opacity: [1, 1],
+        wipeRight: [100, 0],
         duration: trMs,
         ease: 'outCubic',
       }, startMs);
@@ -772,6 +844,7 @@ function offlineFilmPlayerRuntime(work, files, webVttText) {
       const trMs = Math.max(40, Math.min(450, Math.round(durMs * 0.3)));
       tl.add(state, {
         opacity: [0, 1],
+        wipeRight: [0, 0],
         duration: trMs,
         ease: 'outQuad',
       }, startMs);
@@ -801,17 +874,24 @@ function offlineFilmPlayerRuntime(work, files, webVttText) {
   }
 
   function evalTransitionFallback(localSec, durSec, transition) {
-    if (transition === 'cut') return { opacity: 1, tx: 0 };
+    if (transition === 'cut') return { opacity: 1, tx: 0, clipPath: '' };
     if (transition === 'page') {
       const tr = Math.max(0.04, Math.min(0.38, durSec * 0.25));
       const p = Math.max(0, Math.min(1, localSec / tr));
       const e = 1 - Math.pow(1 - p, 3);
-      return { opacity: 0.25 + 0.75 * e, tx: 26 * (1 - e) };
+      return { opacity: 0.25 + 0.75 * e, tx: 26 * (1 - e), clipPath: '' };
+    }
+    if (transition === 'wipe') {
+      const tr = Math.max(0.04, Math.min(0.45, durSec * 0.3));
+      const p = Math.max(0, Math.min(1, localSec / tr));
+      const e = 1 - Math.pow(1 - p, 3);
+      const rightPct = Number((100 * (1 - e)).toFixed(2));
+      return { opacity: 1, tx: 0, clipPath: rightPct > 0 ? `inset(0 ${rightPct}% 0 0)` : '' };
     }
     const tr = Math.max(0.04, Math.min(0.45, durSec * 0.3));
     const p = Math.max(0, Math.min(1, localSec / tr));
     const e = 1 - (1 - p) * (1 - p);
-    return { opacity: e, tx: 0 };
+    return { opacity: e, tx: 0, clipPath: '' };
   }
 
   function evalSubtitleOpacityFallback(localSec, durSec, mode) {
@@ -823,7 +903,11 @@ function offlineFilmPlayerRuntime(work, files, webVttText) {
   }
 
   function formatMotionTransform(state, motion, isPortrait, camera) {
-    const camScale = camera === 'close' ? 1.42 : (camera === 'detail' ? 1.75 : (isPortrait ? (camera === 'wide' ? 0.69 : (camera === 'medium' ? 1.18 : 1)) : 1));
+    const camScale = camera === 'close'
+      ? 1.42
+      : (camera === 'detail'
+        ? 1.75
+        : (isPortrait ? (camera === 'wide' ? 0.69 : (camera === 'medium' ? 1.18 : 1)) : 1));
     const s = Number((state.scale || 1).toFixed(4));
     const x = Number((state.x || 0).toFixed(2));
     const y = Number((state.y || 0).toFixed(2));
@@ -849,12 +933,16 @@ function offlineFilmPlayerRuntime(work, files, webVttText) {
       }, 0);
     }
     if (work.mode === 'timeline') {
-      const clips = Array.isArray(work.clips) ? work.clips.slice().sort((a, b) => a.start - b.start || (a.zIndex || 0) - (b.zIndex || 0)) : [];
+      const clips = Array.isArray(work.clips)
+        ? work.clips.slice().sort((a, b) => a.start - b.start || (a.zIndex || 0) - (b.zIndex || 0))
+        : [];
       for (const c of clips) {
         if (c.kind === 'background') {
           addSegmentToTimeline(tl, bgAnimState, titleDur + c.start, c.duration, normMotion(c.motion), normTransition(c.transition), false);
         } else if (c.kind === 'portrait') {
-          addSegmentToTimeline(tl, actorAnimState, titleDur + c.start, c.duration, normMotion(c.motion), normTransition(c.transition), true);
+          addSegmentToTimeline(
+            tl, actorAnimState, titleDur + c.start, c.duration, normMotion(c.motion), normTransition(c.transition), true,
+          );
         } else if (c.kind === 'subtitle') {
           addSubtitleSegment(tl, titleDur + c.start, c.duration, normSubMode(c.subtitleMode));
         }
@@ -935,16 +1023,20 @@ function offlineFilmPlayerRuntime(work, files, webVttText) {
       bgAnimState.x = bgState.x;
       bgAnimState.y = bgState.y;
       bgAnimState.opacity = bgTv.opacity;
+      bgAnimState.wipeRight = bgTv.clipPath ? (Number.parseFloat(bgTv.clipPath.slice(8)) || 0) : 0;
       actorAnimState.scale = acState.scale;
       actorAnimState.x = acState.x;
       actorAnimState.y = acState.y;
       actorAnimState.opacity = acTv.opacity;
+      actorAnimState.wipeRight = acTv.clipPath ? (Number.parseFloat(acTv.clipPath.slice(8)) || 0) : 0;
     }
 
     back.style.transform = formatMotionTransform(bgState, bgM, false, camera);
     back.style.opacity = String(Number(bgTv.opacity.toFixed(3)));
+    back.style.clipPath = bgTv.clipPath || '';
     person.style.transform = formatMotionTransform(acState, acM, true, camera);
     person.style.opacity = String(Number(acTv.opacity.toFixed(3)));
+    person.style.clipPath = acTv.clipPath || '';
 
     const subOpacity = evalSubtitleOpacityFallback(localSec, durSec, sm);
     subtitle.style.opacity = String(Number(subOpacity.toFixed(3)));
@@ -1101,7 +1193,9 @@ function offlineFilmPlayerRuntime(work, files, webVttText) {
       setImg(back, '');
       setImg(person, '');
       back.style.transform = '';
+      back.style.clipPath = '';
       person.style.transform = '';
+      person.style.clipPath = '';
       setAudio('', 0);
       slate.textContent = '';
       phasePill.textContent = '片头';
@@ -1121,7 +1215,9 @@ function offlineFilmPlayerRuntime(work, files, webVttText) {
       setImg(back, '');
       setImg(person, '');
       back.style.transform = '';
+      back.style.clipPath = '';
       person.style.transform = '';
+      person.style.clipPath = '';
       setAudio('', 0);
       slate.textContent = '';
       phasePill.textContent = '片尾';
@@ -1298,33 +1394,6 @@ function escapeScriptClose(src) {
   return String(src ?? '').replace(/<\/(script)/gi, '<\\/$1');
 }
 
-function loadDefaultVendorBundlesNode() {
-  // Dynamic import-safe Node loader using process.getBuiltinModule when available.
-  try {
-    const getBuiltin = typeof process !== 'undefined' && process && typeof process.getBuiltinModule === 'function'
-      ? process.getBuiltinModule.bind(process)
-      : null;
-    if (!getBuiltin) return {};
-    const fsMod = getBuiltin('node:fs');
-    const urlMod = getBuiltin('node:url');
-    const pathMod = getBuiltin('node:path');
-    if (!fsMod || !urlMod || !pathMod) return {};
-    const vendorDir = pathMod.resolve(pathMod.dirname(urlMod.fileURLToPath(import.meta.url)), '..', 'ui', 'static', 'vendor');
-    const readIf = rel => {
-      const p = pathMod.join(vendorDir, rel);
-      return fsMod.existsSync(p) ? fsMod.readFileSync(p, 'utf8') : '';
-    };
-    return {
-      animeJs: readIf('animejs/anime.umd.min.js'),
-      animeLicense: readIf('animejs/LICENSE.md'),
-      vttJs: readIf('vttjs/vtt.min.js'),
-      vttLicense: readIf('vttjs/LICENSE'),
-    };
-  } catch {
-    return {};
-  }
-}
-
 /**
  * Render a complete, self-contained offline HTML film package string.
  * Zero external requests, zero fonts/CDN fetches, all assets embedded as data URLs.
@@ -1350,7 +1419,9 @@ export function renderOfflineFilmHtml(manifest, embeddedDataUrls = [], options =
       throw err;
     }
   }
-  const defaults = (!options || (!options.animeJs && !options.vttJs)) ? loadDefaultVendorBundlesNode() : {};
+  const needsDefaults = !options || (!options.animeJs && !options.vttJs);
+  const loaded = needsDefaults && typeof options?.loadVendorBundles === 'function' ? options.loadVendorBundles() : null;
+  const defaults = isRecord(loaded) ? loaded : {};
   const animeJs = typeof options?.animeJs === 'string' ? options.animeJs : (defaults.animeJs || '');
   const animeLicense = typeof options?.animeLicense === 'string' && options.animeLicense.trim()
     ? options.animeLicense.trim()
@@ -1370,8 +1441,26 @@ export function renderOfflineFilmHtml(manifest, embeddedDataUrls = [], options =
 
   const animeMeta = VENDOR_OSS_ASSETS.animejs;
   const vttMeta = VENDOR_OSS_ASSETS.vttjs;
-  const animeProvenance = `${animeMeta.repoUrl} | commit ${animeMeta.commit} (${animeMeta.commitDate}) | ${animeMeta.sourcePath} (package ${animeMeta.packageVersion}, banner ${animeMeta.distBanner}) | blob ${animeMeta.gitBlobSha} | ${animeMeta.bytes} bytes | sha256 ${animeMeta.sha256} | ${animeMeta.licenseSourcePath} blob ${animeMeta.licenseGitBlobSha} (${animeMeta.licenseBytes} bytes, sha256 ${animeMeta.licenseSha256})`;
-  const vttProvenance = `${vttMeta.repoUrl} | commit ${vttMeta.commit} (${vttMeta.commitDate}) | ${vttMeta.sourcePath} (package ${vttMeta.packageVersion}, banner ${vttMeta.distBanner}) | blob ${vttMeta.gitBlobSha} | ${vttMeta.bytes} bytes | sha256 ${vttMeta.sha256} | ${vttMeta.licenseSourcePath} blob ${vttMeta.licenseGitBlobSha} (${vttMeta.licenseBytes} bytes, sha256 ${vttMeta.licenseSha256})`;
+  const animeProvenance = [
+    animeMeta.repoUrl,
+    `commit ${animeMeta.commit} (${animeMeta.commitDate})`,
+    `${animeMeta.sourcePath} (package ${animeMeta.packageVersion}, banner ${animeMeta.distBanner})`,
+    `blob ${animeMeta.gitBlobSha}`,
+    `${animeMeta.bytes} bytes`,
+    `sha256 ${animeMeta.sha256}`,
+    `${animeMeta.licenseSourcePath} blob ${animeMeta.licenseGitBlobSha}` +
+      ` (${animeMeta.licenseBytes} bytes, sha256 ${animeMeta.licenseSha256})`,
+  ].join(' | ');
+  const vttProvenance = [
+    vttMeta.repoUrl,
+    `commit ${vttMeta.commit} (${vttMeta.commitDate})`,
+    `${vttMeta.sourcePath} (package ${vttMeta.packageVersion}, banner ${vttMeta.distBanner})`,
+    `blob ${vttMeta.gitBlobSha}`,
+    `${vttMeta.bytes} bytes`,
+    `sha256 ${vttMeta.sha256}`,
+    `${vttMeta.licenseSourcePath} blob ${vttMeta.licenseGitBlobSha}` +
+      ` (${vttMeta.licenseBytes} bytes, sha256 ${vttMeta.licenseSha256})`,
+  ].join(' | ');
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -1426,7 +1515,10 @@ export function renderOfflineFilmHtml(manifest, embeddedDataUrls = [], options =
         <pre>${escapeHtml(animeLicense)}</pre>
       </section>
       <section class="oss-license-block">
-        <h2>mozilla/vtt.js (package ${escapeHtml(vttMeta.packageVersion)} / bundle banner ${escapeHtml(vttMeta.distBanner)}) — Apache License 2.0</h2>
+        <h2>
+          mozilla/vtt.js (package ${escapeHtml(vttMeta.packageVersion)}
+          / bundle banner ${escapeHtml(vttMeta.distBanner)}) — Apache License 2.0
+        </h2>
         <div>${escapeHtml(vttMeta.copyright)} · 用于离线 WebVTT 字幕解析与时间轴对齐。${escapeHtml(vttMeta.bannerNote)}</div>
         <div class="oss-provenance">${escapeHtml(vttProvenance)}</div>
         <pre>${escapeHtml(vttLicense)}</pre>

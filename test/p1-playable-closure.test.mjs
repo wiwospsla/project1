@@ -10,7 +10,13 @@ test('story_process resolves are deduplicated and failures are caught locally wi
   assert.match(shell, /inflight:\s*null/);
   assert.match(shell, /inflightKey:\s*''/);
   assert.match(shell, /stState\.inflight\s*&&\s*stState\.inflightKey\s*===\s*key/);
-  assert.match(shell, /Promise\.all\(\[\s*wpFetch\('GET', '\/api\/story-process\/provider'\),\s*wpFetch\('POST', '\/api\/story-process\/resolve'/);
+  assert.match(
+    shell,
+    new RegExp(
+      "Promise\\.all\\(\\[\\s*wpFetch\\('GET', '/api/story-process/provider'\\),"
+      + "\\s*wpFetch\\('POST', '/api/story-process/resolve'",
+    ),
+  );
   assert.match(shell, /function stFormatLoadError/);
   assert.match(shell, /id:\s*'ss-st-retry'/);
   assert.match(shell, /id:\s*'ss-st-loading'/);

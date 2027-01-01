@@ -16,11 +16,15 @@ import {
   renderOfflineFilmHtml,
   buildWebVttFromManifest,
 } from '../src/core/film_export.mjs';
+import { loadDefaultVendorBundlesNode } from '../src/infrastructure/film_vendor_loader.mjs';
 
-const TINY_PNG_DATA_URL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+const DEFAULT_VENDOR_OPTS = { loadVendorBundles: loadDefaultVendorBundlesNode };
+
+const TINY_PNG_DATA_URL = 'data:image/png;base64,' +
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 test('direction allowlists and per-shot transition/motion/subtitleMode edits respect locks', () => {
-  assert.deepEqual(DIRECTOR_TRANSITIONS, ['fade', 'cut', 'page']);
+  assert.deepEqual(DIRECTOR_TRANSITIONS, ['fade', 'cut', 'page', 'wipe']);
   assert.deepEqual(DIRECTOR_MOTIONS, ['none', 'ken_burns', 'zoom_out', 'drift']);
   assert.deepEqual(DIRECTOR_SUBTITLE_MODES, ['fade', 'instant']);
 
@@ -108,7 +112,10 @@ test('multitrack timeline carries clip-level transition/motion/subtitleMode and 
 
   // Reject invalid values
   assert.equal(editTimeline(tl, { type: 'patchClip', clipId: bg2.id, patch: { motion: 'invalid' } }, board.shots).code, 'INVALID_MOTION');
-  assert.equal(editTimeline(tl, { type: 'patchClip', clipId: sub1.id, patch: { subtitleMode: 'invalid' } }, board.shots).code, 'INVALID_SUBTITLE_MODE');
+  assert.equal(
+    editTimeline(tl, { type: 'patchClip', clipId: sub1.id, patch: { subtitleMode: 'invalid' } }, board.shots).code,
+    'INVALID_SUBTITLE_MODE',
+  );
 
   // Lock clip and verify rejection
   tl = editTimeline(tl, { type: 'lockClip', clipId: bg1.id, locked: true }, board.shots).timeline;
@@ -116,7 +123,10 @@ test('multitrack timeline carries clip-level transition/motion/subtitleMode and 
 
   // Lock track and verify rejection
   tl = editTimeline(tl, { type: 'lockTrack', trackId: 'trk-sub', locked: true }, board.shots).timeline;
-  assert.equal(editTimeline(tl, { type: 'patchClip', clipId: sub2.id, patch: { subtitleMode: 'instant' } }, board.shots).code, 'TRACK_LOCKED');
+  assert.equal(
+    editTimeline(tl, { type: 'patchClip', clipId: sub2.id, patch: { subtitleMode: 'instant' } }, board.shots).code,
+    'TRACK_LOCKED',
+  );
 
   // Survives JSON save/reopen round-trip and manifest projection
   const reopened = JSON.parse(JSON.stringify({ ...board, timeline: tl }));
@@ -167,7 +177,7 @@ test('buildPublicFilmManifest and offline HTML preserve parity fields without in
   assert.match(vtt, /<v 甲>第一镜静止。/);
   assert.match(vtt, /<v 乙>第二镜推近。/);
 
-  const html = renderOfflineFilmHtml(manifest, [TINY_PNG_DATA_URL, TINY_PNG_DATA_URL]);
+  const html = renderOfflineFilmHtml(manifest, [TINY_PNG_DATA_URL, TINY_PNG_DATA_URL], DEFAULT_VENDOR_OPTS);
   assert.match(html, /data-motion-engine|dataset\.motionEngine/);
   assert.match(html, /dataset\.motion/);
   assert.match(html, /dataset\.transition/);
@@ -211,6 +221,6 @@ test('backward compatibility: legacy boards lacking motion/subtitleMode validate
   assert.equal(manifest.shots[0].transition, 'fade');
   assert.equal(manifest.shots[0].subtitleMode, 'fade');
 
-  const html = renderOfflineFilmHtml(manifest, [TINY_PNG_DATA_URL]);
+  const html = renderOfflineFilmHtml(manifest, [TINY_PNG_DATA_URL], DEFAULT_VENDOR_OPTS);
   assert.match(html, /旧版本台词。/);
 });

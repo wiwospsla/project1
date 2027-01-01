@@ -116,7 +116,11 @@ test('unit: lifeEventSourceRev is deterministic and changes on text/branch/visib
   assert.notEqual(lifeEventSourceRev({ ...base, text: '在广场修改了旧民谣' }, 'act_1'), revBase, 'text change must alter sourceRev');
   assert.notEqual(lifeEventSourceRev({ ...base, branch: 'alt_branch' }, 'act_1'), revBase, 'branch change must alter sourceRev');
   assert.notEqual(lifeEventSourceRev({ ...base, visibility: 'private' }, 'act_1'), revBase, 'visibility change must alter sourceRev');
-  assert.notEqual(lifeEventSourceRev({ ...base, tick: 6, lifeTick: 6, worldTick: 6 }, 'act_1'), revBase, 'tick change must alter sourceRev');
+  assert.notEqual(
+    lifeEventSourceRev({ ...base, tick: 6, lifeTick: 6, worldTick: 6 }, 'act_1'),
+    revBase,
+    'tick change must alter sourceRev',
+  );
   assert.notEqual(lifeEventSourceRev(base, 'act_2'), revBase, 'actorId change must alter sourceRev');
 });
 
@@ -159,7 +163,11 @@ test('unit: projectLifeEventCandidates requires explicit actorId or unique actor
         ...createActorCard({ id: 'act_other', name: '旅人B', archetype: '诗人' }),
         linkedOcId: 'shared_oc',
         lifePreset: 'windblume',
-        life: { branch: 'windblume', timeline: [{ id: 'ev_o1', tick: 1, text: '另一人记事', branch: 'windblume', visibility: 'public' }], log: [] },
+        life: {
+          branch: 'windblume',
+          timeline: [{ id: 'ev_o1', tick: 1, text: '另一人记事', branch: 'windblume', visibility: 'public' }],
+          log: [],
+        },
       },
     },
   });
@@ -329,8 +337,28 @@ test('unit: buildAdoptLifeEventPatch rejects non-public, branch mismatch, and du
 });
 
 test('unit: verifyLifeEventSourceCurrent rejects missing actor, missing event, private event, branch change, and stale sourceRev', () => {
-  const pubEvent = { id: 'ev_pub', tick: 3, lifeTick: 3, worldTick: 3, kind: 'life', text: '公开记事', branch: 'windblume', visibility: 'public', witness: 'oc_lyre_01' };
-  const privEvent = { id: 'ev_priv', tick: 4, lifeTick: 4, worldTick: 4, kind: 'life', text: '私密记事', branch: 'windblume', visibility: 'private', witness: 'oc_lyre_01' };
+  const pubEvent = {
+    id: 'ev_pub',
+    tick: 3,
+    lifeTick: 3,
+    worldTick: 3,
+    kind: 'life',
+    text: '公开记事',
+    branch: 'windblume',
+    visibility: 'public',
+    witness: 'oc_lyre_01',
+  };
+  const privEvent = {
+    id: 'ev_priv',
+    tick: 4,
+    lifeTick: 4,
+    worldTick: 4,
+    kind: 'life',
+    text: '私密记事',
+    branch: 'windblume',
+    visibility: 'private',
+    witness: 'oc_lyre_01',
+  };
   const studio = makeUnitStudio({
     actorId: 'act_v',
     branch: 'windblume',
@@ -341,27 +369,57 @@ test('unit: verifyLifeEventSourceCurrent rejects missing actor, missing event, p
 
   // Missing actor
   assert.equal(
-    verifyLifeEventSourceCurrent(studio, { type: 'life_event', actorId: 'act_missing', eventId: 'ev_pub', sourceRev: pubRev, branch: 'windblume' }).code,
+    verifyLifeEventSourceCurrent(studio, {
+      type: 'life_event',
+      actorId: 'act_missing',
+      eventId: 'ev_pub',
+      sourceRev: pubRev,
+      branch: 'windblume',
+    }).code,
     'LIFE_ACTOR_NOT_FOUND',
   );
   // Missing event
   assert.equal(
-    verifyLifeEventSourceCurrent(studio, { type: 'life_event', actorId: 'act_v', eventId: 'ev_missing', sourceRev: pubRev, branch: 'windblume' }).code,
+    verifyLifeEventSourceCurrent(studio, {
+      type: 'life_event',
+      actorId: 'act_v',
+      eventId: 'ev_missing',
+      sourceRev: pubRev,
+      branch: 'windblume',
+    }).code,
     'LIFE_EVENT_NOT_FOUND',
   );
   // Private event
   assert.equal(
-    verifyLifeEventSourceCurrent(studio, { type: 'life_event', actorId: 'act_v', eventId: 'ev_priv', sourceRev: privRev, branch: 'windblume' }).code,
+    verifyLifeEventSourceCurrent(studio, {
+      type: 'life_event',
+      actorId: 'act_v',
+      eventId: 'ev_priv',
+      sourceRev: privRev,
+      branch: 'windblume',
+    }).code,
     'LIFE_EVENT_NOT_PUBLIC',
   );
   // Branch change
   assert.equal(
-    verifyLifeEventSourceCurrent(studio, { type: 'life_event', actorId: 'act_v', eventId: 'ev_pub', sourceRev: pubRev, branch: 'old_branch' }).code,
+    verifyLifeEventSourceCurrent(studio, {
+      type: 'life_event',
+      actorId: 'act_v',
+      eventId: 'ev_pub',
+      sourceRev: pubRev,
+      branch: 'old_branch',
+    }).code,
     'LIFE_EVENT_BRANCH_MISMATCH',
   );
   // Stale sourceRev
   assert.equal(
-    verifyLifeEventSourceCurrent(studio, { type: 'life_event', actorId: 'act_v', eventId: 'ev_pub', sourceRev: 'le_000000000000', branch: 'windblume' }).code,
+    verifyLifeEventSourceCurrent(studio, {
+      type: 'life_event',
+      actorId: 'act_v',
+      eventId: 'ev_pub',
+      sourceRev: 'le_000000000000',
+      branch: 'windblume',
+    }).code,
     'LIFE_EVENT_STALE',
   );
   // Current valid source passes
@@ -434,7 +492,9 @@ test('unit: compileDirectorDraftFromStory emits sourceMeta.factSources for autho
 // 2. Real HTTP API integration tests via createMondstadtRpgServer (temp DB, port 0)
 // ============================================================================
 
-test('http: full life-to-story projection, privacy, idempotent replay, stale rejections, standalone mode & director provenance', async () => {
+test(
+  'http: full life-to-story projection, privacy, idempotent replay, stale rejections, standalone mode & director provenance',
+  async () => {
   const env = makeTempEnv();
   const srv = makeServer(env);
   try {
@@ -679,7 +739,8 @@ test('http: full life-to-story projection, privacy, idempotent replay, stale rej
     assert.equal(applyRemoved.status, 404);
     assert.equal(applyRemoved.data.code, 'LIFE_EVENT_NOT_FOUND');
 
-    // Stale rejection (branch change): seed second public event on windblume, plan adopting it, switch actor branch, apply old plan -> 409 LIFE_EVENT_BRANCH_MISMATCH
+    // Stale rejection (branch change): seed second public event on windblume, plan adopting it,
+    // switch actor branch, apply old plan -> 409 LIFE_EVENT_BRANCH_MISMATCH
     const pubMem2 = await reqJson(base, '/api/life', 'POST', {
       op: 'recordMemory',
       actorId,

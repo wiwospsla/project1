@@ -14,7 +14,7 @@ import {
 
 const $ = id => document.getElementById(id);
 const cameras = new Map(Object.entries({portrait:'立绘',wide:'全景',medium:'中景',close:'近景',panel:'分格',detail:'特写'}));
-const transitions = new Map(Object.entries({fade:'淡入淡出',cut:'硬切',page:'翻页'}));
+const transitions = new Map(Object.entries({fade:'淡入淡出',cut:'硬切',page:'翻页',wipe:'擦除'}));
 const motions = new Map(Object.entries({none:'静止',ken_burns:'缓慢推近',zoom_out:'缩小拉远',drift:'轻微漂移'}));
 const subtitleModes = new Map(Object.entries({fade:'淡入',instant:'即显'}));
 const slots = new Map(Object.entries({default:'默认',morning:'清晨',afternoon:'午后',dusk:'黄昏',night:'夜晚'}));
@@ -271,7 +271,7 @@ function player(getBoard, sample, update, resolve, changed, warn, multi = null) 
   audio.loop = true;
   let at, frame, last, playing = false, visible, music = '', offset = 0;
   function normM(v) { return (v === 'ken_burns' || v === 'zoom_out' || v === 'drift' || v === 'none') ? v : 'none'; }
-  function normT(v) { return (v === 'cut' || v === 'page' || v === 'fade') ? v : 'fade'; }
+  function normT(v) { return (v === 'cut' || v === 'page' || v === 'wipe' || v === 'fade') ? v : 'fade'; }
   function normS(v) { return (v === 'instant' || v === 'fade') ? v : 'fade'; }
   function evalMotion(localSec, durSec, motion, isPortrait) {
     const p = durSec > 0 ? Math.max(0, Math.min(1, localSec / durSec)) : 0;
@@ -284,17 +284,24 @@ function player(getBoard, sample, update, resolve, changed, warn, multi = null) 
     return { scale: 1, x: 0, y: 0 };
   }
   function evalTransition(localSec, durSec, transition) {
-    if (transition === 'cut') return { opacity: 1, tx: 0 };
+    if (transition === 'cut') return { opacity: 1, tx: 0, clipPath: '' };
     if (transition === 'page') {
       const tr = Math.max(0.04, Math.min(0.38, durSec * 0.25));
       const p = Math.max(0, Math.min(1, localSec / tr));
       const e = 1 - Math.pow(1 - p, 3);
-      return { opacity: 0.25 + 0.75 * e, tx: 26 * (1 - e) };
+      return { opacity: 0.25 + 0.75 * e, tx: 26 * (1 - e), clipPath: '' };
+    }
+    if (transition === 'wipe') {
+      const tr = Math.max(0.04, Math.min(0.45, durSec * 0.3));
+      const p = Math.max(0, Math.min(1, localSec / tr));
+      const e = 1 - Math.pow(1 - p, 3);
+      const rightPct = Number((100 * (1 - e)).toFixed(2));
+      return { opacity: 1, tx: 0, clipPath: rightPct > 0 ? `inset(0 ${rightPct}% 0 0)` : '' };
     }
     const tr = Math.max(0.04, Math.min(0.45, durSec * 0.3));
     const p = Math.max(0, Math.min(1, localSec / tr));
     const e = 1 - (1 - p) * (1 - p);
-    return { opacity: e, tx: 0 };
+    return { opacity: e, tx: 0, clipPath: '' };
   }
   function evalSubOpacity(localSec, durSec, mode) {
     if (mode === 'instant') return 1;
@@ -341,12 +348,14 @@ function player(getBoard, sample, update, resolve, changed, warn, multi = null) 
       if (backEl.style) {
         backEl.style.transform = formatTransform(bgState, bgM, false, camera);
         backEl.style.opacity = String(Number(bgTv.opacity.toFixed(3)));
+        backEl.style.clipPath = bgTv.clipPath || '';
       }
     }
     if (personEl) {
       if (personEl.style) {
         personEl.style.transform = formatTransform(acState, acM, true, camera);
         personEl.style.opacity = String(Number(acTv.opacity.toFixed(3)));
+        personEl.style.clipPath = acTv.clipPath || '';
       }
     }
     if (subEl && subEl.style) {
@@ -486,8 +495,8 @@ function player(getBoard, sample, update, resolve, changed, warn, multi = null) 
       el('stage').dataset.transition = 'fade';
       el('stage').dataset.subtitleMode = 'fade';
       el('stage').dataset.bgScale = '1';
-      if (el('back')) { el('back').style.transform = ''; el('back').style.opacity = ''; }
-      if (el('person')) { el('person').style.transform = ''; el('person').style.opacity = ''; }
+      if (el('back')) { el('back').style.transform = ''; el('back').style.opacity = ''; el('back').style.clipPath = ''; }
+      if (el('person')) { el('person').style.transform = ''; el('person').style.opacity = ''; el('person').style.clipPath = ''; }
       if (el('subtitle')) el('subtitle').style.opacity = '';
     }
     changed(at);
