@@ -6,10 +6,17 @@
   <title>开场 · 序幕工作室</title>
   <link rel="stylesheet" href="/start_here.css">
   <script defer src="/start_here.js"></script>
+  <script type="module" src="/style_tokens_client.js"></script>
 </head>
 <body>
   <header>
-    <div class="brand"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><path fill="currentColor" d="M1 1h34v34H1z"/><path fill="#ffda95" d="M18 3Q18 18 3 18Q18 18 18 33Q18 18 33 18Q18 18 18 3"/><circle cx="27" cy="9" r="2" fill="#fff"/></svg>序幕工作室</div>
+    <div class="brand">
+      <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
+        <path fill="currentColor" d="M1 1h34v34H1z"/>
+        <path fill="#ffda95" d="M18 3Q18 18 3 18Q18 18 18 33Q18 18 33 18Q18 18 18 3"/>
+        <circle cx="27" cy="9" r="2" fill="#fff"/>
+      </svg>序幕工作室
+    </div>
     <nav aria-label="工作室"><a href="/">主舞台</a><a href="/oc-gallery">人物馆</a><a href="/director">剧本分镜</a></nav>
   </header>
   <main>
@@ -25,7 +32,11 @@
       </div>
     </section>
     <section class="desk" aria-label="开始创作">
-      <a class="resume" href="/?studioCat=play"><span>待一会儿 · 沉浸体验</span><strong id="world">进入主舞台</strong><small id="scene">和角色说说话，推进故事</small></a>
+      <a class="resume" href="/?studioCat=play">
+        <span>待一会儿 · 沉浸体验</span>
+        <strong id="world">进入主舞台</strong>
+        <small id="scene">和角色说说话，推进故事</small>
+      </a>
       <a class="resume" href="/oc-gallery"><span>建个人物 · 独立档案</span><strong>打开人物馆</strong><small>新建或查看角色与今日生活</small></a>
       <a class="resume" href="/director"><span>做一段戏 · 剧本分镜</span><strong id="work">打开分镜台</strong><small id="shots">写下对白，排演镜头</small></a>
     </section>
@@ -43,7 +54,11 @@
     <section aria-labelledby="cast">
       <div class="heading"><h2 id="cast">快速找角色</h2><a href="/oc-gallery">前往人物馆 ↗</a></div>
       <div class="tools">
-        <div id="filters" role="group" aria-label="筛选角色"><button data-mode="all" aria-pressed="true">全部</button><button data-mode="stars" aria-pressed="false">收藏</button><button data-mode="recent" aria-pressed="false">最近访问</button></div>
+        <div id="filters" role="group" aria-label="筛选角色">
+          <button data-mode="all" aria-pressed="true">全部</button>
+          <button data-mode="stars" aria-pressed="false">收藏</button>
+          <button data-mode="recent" aria-pressed="false">最近访问</button>
+        </div>
         <input id="search" type="search" aria-label="搜索角色姓名或简介" placeholder="搜索角色姓名或简介">
       </div>
       <div id="results" role="status">正在读取人物…</div>

@@ -153,3 +153,59 @@ test('modified token lines and new files respect 140-column limit and server cap
   const serverLines = read('src/ui/mondstadt_rpg_server.mjs').split(LINE_SPLIT).length;
   assert.ok(serverLines <= 1250, `mondstadt_rpg_server.mjs has ${serverLines} lines (max 1250)`);
 });
+
+test('start_here.css defines dark :root --p1-color-* fallbacks and consumes them', () => {
+  const css = read('src/ui/static/start_here.css');
+  const rootBlock = extractBlock(css.slice(0, 2400), /:root\s*\{/);
+  assert.ok(rootBlock, 'expected :root block near top of start_here.css');
+  for (const tok of REQUIRED_ROOT_TOKENS) {
+    assert.ok(
+      rootBlock.includes(`${tok}:`),
+      `start_here.css :root missing fallback for ${tok}`,
+    );
+  }
+  assert.ok(
+    rootBlock.includes('--p1-on-accent:'),
+    'start_here.css :root missing fallback for --p1-on-accent',
+  );
+  const surfaceSelectors = [
+    /\bbody\s*\{/,
+    /\.resume,\.person\s*\{/,
+    /\.quick-links a\s*\{/,
+    /\.backup-strip\s*\{/,
+    /\.play\s*\{/,
+    /(?:^|\n)input,#more\s*\{/,
+  ];
+  for (const selRe of surfaceSelectors) {
+    const block = extractBlock(css, selRe);
+    assert.ok(block, `start_here.css missing rule matching ${selRe}`);
+    assert.ok(
+      block.includes('var(--p1-color-'),
+      `start_here.css rule ${selRe} must consume var(--p1-color-*)`,
+    );
+  }
+});
+
+test('start_here.css contains no warm-white light paper background', () => {
+  const css = read('src/ui/static/start_here.css');
+  assert.doesNotMatch(css, /#faf7ef\b/i);
+  assert.doesNotMatch(css, /rgb\(\s*250\s*,\s*247\s*,\s*239\s*\)/i);
+  assert.doesNotMatch(css, WARM_WHITE_CARD_BG_RE);
+});
+
+test('start_here.html loads style_tokens_client.js', () => {
+  const html = read('src/ui/static/start_here.html');
+  assert.match(html, /<script[^>]+src=["']\/style_tokens_client\.js["']/);
+});
+
+test('start_here.css and start_here.html respect 140-column limit', () => {
+  for (const rel of ['src/ui/static/start_here.css', 'src/ui/static/start_here.html']) {
+    const lines = read(rel).split(LINE_SPLIT);
+    lines.forEach((line, idx) => {
+      assert.ok(
+        line.replace(/\r$/, '').length <= 140,
+        `${rel}:${idx + 1} exceeds 140 cols (${line.length})`,
+      );
+    });
+  }
+});
