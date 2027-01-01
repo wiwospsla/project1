@@ -19,6 +19,7 @@ import {
   isAllowedLocalAssetUrl,
 } from '../src/core/film_export.mjs';
 import { loadDefaultVendorBundlesNode } from '../src/infrastructure/film_vendor_loader.mjs';
+import { STATIC_ASSETS } from '../src/ui/static_whitelist.mjs';
 
 const DEFAULT_VENDOR_OPTS = { loadVendorBundles: loadDefaultVendorBundlesNode };
 
@@ -250,9 +251,9 @@ test('director HTML/JS/CSS and server static route wire publish dialog cleanly',
   assert.match(js, /openPublishDialog/);
   assert.match(js, /loadVendorBundlesBrowser/);
   assert.match(css, /#publish-dialog/);
-  assert.match(srv, /'\/core\/film_export\.mjs'/);
-  assert.match(srv, /'\/vendor\/animejs\/anime\.umd\.min\.js'/);
-  assert.match(srv, /'\/vendor\/vttjs\/vtt\.min\.js'/);
+  assert.equal(STATIC_ASSETS.has('/core/film_export.mjs'), true);
+  assert.equal(STATIC_ASSETS.has('/vendor/animejs/anime.umd.min.js'), true);
+  assert.equal(STATIC_ASSETS.has('/vendor/vttjs/vtt.min.js'), true);
   assert.match(srv, /pathname === '\/storymap'/);
   assert.match(srv, /pathname === '\/starmap'/);
   assert.match(srv, /PRAGMA journal_size_limit = 8388608;/);

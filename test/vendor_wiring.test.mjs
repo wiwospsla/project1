@@ -4,6 +4,8 @@ import { readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { STATIC_ASSETS } from '../src/ui/static_whitelist.mjs';
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ANIME_ROUTE = '/vendor/animejs/anime.umd.min.js';
 const VTT_ROUTE = '/vendor/vttjs/vtt.min.js';
@@ -33,15 +35,21 @@ test('director.html loads both vendor scripts with defer before module scripts',
   assert.ok(directorIdx > moduleIdx - 1, 'director.js module script must remain present');
 });
 
-test('vendor script routes match static route definitions in mondstadt_rpg_server.mjs', () => {
+test('vendor script routes match static route definitions in static_whitelist.mjs', () => {
   const serverSrc = readFileSync(resolve(ROOT, 'src/ui/mondstadt_rpg_server.mjs'), 'utf8');
   assert.ok(
-    serverSrc.includes(`['${ANIME_ROUTE}', ['vendor/animejs/anime.umd.min.js',`),
-    'server static routes must serve anime.umd.min.js',
+    serverSrc.includes("from './static_whitelist.mjs'"),
+    'mondstadt_rpg_server.mjs must import static_whitelist.mjs',
   );
-  assert.ok(
-    serverSrc.includes(`['${VTT_ROUTE}', ['vendor/vttjs/vtt.min.js',`),
-    'server static routes must serve vtt.min.js',
+  assert.deepEqual(
+    STATIC_ASSETS.get(ANIME_ROUTE),
+    ['vendor/animejs/anime.umd.min.js', 'application/javascript'],
+    'STATIC_ASSETS must serve anime.umd.min.js',
+  );
+  assert.deepEqual(
+    STATIC_ASSETS.get(VTT_ROUTE),
+    ['vendor/vttjs/vtt.min.js', 'application/javascript'],
+    'STATIC_ASSETS must serve vtt.min.js',
   );
 });
 

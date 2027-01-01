@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { LEGACY_DOM_PANELS } from '../src/ui/static/panel_registry.js';
 import { CANONICAL_OWNERSHIP } from '../src/core/canonical_projection.mjs';
+import { STATIC_ASSETS } from '../src/ui/static_whitelist.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8');
@@ -64,6 +65,7 @@ test('arch e: canonical_projection declares single-writer ownership within 140 c
 
 test('arch g: every relative JS import of static modules has a server static route', () => {
   const server = read('src/ui/mondstadt_rpg_server.mjs');
+  assert.ok(server.includes("from './static_whitelist.mjs'"), 'server must import static_whitelist.mjs');
   const modules = [
     'studio_shell.js', 'studio_shell_panels.js', 'panel_registry.js', 'studio_store.js',
     'stage_compositor.js', 'stage_audio.js', 'asset_pool.js',
@@ -74,7 +76,7 @@ test('arch g: every relative JS import of static modules has a server static rou
     const src = read(`src/ui/static/${m}`);
     for (const match of src.matchAll(importRe)) {
       const route = '/' + match[1].replace(/^(\.\/|\.\.\/)+/, '');
-      assert.ok(server.includes(`['${route}', [`), `${m} imports ${match[1]} but server lacks static route ${route}`);
+      assert.ok(STATIC_ASSETS.has(route), `${m} imports ${match[1]} but STATIC_ASSETS lacks route ${route}`);
       checked += 1;
     }
   }

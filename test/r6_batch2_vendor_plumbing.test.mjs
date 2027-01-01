@@ -6,6 +6,8 @@ import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { STATIC_ASSETS } from '../src/ui/static_whitelist.mjs';
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const NOTICES_PATH = resolve(ROOT, 'src/ui/static/vendor/THIRD_PARTY_NOTICES.md');
 const SERVER_PATH = resolve(ROOT, 'src/ui/mondstadt_rpg_server.mjs');
@@ -66,11 +68,19 @@ test('server assets map wires R6-Batch2 vendor routes and stays within 1250 line
   const lineCount = serverSrc.split(/\r?\n/).length;
   assert.ok(lineCount <= 1250, `mondstadt_rpg_server.mjs exceeded 1250 lines: ${lineCount}`);
 
+  assert.ok(serverSrc.includes("from './static_whitelist.mjs'"), 'server must import static_whitelist.mjs');
+
   for (const v of VENDORS) {
-    const jsEntry = `['/${v.bundleRel}', ['${v.bundleRel}', 'application/javascript']]`;
-    const licEntry = `['/${v.licenseRel}', ['${v.licenseRel}', 'text/plain']]`;
-    assert.ok(serverSrc.includes(jsEntry), `missing server route for ${v.bundleRel}`);
-    assert.ok(serverSrc.includes(licEntry), `missing server route for ${v.licenseRel}`);
+    assert.deepEqual(
+      STATIC_ASSETS.get(`/${v.bundleRel}`),
+      [v.bundleRel, 'application/javascript'],
+      `missing server route for ${v.bundleRel}`,
+    );
+    assert.deepEqual(
+      STATIC_ASSETS.get(`/${v.licenseRel}`),
+      [v.licenseRel, 'text/plain'],
+      `missing server route for ${v.licenseRel}`,
+    );
   }
 });
 

@@ -388,7 +388,9 @@ test('all new/modified code files keep lines <= 140 cols and server whitelist ha
     });
   }
   const serverSrc = read('src/ui/mondstadt_rpg_server.mjs');
-  assert.ok(serverSrc.includes("['/context_inspector.js', ['context_inspector.js', 'application/javascript']]"));
+  const whitelistSrc = read('src/ui/static_whitelist.mjs');
+  assert.ok(serverSrc.includes("from './static_whitelist.mjs'"));
+  assert.ok(whitelistSrc.includes("['/context_inspector.js', ['context_inspector.js', 'application/javascript']]"));
   assert.ok(serverSrc.split(LINE_SPLIT).length <= 1250);
 });
 

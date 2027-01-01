@@ -12,6 +12,7 @@ import {
   snapTime,
   timelineDuration,
 } from '../src/core/direction.mjs';
+import { STATIC_ASSETS } from '../src/ui/static_whitelist.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const WS_ROUTE = '/vendor/wavesurfer/wavesurfer.min.js';
@@ -39,9 +40,11 @@ test('wavesurfer core and regions plugin bundles exist with notices and static r
   const serverSrc = readFileSync(SERVER_PATH, 'utf8');
   const lineCount = serverSrc.split(/\r?\n/).length;
   assert.ok(lineCount <= 1250, `server must remain <= 1250 lines (got ${lineCount})`);
-  assert.ok(
-    serverSrc.includes(`['${REG_ROUTE}', ['vendor/wavesurfer/regions.min.js', 'application/javascript']]`),
-    'server assets Map must serve regions.min.js',
+  assert.ok(serverSrc.includes("from './static_whitelist.mjs'"), 'server must import static_whitelist.mjs');
+  assert.deepEqual(
+    STATIC_ASSETS.get(REG_ROUTE),
+    ['vendor/wavesurfer/regions.min.js', 'application/javascript'],
+    'STATIC_ASSETS Map must serve regions.min.js',
   );
 });
 

@@ -22,6 +22,7 @@ import {
   buildStudioSnapshot,
 } from '../src/core/unified_studio_store.mjs';
 import { handleSubjects } from '../src/ui/routes/subject_routes.mjs';
+import { STATIC_ASSETS } from '../src/ui/static_whitelist.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const XSTATE_DIR = resolve(ROOT, 'src/ui/static/vendor/xstate');
@@ -115,8 +116,15 @@ test('vendored xstate 5.33.5 bundle, LICENSE, THIRD_PARTY_NOTICES section 9, and
   assert.ok(section.includes('MIT License'));
 
   const serverSrc = readFileSync(SERVER_PATH, 'utf8');
-  assert.ok(serverSrc.includes("['/vendor/xstate/xstate.esm.js', ['vendor/xstate/xstate.esm.js', 'application/javascript']]"));
-  assert.ok(serverSrc.includes("['/vendor/xstate/LICENSE', ['vendor/xstate/LICENSE', 'text/plain']]"));
+  assert.ok(serverSrc.includes("from './static_whitelist.mjs'"));
+  assert.deepEqual(
+    STATIC_ASSETS.get('/vendor/xstate/xstate.esm.js'),
+    ['vendor/xstate/xstate.esm.js', 'application/javascript'],
+  );
+  assert.deepEqual(
+    STATIC_ASSETS.get('/vendor/xstate/LICENSE'),
+    ['vendor/xstate/LICENSE', 'text/plain'],
+  );
   assert.ok(serverSrc.split(/\r?\n/).length <= 1250);
 });
 
