@@ -155,6 +155,7 @@ const assets = new Map([
   ['/vendor/fflate/fflate.min.js', ['vendor/fflate/fflate.min.js', 'application/javascript']],
   ['/vendor/fflate/LICENSE', ['vendor/fflate/LICENSE', 'text/plain']],
   ['/vendor/wavesurfer/wavesurfer.min.js', ['vendor/wavesurfer/wavesurfer.min.js', 'application/javascript']],
+  ['/vendor/wavesurfer/regions.min.js', ['vendor/wavesurfer/regions.min.js', 'application/javascript']],
   ['/vendor/wavesurfer/LICENSE', ['vendor/wavesurfer/LICENSE', 'text/plain']]
 ]);
 

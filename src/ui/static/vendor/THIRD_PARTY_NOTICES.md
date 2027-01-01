@@ -108,6 +108,10 @@ This project vendors the following unmodified upstream bundles locally so that e
 - **Vendored bundle:** `src/ui/static/vendor/wavesurfer/wavesurfer.min.js`
   - **Size:** `59376` bytes
   - **SHA-256:** `8658071576d26c702f6acc5c540d8cef025a24edd884516119d5b5b71695324d`
+- **Vendored plugin:** `src/ui/static/vendor/wavesurfer/regions.min.js`
+  - **Upstream URL:** `https://cdn.jsdelivr.net/npm/wavesurfer.js@8.1.7/dist/plugins/regions.min.js`
+  - **Size:** `24246` bytes
+  - **SHA-256:** `3e989ad05cbe55fb39e86ad09f92ee6170197482bf1bdee8d383e85905af5fd4`
 - **License file:** `src/ui/static/vendor/wavesurfer/LICENSE`
   - **Size:** `1531` bytes
   - **SHA-256:** `0fc992dc27cc34dde78bfeb024b4cadff6320f0dcbee2f1228efaeb533ca1364`

@@ -1,6 +1,6 @@
 import {
   makeBoard, editBoard, sampleBoard, playbackManifest, storyLinks, unreachableShots,
-  hasEditableTimeline, buildTimelineFromShots, editTimeline, sampleTimeline,
+  hasEditableTimeline, buildTimelineFromShots, editTimeline, sampleTimeline, snapTime,
   timelineDuration, detectTimelineOverlaps, validateTimeline, timelinePlaybackManifest,
 } from '/core/direction.mjs';
 import {
@@ -2274,3 +2274,198 @@ function mountDirectorStylePackPanel() {
 }
 
 mountDirectorStylePackPanel();
+
+// R6-Batch1 T4: wavesurfer.js waveform + regions plugin for audio clips.
+// Falls back silently to the existing new Audio() path when unavailable or failing.
+const audioWaveState = { ws: null, regions: null, url: '', clipId: '' };
+
+function getWaveSurferCtor() {
+  const ws = typeof window !== 'undefined' ? window.WaveSurfer : null;
+  return ws && typeof ws.create === 'function' ? ws : null;
+}
+
+function getWaveSurferRegionsPlugin() {
+  const ws = typeof window !== 'undefined' ? window.WaveSurfer : null;
+  const reg = ws && ws.Regions ? ws.Regions : null;
+  return reg && typeof reg.create === 'function' ? reg : null;
+}
+
+function computeSnappedAudioRegionTrim(timeline, clipId, rawStart, rawEnd, options = {}) {
+  if (!timeline || !Array.isArray(timeline.clips)) return null;
+  const clip = timeline.clips.find(c => c.id === clipId);
+  if (!clip) return null;
+  const playhead = Number.isFinite(options.playhead) ? options.playhead : null;
+  const snappedStart = snapTime(timeline, rawStart, { excludeClipId: clipId, playhead });
+  const snappedEnd = snapTime(timeline, rawEnd, { excludeClipId: clipId, playhead });
+  const start = snappedStart.time;
+  const end = Math.max(start + 0.1, snappedEnd.time);
+  return {
+    clipId,
+    start,
+    end,
+    duration: Number((end - start).toFixed(3)),
+    startSnapped: snappedStart.snapped,
+    endSnapped: snappedEnd.snapped,
+    startTarget: snappedStart.target,
+    endTarget: snappedEnd.target,
+  };
+}
+
+function commitAudioRegionTrim(clipId, rawStart, rawEnd, playhead = null) {
+  if (!hasEditableTimeline(board) || sourceSnapshot) return false;
+  const clip = board.timeline.clips.find(c => c.id === clipId);
+  if (!clip) return false;
+  const range = computeSnappedAudioRegionTrim(board.timeline, clipId, rawStart, rawEnd, { playhead });
+  if (!range) return false;
+  let ok = false;
+  const leftChanged = Math.abs(range.start - clip.start) > 1e-3;
+  if (leftChanged) {
+    const leftRes = editTimeline(
+      board.timeline,
+      { type: 'trimClip', clipId, edge: 'left', newStart: range.start, playhead },
+      board.shots,
+    );
+    if (leftRes.ok) {
+      pushTlHistory(board);
+      board = { ...board, timeline: leftRes.timeline };
+      ok = true;
+    }
+  }
+  const latestClip = board.timeline.clips.find(c => c.id === clipId);
+  if (latestClip) {
+    const rightRes = editTimeline(
+      board.timeline,
+      { type: 'trimClip', clipId, edge: 'right', newEnd: range.end, playhead },
+      board.shots,
+    );
+    if (rightRes.ok) {
+      if (!ok) pushTlHistory(board);
+      board = { ...board, timeline: rightRes.timeline };
+      ok = true;
+    }
+  }
+  if (ok) {
+    dirty();
+    renderMultiTimeline();
+    transport.refresh();
+    tlMsg(`已按波形裁剪音频：${range.start}s – ${range.end}s`);
+  }
+  return ok;
+}
+
+function destroyAudioWaveform() {
+  if (audioWaveState.ws) {
+    try { audioWaveState.ws.destroy(); } catch {}
+  }
+  audioWaveState.ws = null;
+  audioWaveState.regions = null;
+  audioWaveState.url = '';
+  audioWaveState.clipId = '';
+}
+
+function ensureAudioWaveformHost() {
+  let host = $('tl-audio-waveform');
+  if (host) return host;
+  const parent = $('tl-multi-view');
+  if (!parent) return null;
+  host = document.createElement('div');
+  host.id = 'tl-audio-waveform';
+  host.className = 'tl-audio-waveform';
+  host.setAttribute('aria-label', '音频波形与剪辑区');
+  parent.append(host);
+  return host;
+}
+
+function renderAudioWaveformForClip(clip) {
+  const host = ensureAudioWaveformHost();
+  if (!host) return { engine: 'fallback', reason: 'no-host' };
+  const WS = getWaveSurferCtor();
+  const Regions = getWaveSurferRegionsPlugin();
+  const url = clip?.assetRef ? tlResolveUrl('audio', clip.assetRef) : '';
+  if (!WS || !url) {
+    destroyAudioWaveform();
+    host.hidden = true;
+    return { engine: 'fallback', reason: !WS ? 'missing-wavesurfer' : 'missing-url' };
+  }
+  host.hidden = false;
+  if (audioWaveState.ws && audioWaveState.url === url && audioWaveState.clipId === clip.id) {
+    return { engine: 'wavesurfer', reused: true };
+  }
+  destroyAudioWaveform();
+  try {
+    const plugins = [];
+    let regions = null;
+    if (Regions) {
+      regions = Regions.create();
+      plugins.push(regions);
+    }
+    const ws = WS.create({
+      container: host,
+      url,
+      height: 56,
+      waveColor: '#7397b9',
+      progressColor: '#9bf1ca',
+      cursorColor: '#ffca77',
+      interact: true,
+      plugins,
+    });
+    audioWaveState.ws = ws;
+    audioWaveState.regions = regions;
+    audioWaveState.url = url;
+    audioWaveState.clipId = clip.id;
+    ws.on?.('error', () => {
+      destroyAudioWaveform();
+      host.hidden = true;
+    });
+    if (regions && typeof regions.addRegion === 'function') {
+      const addInitial = () => {
+        if (typeof regions.clearRegions === 'function') regions.clearRegions();
+        const region = regions.addRegion({
+          id: `audio-trim:${clip.id}`,
+          start: clip.start,
+          end: Number((clip.start + clip.duration).toFixed(3)),
+          color: 'rgba(155, 241, 202, 0.22)',
+          drag: !clip.locked,
+          resize: !clip.locked,
+        });
+        if (typeof regions.on === 'function') {
+          regions.on('region-updated', (r) => {
+            if (!r || r.id !== `audio-trim:${clip.id}`) return;
+            const playhead = typeof transport?.time === 'function' ? transport.time() : null;
+            commitAudioRegionTrim(clip.id, r.start, r.end, playhead);
+          });
+        }
+        return region;
+      };
+      if (typeof ws.on === 'function') ws.on('ready', addInitial);
+      else addInitial();
+    }
+    return { engine: 'wavesurfer', reused: false };
+  } catch {
+    destroyAudioWaveform();
+    host.hidden = true;
+    return { engine: 'fallback', reason: 'init-error' };
+  }
+}
+
+function syncAudioWaveformFromSelection() {
+  if (!hasEditableTimeline(board)) {
+    destroyAudioWaveform();
+    const host = $('tl-audio-waveform');
+    if (host) host.hidden = true;
+    return { engine: 'fallback', reason: 'no-timeline' };
+  }
+  const clip = tlCurrentClip();
+  const trk = clip ? board.timeline.tracks.find(t => t.id === clip.trackId) : null;
+  if (!clip || trk?.kind !== 'audio') {
+    destroyAudioWaveform();
+    const host = $('tl-audio-waveform');
+    if (host) host.hidden = true;
+    return { engine: 'fallback', reason: 'not-audio' };
+  }
+  return renderAudioWaveformForClip(clip);
+}
+
+$('tl-clip-inspector')?.addEventListener('click', () => syncAudioWaveformFromSelection());
+$('tl-mode-multi')?.addEventListener('click', () => syncAudioWaveformFromSelection());
+$('tl-lanes')?.addEventListener('click', () => syncAudioWaveformFromSelection());
