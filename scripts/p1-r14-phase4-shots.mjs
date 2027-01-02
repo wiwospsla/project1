@@ -155,6 +155,27 @@ async function main() {
               });
             }
           }
+
+          // R15 Phase 3: blind review panel screenshot (desktop 1280x900 & mobile 390x844).
+          const qrPanel = await page.$('#qr-blind-review-panel');
+          if (qrPanel) {
+            await page.waitForSelector('#qr-pair-grid .qr-card', { timeout: 10000 }).catch(() => {});
+            await qrPanel.scrollIntoViewIfNeeded().catch(() => {});
+            await page.waitForTimeout(200);
+            const qrFile = join(outDir, `${slug}-${size.name}-blind-review.png`);
+            await qrPanel.screenshot({ path: qrFile });
+            const qrMetrics = await page.evaluate(() => ({
+              cardCount: document.querySelectorAll('#qr-pair-grid .qr-card').length,
+              overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+            }));
+            manifest.push({
+              route,
+              url,
+              size: `${size.name}-blind-review`,
+              file: qrFile,
+              metrics: qrMetrics,
+            });
+          }
         }
         await ctx.close();
       }

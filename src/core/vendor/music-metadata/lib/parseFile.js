@@ -1,0 +1,41 @@
+import { fromFile } from 'strtok3';
+import { allParsers } from './AllParsers.js';
+import { getMaxMemoryAllocation } from './common/Allocation.js';
+import { FileReadAhead } from './common/FileReadAhead.js';
+import { CouldNotDetermineFileTypeError, UnsupportedFileTypeError } from './core.js';
+import { ParserFactory } from './ParserFactory.js';
+/**
+ * Parse audio from Node file
+ * Requires a regular file; symlinks to regular files are supported.
+ * @param filePath - Media file to read meta-data from
+ * @param options - Parsing options
+ * @returns Metadata
+ * @throws {NotRegularFileError} If the opened filesystem object is not a regular file.
+ */
+export async function parseFile(filePath, options = {}) {
+    options.signal?.throwIfAborted();
+    const maxBufferSize = getMaxMemoryAllocation(options);
+    const fileTokenizer = await fromFile(filePath, {
+        maxBufferSize,
+        regularFileOnly: true
+    });
+    const parserFactory = new ParserFactory(allParsers);
+    let readAhead;
+    try {
+        // MP3 scans revisit the leading tag, audio headers and trailer. Content detection still selects the parser.
+        if (/\.mp3$/i.test(filePath)) {
+            readAhead = new FileReadAhead(fileTokenizer, maxBufferSize);
+        }
+        return await parserFactory.parse(readAhead ?? fileTokenizer, options);
+    }
+    catch (error) {
+        if (error instanceof CouldNotDetermineFileTypeError || error instanceof UnsupportedFileTypeError) {
+            error.message += `: ${filePath}`;
+        }
+        throw error;
+    }
+    finally {
+        await readAhead?.close();
+        await fileTokenizer.close();
+    }
+}

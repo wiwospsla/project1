@@ -6,7 +6,7 @@ import { resolveModeContext, MODE_LAYERS } from './mode_composition.mjs';
 import { resolveAssetCoordinates, USAGE_CATALOG } from './asset_classifier.mjs';
 import { timeSlots } from './subject_index.mjs';
 
-export const INSPECTOR_SOURCES = Object.freeze(['starmap', 'subject', 'asset', 'track']);
+export const INSPECTOR_SOURCES = Object.freeze(['starmap', 'subject', 'asset', 'track', 'asset_import_entry']);
 export const INSPECTOR_SOURCE_SET = new Set(INSPECTOR_SOURCES);
 export const INSPECTOR_SCHEMA = 'p1.inspector_context.v1';
 
@@ -224,6 +224,80 @@ function buildModeSectionItems(subjectId, modeLayers, targetLayer) {
     }));
 }
 
+function findImportEntry(state, entryId) {
+  if (!entryId || !isPlain(state?.assetCoordinates)) return null;
+  const rec = Object.hasOwn(state.assetCoordinates, entryId) ? state.assetCoordinates[entryId] : null;
+  if (!isPlain(rec)) return null;
+  return rec;
+}
+
+function resolveImportEntryInspector(rec, entryId, source, ret) {
+  const pending = isPlain(rec.pendingClaim) && rec.pendingClaim.status === '待认领';
+  const title = toStr(rec.title) || toStr(rec.filename) || entryId;
+  const subjectName = rec.subject?.name || (pending ? `${rec.pendingClaim.name}（待认领）` : '未绑定主体');
+  const sections = [
+    {
+      id: 'params',
+      label: '参数',
+      items: [
+        { key: 'entryId', label: '条目ID', value: entryId, subjectId: rec.subject?.id || entryId },
+        { key: 'layer', label: '层级', value: rec.layer || 'asset', subjectId: rec.subject?.id || entryId },
+        { key: 'usage', label: '用途', value: USAGE_CATALOG[rec.usage] || rec.usage || 'default', subjectId: rec.subject?.id || entryId },
+        { key: 'pendingClaim', label: '认领状态', value: pending ? '待认领' : '已关联', subjectId: rec.subject?.id || entryId },
+      ],
+    },
+    {
+      id: 'assets',
+      label: '素材',
+      items: [{
+        assetId: entryId,
+        subjectId: rec.subject?.id || '',
+        layer: rec.layer || 'asset',
+        usage: rec.usage || 'default',
+        usageLabel: USAGE_CATALOG[rec.usage] || rec.usage || 'default',
+        time: isPlain(rec.time) ? copyJson(rec.time) : { slot: 'default', from: null, to: null },
+        url: rec.url || '',
+        filename: rec.filename || '',
+        needsReview: Boolean(rec.needsReview),
+      }],
+    },
+  ];
+  const missing = ['memory', 'relation', 'timeline', 'stage'];
+  for (const id of missing) {
+    const def = INSPECTOR_SECTION_DEFS.find((d) => d.id === id);
+    sections.push({ id, label: def ? def.label : id, items: [] });
+  }
+  return {
+    ok: true,
+    schema: INSPECTOR_SCHEMA,
+    open: true,
+    empty: false,
+    source,
+    subject: {
+      kind: pending ? 'pending_claim' : (rec.subject?.kind || 'asset_import_entry'),
+      id: rec.subject?.id || entryId,
+      name: pending ? subjectName : title,
+    },
+    entry: {
+      entryId,
+      title,
+      url: rec.url || '',
+      filename: rec.filename || '',
+      layer: rec.layer || 'asset',
+      usage: rec.usage || 'default',
+      pending_claim: pending,
+      pendingClaim: pending ? copyJson(rec.pendingClaim) : null,
+      sourceRef: rec.url || rec.filename || entryId,
+    },
+    sections,
+    missing,
+    reason: null,
+    returnTo: ret.returnTo,
+    focus: ret.focus,
+    playhead: ret.playhead,
+  };
+}
+
 export function resolveInspector(context = {}) {
   if (!isPlain(context)) {
     return {
@@ -244,6 +318,13 @@ export function resolveInspector(context = {}) {
   const ret = copyReturnContext(context);
   const subjectId = toStr(context.subjectId);
   const subjectKind = toStr(context.subjectKind);
+  if (source === 'asset_import_entry' || subjectKind === 'asset_import_entry') {
+    const entryRec = findImportEntry(context.state, subjectId);
+    if (!entryRec) {
+      return emptyResult(source, ret, INSPECTOR_ERROR_CODES.SUBJECT_NOT_FOUND);
+    }
+    return resolveImportEntryInspector(entryRec, subjectId, source, ret);
+  }
   if (!subjectId) {
     return emptyResult(source, ret, INSPECTOR_ERROR_CODES.SUBJECT_NOT_FOUND);
   }

@@ -1,0 +1,17 @@
+import NodeIconv from "./iconv-node.js";
+import backend from "../backends/node.js";
+const iconv = new NodeIconv(backend);
+export default iconv;
+export const encode = iconv.encode;
+export const decode = iconv.decode;
+export const encodingExists = iconv.encodingExists;
+export const getEncodings = iconv.getEncodings;
+export const addEncoding = iconv.addEncoding;
+export const getCodec = iconv.getCodec;
+export const getEncoder = iconv.getEncoder;
+export const getDecoder = iconv.getDecoder;
+export const encodeStream = iconv.encodeStream;
+export const decodeStream = iconv.decodeStream;
+export const encodeWebStream = iconv.encodeWebStream;
+export const decodeWebStream = iconv.decodeWebStream;
+export const setBackend = iconv.setBackend;

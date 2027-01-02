@@ -1,0 +1,123 @@
+import { CaseInsensitiveTagMap } from '../common/CaseInsensitiveTagMap.js';
+import { musicBrainzIds, replayGainTags } from '../common/SharedTagMaps.js';
+import { VorbisTagMapper } from '../ogg/vorbis/VorbisTagMapper.js';
+/**
+ * APEv2 tag mappings
+ */
+export const apev2TagMap = {
+    ...musicBrainzIds,
+    DIRECTOR: 'directors',
+    ORIGINALFILENAME: 'originalFilename',
+    ITUNES_CDDB_1: 'itunesCddb1',
+    ...replayGainTags,
+    Title: 'title',
+    Artist: 'artist',
+    Artists: 'artists',
+    'Album Artist': 'albumArtist',
+    Key: 'key',
+    'Original Artist': 'originalArtist',
+    Originalalbum: 'originalAlbum',
+    MOVEMENTNAME: 'movement',
+    MOVEMENT: 'movementNumber',
+    MOVEMENTNUMBER: 'movementNumber',
+    MOVEMENTTOTAL: 'movementTotal',
+    SHOWMOVEMENT: 'showMovement',
+    'Album Artists': 'albumArtists',
+    ALBUMARTISTS: 'albumArtists',
+    Album: 'album',
+    Year: 'date',
+    Date: 'date',
+    Originalyear: 'originalYear',
+    Originaldate: 'originalDate',
+    Releasedate: 'releaseDate',
+    Recordingdate: 'recordingDate',
+    Comment: 'comments',
+    Track: 'trackNumber',
+    Disc: 'discNumber',
+    DISCNUMBER: 'discNumber', // ToDo: backwards compatibility', valid tag?
+    Genre: 'genres',
+    'Cover Art (Front)': 'picture',
+    'Cover Art (Back)': 'picture',
+    Composer: 'composers',
+    Lyrics: 'lyrics',
+    ALBUMSORT: 'albumSort',
+    TITLESORT: 'titleSort',
+    WORK: 'work',
+    ARTISTSORT: 'artistSort',
+    ALBUMARTISTSORT: 'albumArtistSort',
+    COMPOSERSORT: 'composerSort',
+    Lyricist: 'lyricists',
+    Writer: 'writers',
+    Conductor: 'conductors',
+    Performer: 'performer:instrument',
+    MixArtist: 'remixers',
+    Arranger: 'arrangers',
+    Engineer: 'engineers',
+    Producer: 'producers',
+    DJMixer: 'djMixers',
+    Mixer: 'mixers',
+    Label: 'labels',
+    Grouping: 'grouping',
+    Subtitle: 'subtitles',
+    DiscSubtitle: 'discSubtitle',
+    Compilation: 'compilation',
+    BPM: 'bpm',
+    Mood: 'mood',
+    Media: 'media',
+    CatalogNumber: 'catalogNumber',
+    MUSICBRAINZ_ALBUMSTATUS: 'releaseStatus',
+    MUSICBRAINZ_ALBUMTYPE: 'releaseType',
+    RELEASECOUNTRY: 'releaseCountry',
+    Script: 'script',
+    Language: 'language',
+    Copyright: 'copyright',
+    LICENSE: 'license',
+    EncodedBy: 'encodedBy',
+    EncoderSettings: 'encoderSettings',
+    Barcode: 'barcode',
+    ISRC: 'isrcs',
+    ASIN: 'asin',
+    musicbrainz_trackid: 'mbRecordingId',
+    musicbrainz_releasetrackid: 'mbReleaseTrackId',
+    Acoustid_Id: 'acoustId',
+    ACOUSTID_FINGERPRINT: 'acoustIdFingerprint',
+    MUSICIP_PUID: 'musicIpPuid',
+    Weblink: 'website',
+    MP3GAIN_ALBUM_MINMAX: 'replayGainAlbumMinMax',
+    MP3GAIN_MINMAX: 'replayGainTrackMinMax',
+    MP3GAIN_UNDO: 'replayGainUndo',
+    RATING: 'rating'
+};
+/**
+ * Descriptors, in upper case, of the iTunes comments which are read as another common field (gapless, itunesCddb1).
+ * An APEv2 COMMENT item with one of these is not read: it would take precedence over the field written to ID3v2.
+ */
+export const apev2ReservedCommentDescriptors = new Set(['ITUNPGAP', 'ITUNES_CDDB_1']);
+export class APEv2TagMapper extends CaseInsensitiveTagMap {
+    constructor() {
+        super(['APEv2'], apev2TagMap);
+    }
+    postMap(tag) {
+        const key = tag.id.toUpperCase();
+        if ((key === 'COVER ART (FRONT)' || key === 'COVER ART (BACK)') &&
+            typeof tag.value === 'object' &&
+            tag.value !== null) {
+            tag.value.type = key === 'COVER ART (FRONT)' ? 'Cover (front)' : 'Cover (back)';
+        }
+        // A comment with a descriptor, as an ID3 comment frame holds it: COMMENT <descriptor>
+        if (key.startsWith('COMMENT ') &&
+            !apev2ReservedCommentDescriptors.has(key.slice('COMMENT '.length)) &&
+            typeof tag.value === 'string') {
+            tag.value = { descriptor: tag.id.slice('COMMENT '.length), text: tag.value };
+            tag.id = 'Comment';
+        }
+        // A rating as in a Vorbis comment: RATING as a percentage, RATING:<source> as a fraction
+        if (key === 'RATING') {
+            tag.value = VorbisTagMapper.toRating(undefined, tag.value, 100);
+        }
+        else if (key.startsWith('RATING:')) {
+            tag.value = VorbisTagMapper.toRating(tag.id.slice('RATING:'.length), tag.value, 1);
+            tag.id = 'RATING';
+        }
+    }
+}

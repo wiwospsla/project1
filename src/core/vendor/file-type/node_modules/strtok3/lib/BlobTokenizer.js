@@ -1,0 +1,26 @@
+import { AbortableRandomAccessTokenizer } from './AbortableRandomAccessTokenizer.js';
+import { checkBytesRead } from './validate.js';
+export class BlobTokenizer extends AbortableRandomAccessTokenizer {
+    /**
+     * Construct BlobTokenizer
+     * @param blob - Blob to tokenize
+     * @param options Tokenizer options
+     */
+    constructor(blob, options) {
+        super(options);
+        this.blob = blob;
+        this.fileInfo = { ...options?.fileInfo, size: blob.size, mimeType: blob.type };
+    }
+    async readAt(target, options) {
+        const bytes2read = checkBytesRead(Math.max(0, Math.min(this.blob.size - options.position, options.length)), options);
+        for (let offset = 0; offset < bytes2read;) {
+            this.assertNotAborted();
+            const chunkLength = Math.min(this.maxBufferSize, bytes2read - offset);
+            const position = options.position + offset;
+            const arrayBuffer = await this.blob.slice(position, position + chunkLength).arrayBuffer();
+            target.set(new Uint8Array(arrayBuffer), offset);
+            offset += chunkLength;
+        }
+        return bytes2read;
+    }
+}

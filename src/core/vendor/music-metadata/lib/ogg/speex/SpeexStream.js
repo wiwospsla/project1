@@ -1,0 +1,52 @@
+import { makeUnexpectedFileContentError } from '../../ParseError.js';
+import { VorbisStream } from '../vorbis/VorbisStream.js';
+import * as Speex from './Speex.js';
+class SpeexContentError extends makeUnexpectedFileContentError('Speex') {
+}
+/**
+ * Speex, RFC 5574
+ * Ref:
+ * - https://www.speex.org/docs/manual/speex-manual/
+ * - https://tools.ietf.org/html/rfc5574
+ */
+export class SpeexStream extends VorbisStream {
+    commentHeaderParsed = false;
+    constructor(metadata, options, _tokenizer) {
+        super(metadata, options);
+    }
+    /**
+     * Parse first Speex Ogg page
+     * @param {IPageHeader} header
+     * @param {Uint8Array} pageData
+     */
+    parseFirstPage(_header, pageData) {
+        if (pageData.length < Speex.Header.len) {
+            throw new SpeexContentError('Truncated Speex identification header');
+        }
+        const speexHeader = Speex.Header.get(pageData, 0);
+        this.metadata.setFormat('codec', `Speex ${speexHeader.version}`);
+        this.metadata.setAudioCodec({ name: 'speex' });
+        if (speexHeader.version) {
+            this.metadata.setFormat('tool', `Speex ${speexHeader.version}`);
+        }
+        this.metadata.setFormat('lossless', false);
+        this.metadata.setFormat('numberOfChannels', speexHeader.nb_channels);
+        this.metadata.setFormat('sampleRate', speexHeader.rate);
+        if (speexHeader.bitrate !== -1) {
+            this.metadata.setFormat('bitrate', speexHeader.bitrate);
+        }
+        this.metadata.setAudioOnly();
+    }
+    /**
+     * The packet following the identification header is the comment header, in
+     * Vorbis comment format but without a packet type or magic signature.
+     * Ref: https://tools.ietf.org/html/rfc5574#section-3
+     */
+    async parseFullPage(pageData) {
+        if (this.commentHeaderParsed) {
+            return;
+        }
+        this.commentHeaderParsed = true;
+        await this.parseUserCommentList(pageData, 0);
+    }
+}

@@ -335,3 +335,67 @@ test('repo guards: dependencies {}, line width <= 140, server <= 1180 lines', ()
   const serverLines = readFileSync(resolve(ROOT, 'src/ui/mondstadt_rpg_server.mjs'), 'utf8').split(/\r?\n/).length;
   assert.ok(serverLines <= 1180, `server line count ${serverLines} exceeds 1180`);
 });
+
+test('four-axis node labels match full source fact/shot text without truncation', () => {
+  const kv = makeKv();
+  const causality = projectAxisView(kv, 'world_causality', { viewer: 'author' });
+  const shotOrder = projectAxisView(kv, 'shot_order', { viewer: 'author' });
+  const audience = projectAxisView(kv, 'audience_view', { viewer: 'author' });
+
+  const factsById = new Map(causality.world_causality.facts.map((f) => [f.id, f]));
+  assert.ok(factsById.size > 0, 'world_causality must expose source facts');
+
+  // Every world_causality layout node label must equal full source fact.text strictly.
+  for (const node of causality.layout.nodes) {
+    const fact = factsById.get(node.id);
+    assert.ok(fact, `missing source fact for ${node.id}`);
+    assert.equal(node.label, fact.text || fact.id, `world_causality node ${node.id} label truncated`);
+  }
+
+  // Every shot_order shot.label and layout node label must equal full source fact.text strictly.
+  for (const shot of shotOrder.shot_order.shots) {
+    const fact = factsById.get(shot.factId);
+    assert.ok(fact, `missing source fact for shot ${shot.id}`);
+    assert.equal(shot.label, fact.text, `shot_order shot ${shot.id} label truncated`);
+    const node = shotOrder.layout.nodes.find((n) => n.id === shot.id);
+    assert.ok(node, `missing layout node for ${shot.id}`);
+    assert.equal(node.label, fact.text, `shot_order node ${shot.id} label truncated`);
+  }
+
+  // Every audience_view fact layout node label must equal full source fact.text strictly.
+  for (const fact of audience.audience_view.visibleFacts) {
+    const node = audience.layout.nodes.find((n) => n.id === fact.id);
+    assert.ok(node, `missing audience_view layout node for ${fact.id}`);
+    assert.equal(node.label, fact.text || fact.id, `audience_view node ${fact.id} label truncated`);
+  }
+
+  // Structural guard: no display text slicing (.slice(0, 2x/3x)) remains in story_four_axis.mjs.
+  // Only planId.slice(0, 16) for commandId generation is allowed (non-display identifier).
+  const src = readFileSync(resolve(ROOT, 'src/core/story_four_axis.mjs'), 'utf8');
+  assert.equal(/\.text\.(slice|substring|substr)\(/.test(src), false, 'must not slice fact.text');
+  assert.equal(/\.label\.(slice|substring|substr)\(/.test(src), false, 'must not slice label');
+  assert.equal(/\.slice\(\s*0\s*,\s*(2\d|3\d)\s*\)/.test(src), false, 'must not hard-slice display text to 20-39 chars');
+});
+
+test('wrapLabelToLines enforces CJK kinsoku without orphaned leading closing punctuation', async () => {
+  const { wrapLabelToLines, LINE_START_FORBIDDEN } = await import('../src/ui/static/story_map_viz.js');
+  const sample = '今夜风花节摊位税收争议升级，商贸行会不满临时夜巡戒严动议。';
+  for (const width of [66, 88, 110, 132, 160, 220, 280, 320]) {
+    const lines = wrapLabelToLines(sample, width, 11);
+    assert.equal(lines.join(''), sample, `width=${width} must preserve full text`);
+    for (let i = 1; i < lines.length; i += 1) {
+      const first = Array.from(lines[i])[0] || '';
+      assert.equal(
+        LINE_START_FORBIDDEN.has(first),
+        false,
+        `width=${width} line ${i} starts with forbidden punctuation: ${JSON.stringify(lines)}`,
+      );
+    }
+  }
+  // Regression case matching shot_order node 1 where trailing "。" used to wrap alone onto line 3.
+  const narrow = wrapLabelToLines('风花节序幕，骑士团长正在核对今夜防务命令。', 126, 11);
+  assert.equal(narrow.join(''), '风花节序幕，骑士团长正在核对今夜防务命令。');
+  for (let i = 1; i < narrow.length; i += 1) {
+    assert.equal(LINE_START_FORBIDDEN.has(Array.from(narrow[i])[0] || ''), false);
+  }
+});

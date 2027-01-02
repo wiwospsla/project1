@@ -29,6 +29,7 @@ const WORLD_FORBIDDEN_SELECTORS = [
   '#smv-factors-panel',
   '#smv-mode-machine-panel',
   '#smv-four-axis-panel',
+  '#qr-blind-review-panel',
   '#constellation-section',
   '#governor-hud',
 ];
@@ -346,6 +347,11 @@ async function run() {
     let axisLabelFitOk = true;
     const axisLabelDetails = [];
     const axisTabDetails = [];
+    const axisSourceTruthOk = [];
+    const LINE_START_FORBIDDEN = [
+      '。', '，', '、', '；', '：', '？', '！', '）', '》', '」', '』', '】', '”', '’', '〕', '〉', '〗', '〙', '〛', '…',
+      '.', ',', ';', ':', '?', '!', ')', ']', '}', '—', '–',
+    ];
     for (const axisId of EXPECTED_AXES) {
       await page.click(`#smv-axis-tab-${axisId}`);
       await page.waitForSelector(`#smv-axis-json-${axisId}`, { timeout: 10000 });
@@ -357,25 +363,40 @@ async function run() {
         axisId,
         { timeout: 10000 },
       );
-      const snap = await page.evaluate(({ allAxes, current }) => {
-        const estimateWidthPx = (text, fontSize = 11) => {
-          let emUnits = 0;
-          for (const ch of String(text ?? '')) {
-            const cp = ch.codePointAt(0) || 0;
-            const isWide = cp === 0x2026
-              || (cp >= 0x1100 && cp <= 0x115f)
-              || (cp >= 0x2e80 && cp <= 0x303e)
-              || (cp >= 0x3040 && cp <= 0xa4cf)
-              || (cp >= 0xac00 && cp <= 0xd7a3)
-              || (cp >= 0xf900 && cp <= 0xfaff)
-              || (cp >= 0xfe10 && cp <= 0xfe6f)
-              || (cp >= 0xff00 && cp <= 0xff60)
-              || (cp >= 0xffe0 && cp <= 0xffe6)
-              || (cp >= 0x20000 && cp <= 0x3fffd);
-            emUnits += isWide ? 1.0 : 0.6;
+      // Fetch authoritative source payload directly from /api/story/axis/<axis>?viewer=author
+      // to verify rendered SVG node text equals full source fact/shot text (never self-comparing label).
+      const sourceTextMap = await page.evaluate(async (curAxis) => {
+        const r = await fetch(`/api/story/axis/${curAxis}?viewer=author`, { cache: 'no-store' });
+        const d = await r.json();
+        const map = {};
+        if (curAxis === 'shot_order') {
+          for (const s of d?.shot_order?.shots || []) {
+            map[String(s.id)] = String(s.label || s.id);
           }
-          return Math.ceil(emUnits * fontSize);
-        };
+        } else if (curAxis === 'world_causality') {
+          for (const f of d?.world_causality?.facts || []) {
+            map[String(f.id)] = String(f.text || f.id);
+          }
+        } else if (curAxis === 'character_knowledge') {
+          const actors = d?.character_knowledge?.actors || {};
+          for (const [aid, info] of Object.entries(actors)) {
+            map[`actor_${aid}`] = String(info?.name || aid);
+            for (const fid of info?.knownFactIds || []) {
+              map[`fact_${fid}`] = String(fid);
+            }
+          }
+        } else if (curAxis === 'audience_view') {
+          for (const f of d?.audience_view?.visibleFacts || []) {
+            map[String(f.id)] = String(f.text || f.id);
+          }
+          for (const disc of d?.audience_view?.visibleDisclosures || []) {
+            if (!(String(disc.from) in map)) map[String(disc.from)] = String(disc.from);
+            if (!(String(disc.to) in map)) map[String(disc.to)] = String(disc.to);
+          }
+        }
+        return map;
+      }, axisId);
+      const snap = await page.evaluate(({ allAxes, current }) => {
         const panel = document.getElementById('smv-four-axis-panel');
         const vis = allAxes.map((a) => {
           const el = document.getElementById(`smv-axis-view-${a}`);
@@ -390,12 +411,19 @@ async function run() {
           };
         });
         const svg = document.getElementById(`smv-axis-svg-${current}`);
+        const vbRaw = (svg?.getAttribute('viewBox') || '').trim().split(/\s+/).map(Number);
+        const viewBox = vbRaw.length === 4 ? { x: vbRaw[0], y: vbRaw[1], w: vbRaw[2], h: vbRaw[3] } : null;
         const nodes = svg
           ? Array.from(svg.querySelectorAll('.smv-axis-node')).map((g) => {
             const rectEl = g.querySelector('.smv-axis-node-rect');
             const textEl = g.querySelector('.smv-axis-node-label');
             const titleEl = g.querySelector('title');
-            const label = textEl?.textContent || '';
+            const tspans = textEl ? Array.from(textEl.querySelectorAll('tspan')) : [];
+            const lines = tspans.length > 0
+              ? tspans.map((t) => t.textContent || '')
+              : [textEl?.textContent || ''];
+            const joinedLabel = lines.join('');
+            const rawText = textEl?.textContent || '';
             const fullTitle = titleEl?.textContent || '';
             const rectW = Number(rectEl?.getAttribute('width')) || 0;
             const rectX = Number(rectEl?.getAttribute('x')) || 0;
@@ -403,12 +431,11 @@ async function run() {
             const rectH = Number(rectEl?.getAttribute('height')) || 0;
             const padX = Number(g.getAttribute('data-pad-x')) || 12;
             const truncated = g.getAttribute('data-truncated') === 'true';
-            const fontSize = parseFloat(textEl ? getComputedStyle(textEl).fontSize : '11') || 11;
-            const estW = estimateWidthPx(label, fontSize);
-            let actualW = estW;
+            let textBBox = null;
             try {
-              if (textEl && typeof textEl.getComputedTextLength === 'function') {
-                actualW = textEl.getComputedTextLength();
+              if (textEl && typeof textEl.getBBox === 'function') {
+                const bb = textEl.getBBox();
+                textBBox = { x: bb.x, y: bb.y, width: bb.width, height: bb.height };
               }
             } catch {}
             return {
@@ -420,18 +447,20 @@ async function run() {
               rectW,
               rectH,
               padX,
-              label,
+              lines,
+              label: joinedLabel,
+              rawText,
               fullTitle,
+              lineCount: lines.length,
               truncated,
-              fontSize,
-              estW,
-              actualW,
+              textBBox,
             };
           })
           : [];
         return {
           activeAttr: panel?.getAttribute('data-active-axis') || '',
           vis,
+          viewBox,
           nodeCount: nodes.length,
           nodes,
           jsonLen: (document.getElementById(`smv-axis-json-${current}`)?.textContent || '').trim().length,
@@ -458,34 +487,70 @@ async function run() {
       }
 
       for (const n of snap.nodes) {
-        const neededEst = n.estW + n.padX * 2;
-        const estFits = neededEst <= n.rectW;
-        const actualFits = n.actualW + n.padX * 2 <= n.rectW + 1;
-        const titleOk = n.fullTitle.length > 0;
-        const ellipsisOk = (!n.truncated && n.label === n.fullTitle) || (n.truncated && n.label.endsWith('…'));
-        if (!estFits || !actualFits || !titleOk || !ellipsisOk) {
+        const expectedSourceText = sourceTextMap[n.id];
+        const hasSourceEntry = typeof expectedSourceText === 'string' && expectedSourceText.length > 0;
+        const sourceExactMatch = hasSourceEntry && n.label === expectedSourceText && n.rawText === expectedSourceText;
+        const titleOk = n.fullTitle === expectedSourceText;
+        const noEllipsis = !n.rawText.includes('…') && !n.label.includes('…');
+        const noLeadingForbidden = n.lines.slice(1).every((line) => {
+          const first = Array.from(line)[0] || '';
+          return !LINE_START_FORBIDDEN.includes(first);
+        });
+        const inViewBox = !snap.viewBox || (
+          n.rectX >= snap.viewBox.x - 1
+          && n.rectX + n.rectW <= snap.viewBox.x + snap.viewBox.w + 1
+          && n.rectY >= snap.viewBox.y - 1
+          && n.rectY + n.rectH <= snap.viewBox.y + snap.viewBox.h + 1
+        );
+        const bboxOk = !n.textBBox || (
+          n.textBBox.x >= n.rectX - 1
+          && n.textBBox.x + n.textBBox.width <= n.rectX + n.rectW + 1
+          && n.textBBox.y >= n.rectY - 1
+          && n.textBBox.y + n.textBBox.height <= n.rectY + n.rectH + 1
+        );
+        const failed = (
+          n.truncated || !hasSourceEntry || !sourceExactMatch || !titleOk
+          || !noEllipsis || !noLeadingForbidden || !inViewBox || !bboxOk
+        );
+        if (failed) {
           axisLabelFitOk = false;
           logFail(
-            `four-axis SVG label fit [${axisId}:${n.id}]`,
+            `four-axis SVG full-text fit [${axisId}:${n.id}]`,
             JSON.stringify({
-              rectW: n.rectW,
-              padX: n.padX,
-              estW: n.estW,
-              actualW: Math.round(n.actualW * 100) / 100,
+              rect: { x: n.rectX, y: n.rectY, w: n.rectW, h: n.rectH },
+              viewBox: snap.viewBox,
+              textBBox: n.textBBox,
               truncated: n.truncated,
-              ellipsisOk,
+              hasSourceEntry,
+              sourceExactMatch,
               titleOk,
+              noEllipsis,
+              noLeadingForbidden,
+              inViewBox,
+              bboxOk,
+              lineCount: n.lineCount,
+              lines: n.lines,
               label: n.label,
+              expectedSourceText,
             }),
           );
         }
       }
-      if (snap.nodes.length > 0) {
-        let maxRatio = 0;
-        for (const n of snap.nodes) {
-          if (n.rectW > 0) maxRatio = Math.max(maxRatio, (n.estW + n.padX * 2) / n.rectW);
+      if ((axisId === 'world_causality' || axisId === 'audience_view') && sourceTextMap.f2) {
+        const f2Node = snap.nodes.find((n) => n.id === 'f2');
+        if (!f2Node || f2Node.label !== sourceTextMap.f2 || !f2Node.label.endsWith(sourceTextMap.f2.slice(-3))) {
+          axisLabelFitOk = false;
+          logFail(
+            `four-axis SVG f2 matches source full text [${axisId}]`,
+            JSON.stringify({ actual: f2Node?.label || null, expected: sourceTextMap.f2 }),
+          );
+        } else {
+          axisSourceTruthOk.push(`${axisId}:f2(${f2Node.label.length}c)`);
         }
-        axisLabelDetails.push(`${axisId}:maxFill=${maxRatio.toFixed(2)}`);
+      }
+      if (snap.nodes.length > 0) {
+        const maxLines = Math.max(...snap.nodes.map((n) => n.lineCount));
+        axisLabelDetails.push(`${axisId}:n=${snap.nodes.length},maxLines=${maxLines}`);
       }
       // Check pairwise rect overlap on the same axis SVG
       for (let i = 0; i < snap.nodes.length; i += 1) {
@@ -501,10 +566,18 @@ async function run() {
         }
       }
     }
+    const pageHasEllipsis = await page.evaluate(() => {
+      const panel = document.getElementById('smv-four-axis-panel');
+      return Boolean(panel && panel.innerText.includes('…'));
+    });
+    if (pageHasEllipsis) {
+      axisLabelFitOk = false;
+      logFail('four-axis panel zero ellipsis', 'found "…" inside #smv-four-axis-panel');
+    }
     if (axisLabelFitOk) {
       logPass(
-        'four-axis Dagre SVG node labels fit with padding, ellipsis & zero overlap',
-        axisLabelDetails.join(' | '),
+        'four-axis Dagre SVG source-text exact match, zero truncation, zero ellipsis, zero orphan punctuation & zero overlap (零截断)',
+        `${axisLabelDetails.join(' | ')} | sourceTruth=${axisSourceTruthOk.join(',')}`,
       );
     }
     if (axisTabIsolationOk) {
@@ -659,15 +732,119 @@ async function run() {
     // Mobile 390x844 overflow check on /story-map
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(250);
-    const smMobile = await page.evaluate(() => ({
-      innerWidth: window.innerWidth,
-      scrollWidth: document.documentElement.scrollWidth,
-      clientWidth: document.documentElement.clientWidth,
-    }));
+    // Fetch authoritative source text for the currently active axis (audience_view, player) for mobile verification.
+    const mobileSourceMap = await page.evaluate(async () => {
+      const r = await fetch('/api/story/axis/audience_view?viewer=player', { cache: 'no-store' });
+      const d = await r.json();
+      const map = {};
+      for (const f of d?.audience_view?.visibleFacts || []) {
+        map[String(f.id)] = String(f.text || f.id);
+      }
+      for (const disc of d?.audience_view?.visibleDisclosures || []) {
+        if (!(String(disc.from) in map)) map[String(disc.from)] = String(disc.from);
+        if (!(String(disc.to) in map)) map[String(disc.to)] = String(disc.to);
+      }
+      return map;
+    });
+    const smMobile = await page.evaluate(() => {
+      const bodyEllipsis = Boolean(document.body && document.body.innerText.includes('…'));
+      const axisPanel = document.getElementById('smv-four-axis-panel');
+      const axisEllipsis = Boolean(axisPanel && axisPanel.innerText.includes('…'));
+      const svg = document.getElementById('smv-axis-svg-audience_view');
+      const vbRaw = (svg?.getAttribute('viewBox') || '').trim().split(/\s+/).map(Number);
+      const viewBox = vbRaw.length === 4 ? { x: vbRaw[0], y: vbRaw[1], w: vbRaw[2], h: vbRaw[3] } : null;
+      const svgBoxes = svg
+        ? Array.from(svg.querySelectorAll('.smv-axis-node')).map((g) => {
+          const rectEl = g.querySelector('.smv-axis-node-rect');
+          const textEl = g.querySelector('.smv-axis-node-label');
+          const titleEl = g.querySelector('title');
+          const tspans = textEl ? Array.from(textEl.querySelectorAll('tspan')) : [];
+          const lines = tspans.length > 0
+            ? tspans.map((t) => t.textContent || '')
+            : [textEl?.textContent || ''];
+          const rx = Number(rectEl?.getAttribute('x')) || 0;
+          const ry = Number(rectEl?.getAttribute('y')) || 0;
+          const rw = Number(rectEl?.getAttribute('width')) || 0;
+          const rh = Number(rectEl?.getAttribute('height')) || 0;
+          const txt = lines.join('');
+          const rawTxt = textEl?.textContent || '';
+          const ttl = titleEl?.textContent || '';
+          let outOfBox = false;
+          try {
+            if (textEl && typeof textEl.getBBox === 'function') {
+              const bb = textEl.getBBox();
+              outOfBox = bb.x < rx - 1 || bb.x + bb.width > rx + rw + 1 || bb.y < ry - 1 || bb.y + bb.height > ry + rh + 1;
+            }
+          } catch {}
+          const outOfViewBox = Boolean(viewBox && (
+            rx < viewBox.x - 1
+            || rx + rw > viewBox.x + viewBox.w + 1
+            || ry < viewBox.y - 1
+            || ry + rh > viewBox.y + viewBox.h + 1
+          ));
+          return {
+            id: g.getAttribute('data-axis-node') || '',
+            rx, ry, rw, rh,
+            lines,
+            txt,
+            rawTxt,
+            ttl,
+            hasEllipsis: rawTxt.includes('…') || txt.includes('…'),
+            outOfBox,
+            outOfViewBox,
+          };
+        })
+        : [];
+      return {
+        innerWidth: window.innerWidth,
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+        bodyEllipsis,
+        axisEllipsis,
+        svgBoxes,
+      };
+    });
     if (smMobile.scrollWidth <= smMobile.clientWidth + 1) {
-      logPass('story-map 390x844 zero horizontal overflow', JSON.stringify(smMobile));
+      logPass('story-map 390x844 zero horizontal overflow', JSON.stringify({
+        innerWidth: smMobile.innerWidth,
+        scrollWidth: smMobile.scrollWidth,
+        clientWidth: smMobile.clientWidth,
+      }));
     } else {
-      logFail('story-map 390x844 zero horizontal overflow', JSON.stringify(smMobile));
+      logFail('story-map 390x844 zero horizontal overflow', JSON.stringify({
+        innerWidth: smMobile.innerWidth,
+        scrollWidth: smMobile.scrollWidth,
+        clientWidth: smMobile.clientWidth,
+      }));
+    }
+    const mobileBad = smMobile.svgBoxes.filter((b) => {
+      const expected = mobileSourceMap[b.id];
+      const matchesSource = typeof expected === 'string' && expected.length > 0 && b.txt === expected && b.rawTxt === expected;
+      const noLeadingForbidden = b.lines.slice(1).every((line) => !LINE_START_FORBIDDEN.includes(Array.from(line)[0] || ''));
+      return !matchesSource || b.ttl !== expected || b.hasEllipsis || b.outOfBox || b.outOfViewBox || !noLeadingForbidden;
+    });
+    let mobileOverlap = false;
+    for (let i = 0; i < smMobile.svgBoxes.length; i += 1) {
+      for (let j = i + 1; j < smMobile.svgBoxes.length; j += 1) {
+        const a = smMobile.svgBoxes[i];
+        const b = smMobile.svgBoxes[j];
+        if (a.rx < b.rx + b.rw && a.rx + a.rw > b.rx && a.ry < b.ry + b.rh && a.ry + a.rh > b.ry) {
+          mobileOverlap = true;
+        }
+      }
+    }
+    if (!smMobile.axisEllipsis && mobileBad.length === 0 && !mobileOverlap && smMobile.svgBoxes.length > 0) {
+      logPass(
+        'story-map 390x844 four-axis SVG source-text exact match, zero truncation, zero ellipsis & zero overlap (零截断)',
+        `checked=${smMobile.svgBoxes.length},bodyEllipsis=${smMobile.bodyEllipsis}`,
+      );
+    } else {
+      logFail('story-map 390x844 four-axis SVG zero truncation & zero ellipsis', JSON.stringify({
+        axisEllipsis: smMobile.axisEllipsis,
+        bodyEllipsis: smMobile.bodyEllipsis,
+        mobileOverlap,
+        mobileBad,
+      }));
     }
     await ctx.close();
 

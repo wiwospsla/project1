@@ -56,6 +56,8 @@ export const STATIC_ASSETS = new Map([
   ['/story_graph_vendor.js', ['story_graph_vendor.js', 'application/javascript']],
   ['/story_map_viz.js', ['story_map_viz.js', 'application/javascript']],
   ['/story_map_viz.css', ['story_map_viz.css', 'text/css']],
+  ['/quality_review_panel.js', ['quality_review_panel.js', 'application/javascript']],
+  ['/quality_review_panel.css', ['quality_review_panel.css', 'text/css']],
   ['/panel_registry.js', ['panel_registry.js', 'application/javascript']],
   ['/context_inspector.js', ['context_inspector.js', 'application/javascript']],
   ['/intent_front_door.js', ['intent_front_door.js', 'application/javascript']],

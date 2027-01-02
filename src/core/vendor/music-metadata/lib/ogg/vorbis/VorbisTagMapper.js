@@ -1,0 +1,171 @@
+import { CommonTagMapper } from '../../common/GenericTagMapper.js';
+import { discogsTags, musicBrainzIds, replayGainTags } from '../../common/SharedTagMaps.js';
+/**
+ * Vorbis tag mappings
+ *
+ * Mapping from native header format to one or possibly more 'common' entries
+ * The common entries aim to read the same information from different media files
+ * independent of the underlying format
+ */
+export const vorbisTagMap = {
+    ...musicBrainzIds,
+    DIRECTOR: 'directors',
+    ORIGINALFILENAME: 'originalFilename',
+    ITUNES_CDDB_1: 'itunesCddb1',
+    ...replayGainTags,
+    TECHNICIAN: 'technicians',
+    LONGDESCRIPTION: 'longDescription',
+    TVSHOW: 'tvShow',
+    TVSHOWSORT: 'tvShowSort',
+    TVSEASON: 'tvSeason',
+    TVEPISODE: 'tvEpisode',
+    TVEPISODEID: 'tvEpisodeId',
+    TVNETWORK: 'tvNetwork',
+    PODCAST: 'podcast',
+    PODCASTURL: 'podcastUrl',
+    GAPLESS: 'gapless',
+    MUSICIP_FINGERPRINT: 'musicIpFingerprint',
+    'PERFORMER:INSTRUMENT': 'performer:instrument',
+    AVERAGELEVEL: 'averageLevel',
+    PEAKLEVEL: 'peakLevel',
+    ORIGINALALBUM: 'originalAlbum',
+    ORIGINALARTIST: 'originalArtist',
+    CATEGORY: 'categories',
+    HDVIDEO: 'hdVideo',
+    KEYWORDS: 'keywords',
+    MOVEMENTNAME: 'movement',
+    MOVEMENT: 'movement',
+    MOVEMENTNUMBER: 'movementNumber',
+    MOVEMENTTOTAL: 'movementTotal',
+    PODCASTID: 'podcastId',
+    SHOWMOVEMENT: 'showMovement',
+    STIK: 'stik',
+    PLAYCOUNTER: 'playCounter',
+    TITLE: 'title',
+    ARTIST: 'artist',
+    ARTISTS: 'artists',
+    ALBUMARTISTS: 'albumArtists',
+    ALBUMARTIST: 'albumArtist',
+    'ALBUM ARTIST': 'albumArtist',
+    ALBUM: 'album',
+    DATE: 'date',
+    ORIGINALDATE: 'originalDate',
+    ORIGINALYEAR: 'originalYear',
+    RELEASEDATE: 'releaseDate',
+    RECORDINGDATE: 'recordingDate',
+    COMMENT: 'comments',
+    DESCRIPTION: 'description',
+    TRACKNUMBER: 'trackNumber',
+    DISCNUMBER: 'discNumber',
+    GENRE: 'genres',
+    METADATA_BLOCK_PICTURE: 'picture',
+    COMPOSER: 'composers',
+    LYRICS: 'lyrics',
+    UNSYNCEDLYRICS: 'lyrics',
+    ALBUMSORT: 'albumSort',
+    TITLESORT: 'titleSort',
+    WORK: 'work',
+    ARTISTSORT: 'artistSort',
+    ALBUMARTISTSORT: 'albumArtistSort',
+    COMPOSERSORT: 'composerSort',
+    LYRICIST: 'lyricists',
+    WRITER: 'writers',
+    CONDUCTOR: 'conductors',
+    PERFORMER: 'performer:instrument',
+    REMIXER: 'remixers',
+    ARRANGER: 'arrangers',
+    ENGINEER: 'engineers',
+    PRODUCER: 'producers',
+    DJMIXER: 'djMixers',
+    MIXER: 'mixers',
+    LABEL: 'labels',
+    ORGANIZATION: 'labels',
+    PUBLISHER: 'labels',
+    GROUPING: 'grouping',
+    SUBTITLE: 'subtitles',
+    DISCSUBTITLE: 'discSubtitle',
+    TRACKTOTAL: 'trackTotal',
+    DISCTOTAL: 'discTotal',
+    COMPILATION: 'compilation',
+    RATING: 'rating',
+    BPM: 'bpm',
+    KEY: 'key',
+    INITIALKEY: 'key',
+    MOOD: 'mood',
+    MEDIA: 'media',
+    CATALOGNUMBER: 'catalogNumber',
+    RELEASESTATUS: 'releaseStatus',
+    RELEASETYPE: 'releaseType',
+    RELEASECOUNTRY: 'releaseCountry',
+    SCRIPT: 'script',
+    LANGUAGE: 'language',
+    COPYRIGHT: 'copyright',
+    LICENSE: 'license',
+    ENCODEDBY: 'encodedBy',
+    ENCODERSETTINGS: 'encoderSettings',
+    BARCODE: 'barcode',
+    ISRC: 'isrcs',
+    ASIN: 'asin',
+    MUSICBRAINZ_TRACKID: 'mbRecordingId',
+    MUSICBRAINZ_RELEASETRACKID: 'mbReleaseTrackId',
+    ACOUSTID_ID: 'acoustId',
+    ACOUSTID_FINGERPRINT: 'acoustIdFingerprint',
+    ACOUSTID_ID_FINGERPRINT: 'acoustIdFingerprint',
+    MUSICIP_PUID: 'musicIpPuid',
+    FINGERPRINT: 'musicIpFingerprint',
+    WEBSITE: 'website',
+    NOTES: 'notes',
+    TOTALTRACKS: 'trackTotal',
+    TOTALDISCS: 'discTotal',
+    // Discogs
+    ...discogsTags,
+    CATALOGID: 'catalogNumber',
+    STYLE: 'genres',
+    //
+    // To Sure if these (REPLAYGAIN_MINMAX, REPLAYGAIN_ALBUM_MINMAX & REPLAYGAIN_UNDO) are used for Vorbis:
+    REPLAYGAIN_MINMAX: 'replayGainTrackMinMax',
+    REPLAYGAIN_ALBUM_MINMAX: 'replayGainAlbumMinMax',
+    REPLAYGAIN_UNDO: 'replayGainUndo'
+};
+export class VorbisTagMapper extends CommonTagMapper {
+    hasStandardDate = false;
+    static toRating(email, rating, maxScore) {
+        return {
+            source: email ? email.toLowerCase() : undefined,
+            rating: (Number.parseFloat(rating) / maxScore) * CommonTagMapper.maxRatingScore
+        };
+    }
+    constructor() {
+        super(['vorbis'], vorbisTagMap);
+    }
+    mapGenericTag(tag, warnings) {
+        if (tag.id === 'FINGERPRINT' &&
+            (typeof tag.value !== 'string' || !tag.value.startsWith('MusicMagic Fingerprint'))) {
+            return null;
+        }
+        if (tag.id === 'DATE') {
+            if (typeof tag.value !== 'string' || tag.value.trim().length === 0) {
+                return null;
+            }
+            this.hasStandardDate = true;
+        }
+        else if (tag.id === 'DISCOGS_RELEASED' && this.hasStandardDate) {
+            return null;
+        }
+        return super.mapGenericTag(tag, warnings);
+    }
+    postMap(tag) {
+        if (tag.id === 'FINGERPRINT') {
+            tag.value = tag.value.slice('MusicMagic Fingerprint'.length).trimStart();
+        }
+        if (tag.id === 'RATING') {
+            // The way Winamp 5.666 assigns rating
+            tag.value = VorbisTagMapper.toRating(undefined, tag.value, 100);
+        }
+        else if (tag.id.indexOf('RATING:') === 0) {
+            const keys = tag.id.split(':', 2);
+            tag.value = VorbisTagMapper.toRating(keys[1], tag.value, 1);
+            tag.id = keys[0];
+        }
+    }
+}

@@ -98,7 +98,7 @@ function buildDefaultAxisData(preset = 'windblume') {
     factId: f.id,
     order: i,
     camera: i === 0 ? 'wide_establish' : (i === facts.length - 1 ? 'close_reveal' : 'medium_tension'),
-    label: f.text.slice(0, 32),
+    label: f.text,
   }));
   const links = [];
   if (factIds.has('f1') && factIds.has('f2')) {
@@ -550,7 +550,7 @@ export function projectAxisView(reader, axis, { viewer = 'player' } = {}) {
   if (axis === 'world_causality') {
     const factRes = filterFactsWithAbility(doc.data.facts || [], ability);
     const linkRes = filterLinksWithAbility(doc.data.links || [], factRes.allowed.map((f) => f.id), ability);
-    const nodes = factRes.allowed.map((f) => ({ id: f.id, label: f.text.slice(0, 26) || f.id, width: 160, height: 52 }));
+    const nodes = factRes.allowed.map((f) => ({ id: f.id, label: f.text || f.id, width: 160, height: 52 }));
     const edges = linkRes.allowed.map((l) => ({ from: l.from, to: l.to, label: l.kind }));
     return {
       ok: true,
@@ -608,7 +608,7 @@ export function projectAxisView(reader, axis, { viewer = 'player' } = {}) {
   const factRes = filterFactsWithAbility(causalityDoc.data.facts || [], ability);
   const discRes = filterDisclosuresWithAbility(knowledgeDoc.data.disclosures || [], ability);
   const visibleFactIds = factRes.allowed.map((f) => f.id);
-  const nodes = factRes.allowed.map((f) => ({ id: f.id, label: f.text.slice(0, 26) || f.id, width: 150, height: 48 }));
+  const nodes = factRes.allowed.map((f) => ({ id: f.id, label: f.text || f.id, width: 150, height: 48 }));
   const edges = discRes.allowed
     .filter((d) => visibleFactIds.includes(d.factId))
     .map((d) => ({ from: d.from, to: d.to, label: d.factId }));

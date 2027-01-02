@@ -173,6 +173,19 @@ export function collectBlindCandidates({ getKv, rp = null, extraCandidates = [] 
         kind: 'story_fact',
       }, out.length);
     });
+
+    if (out.length < 2 && Array.isArray(sp?.fabula)) {
+      sp.fabula.forEach((f, idx) => {
+        if (!f || !f.fact) return;
+        push({
+          candidateId: `fab_${safeText(f.id || idx + 1, 64)}`,
+          authorId: safeText(rp?.companion || 'narrator', 64),
+          workId: `scene_${safeText(rp?.scene || preset, 64)}`,
+          text: f.fact,
+          kind: 'story_fact',
+        }, out.length);
+      });
+    }
   }
 
   return out;
@@ -247,7 +260,7 @@ export function createBlindPair({
         excerptHash: chosenB.excerptHash,
       },
     ],
-    notice: '盲评卡片已隐藏作者、角色、作品与风格标识；仅在服务端保留 token → candidateId 映射。',
+    notice: '盲评卡片已隐藏作者、角色、作品与风格标识；仅在服务端保留 token 到候选条目的映射。',
   };
 
   const sealedMap = {

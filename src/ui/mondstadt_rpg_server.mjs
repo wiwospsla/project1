@@ -35,6 +35,7 @@ import { handleRenderOutputRoute } from './routes/render_output_routes.mjs';
 import { handlePluginSlotRoute } from './routes/plugin_slot_routes.mjs';
 import { handleSubjects } from './routes/subject_routes.mjs';
 import { handleAssetRoute } from './routes/asset_routes.mjs';
+import { handleAssetImportRoute } from './routes/asset_import_routes.mjs';
 import { handleStudioRoute } from './routes/studio_routes.mjs';
 import { createLifeController } from './routes/life_routes.mjs';
 import { handleRpRoute } from './routes/rp_routes.mjs';
@@ -1057,6 +1058,7 @@ export function createMondstadtRpgServer({
       if (pathname.startsWith('/api/subject') || pathname.startsWith('/api/terra-atlas/')) {
         return await handleSubjects({ method, pathname, request, response, ctx: routeCtx });
       }
+      if (await handleAssetImportRoute({ method, pathname, request, response, ctx: routeCtx })) return;
       const assetHandled = await handleAssetRoute({ method, pathname, request, response, ctx: routeCtx });
       if (assetHandled) return;
 

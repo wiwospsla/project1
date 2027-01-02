@@ -38,6 +38,11 @@ import {
   renderFourAxisPanel,
   renderStandaloneNav,
 } from './story_map_viz.js';
+import {
+  createQualityReviewState,
+  loadQualityReviewData,
+  renderQualityReviewPanel,
+} from './quality_review_panel.js';
 
 const el = (tag, attrs = {}, ...children) => {
   const n = document.createElement(tag);
@@ -100,6 +105,7 @@ function initStudioShell() {
   const scopedKeepPanels = pageScope && Array.isArray(pageScope.keepPanelIds) ? new Set(pageScope.keepPanelIds) : null;
   const isStrippedStandalone = Boolean(pageScope && (pageScope.route === '/world' || pageScope.route === '/story-map'));
   const storyVizState = createStoryMapVizState();
+  const qualityReviewState = createQualityReviewState();
   if (isStrippedStandalone && typeof document !== 'undefined' && !document.getElementById('smv-css-link')) {
     const link = document.createElement('link');
     link.id = 'smv-css-link';
@@ -114,6 +120,13 @@ function initStudioShell() {
       link.rel = 'stylesheet';
       link.href = '/story_map_viz.css';
       document.head.append(link);
+    }
+    if (typeof document !== 'undefined' && !document.getElementById('qr-css-link')) {
+      const qLink = document.createElement('link');
+      qLink.id = 'qr-css-link';
+      qLink.rel = 'stylesheet';
+      qLink.href = '/quality_review_panel.css';
+      document.head.append(qLink);
     }
   };
   const store = createStudioStore();
@@ -4741,7 +4754,7 @@ function initStudioShell() {
           if (!keepSet.has(ps.id)) document.getElementById(ps.domId)?.remove();
         }
         if (pageScope.route === '/world') {
-          for (const wid of ['smv-factors-panel', 'smv-mode-machine-panel', 'smv-four-axis-panel']) {
+          for (const wid of ['smv-factors-panel', 'smv-mode-machine-panel', 'smv-four-axis-panel', 'qr-blind-review-panel']) {
             document.getElementById(wid)?.remove();
           }
         }
@@ -5705,6 +5718,10 @@ function initStudioShell() {
         if (oldA && oldA.parentNode) {
           oldA.replaceWith(renderFourAxisPanel(storyVizState, rerenderViz, axisOpts));
         }
+        const oldQ = document.getElementById('qr-blind-review-panel');
+        if (oldQ && oldQ.parentNode) {
+          oldQ.replaceWith(renderQualityReviewPanel(qualityReviewState, rerenderViz));
+        }
       };
       const vizOpts = {
         onReload: () => {
@@ -5730,11 +5747,15 @@ function initStudioShell() {
       if (!storyVizState.loaded && !storyVizState.loading) {
         loadStoryMapVizData(storyVizState, stState.resolved?.view || null).then(rerenderViz);
       }
+      if (!qualityReviewState.loaded && !qualityReviewState.loading) {
+        loadQualityReviewData(qualityReviewState).then(rerenderViz);
+      }
       renderStoryWorkbenchCard(panel, st);
       panel.append(
         renderStoryFactorsPanel(storyVizState, rerenderViz, vizOpts),
         renderModeMachinePanel(storyVizState, stState.resolved?.view || null, rerenderViz, modeOpts),
         renderFourAxisPanel(storyVizState, rerenderViz, axisOpts),
+        renderQualityReviewPanel(qualityReviewState, rerenderViz),
       );
       if (!isStrippedStandalone) {
         renderPreferenceQualityCard(panel);

@@ -789,41 +789,86 @@ function estimateLabelVisualWidthPx(text, fontSize = 11) {
   return Math.ceil(emUnits * fontSize);
 }
 
-function fitLabelToBox(text, maxWidthPx, fontSize = 11) {
+// Closing/trailing punctuation forbidden at the start of a wrapped line (CJK kinsoku shori).
+const LINE_START_FORBIDDEN = new Set([
+  '。', '，', '、', '；', '：', '？', '！', '）', '》', '」', '』', '】', '”', '’', '〕', '〉', '〗', '〙', '〛', '…',
+  '.', ',', ';', ':', '?', '!', ')', ']', '}', '—', '–',
+]);
+
+export { wrapLabelToLines, LINE_START_FORBIDDEN };
+
+// Wrap label text into lines while respecting CJK line-start kinsoku rules.
+function wrapLabelToLines(text, maxWidthPx, fontSize = 11) {
   const full = String(text ?? '');
-  const avail = Math.max(0, maxWidthPx);
-  if (estimateLabelVisualWidthPx(full, fontSize) <= avail) {
-    return { display: full, truncated: false };
-  }
-  const ellipsis = '…';
-  let out = '';
+  if (!full) return [''];
+  const avail = Math.max(fontSize * 1.2, maxWidthPx);
+  const lines = [];
+  let cur = '';
   for (const ch of full) {
-    const candidate = `${out}${ch}`;
-    if (estimateLabelVisualWidthPx(`${candidate}${ellipsis}`, fontSize) > avail) break;
-    out = candidate;
+    if (ch === '\n') {
+      lines.push(cur);
+      cur = '';
+      continue;
+    }
+    const candidate = `${cur}${ch}`;
+    if (cur.length > 0 && estimateLabelVisualWidthPx(candidate, fontSize) > avail) {
+      if (LINE_START_FORBIDDEN.has(ch)) {
+        const chars = Array.from(cur);
+        // Move trailing non-forbidden char with the closing punctuation to the next line when possible;
+        // if the whole current line is 1 char or pulling would leave an orphan forbidden char, keep on prev line.
+        if (chars.length >= 2 && !LINE_START_FORBIDDEN.has(chars[chars.length - 1])) {
+          const carried = chars.pop();
+          lines.push(chars.join(''));
+          cur = `${carried}${ch}`;
+        } else {
+          cur = candidate;
+        }
+      } else {
+        lines.push(cur);
+        cur = ch;
+      }
+    } else {
+      cur = candidate;
+    }
   }
-  return { display: `${out}${ellipsis}`, truncated: true };
+  if (cur.length > 0 || lines.length === 0) lines.push(cur);
+  // Post-pass guard: ensure no non-first line begins with closing punctuation.
+  for (let i = 1; i < lines.length; i += 1) {
+    let lineChars = Array.from(lines[i]);
+    while (lineChars.length > 0 && LINE_START_FORBIDDEN.has(lineChars[0])) {
+      const prevChars = Array.from(lines[i - 1]);
+      if (lineChars.length === 1 || prevChars.length < 2 || LINE_START_FORBIDDEN.has(prevChars[prevChars.length - 1])) {
+        lines[i - 1] += lineChars.shift();
+      } else {
+        lineChars.unshift(prevChars.pop());
+        lines[i - 1] = prevChars.join('');
+      }
+    }
+    lines[i] = lineChars.join('');
+  }
+  return lines.filter((line, idx) => line.length > 0 || idx === 0);
 }
 
-function resolveAxisBoxWidths(rawNodes, { nodePadX, maxBoxW, minGapX, minGapY, labelFontSize }) {
+function resolveAxisBoxLayout(rawNodes, { nodePadX, nodePadY, maxBoxW, minGapX, minGapY, labelFontSize, lineHeight }) {
   const items = rawNodes.map((n) => {
     const rawLabel = String(n.label || n.id);
     const baseW = Number(n.width) || 120;
-    const h = Number(n.height) || 44;
+    const baseH = Number(n.height) || 44;
     const neededW = estimateLabelVisualWidthPx(rawLabel, labelFontSize) + nodePadX * 2;
     return {
       n,
       rawLabel,
       baseW,
+      baseH,
       w: Math.min(maxBoxW, Math.max(baseW, neededW)),
-      h,
+      h: baseH,
       cx: Number(n.x) || 0,
       cy: Number(n.y) || 0,
+      lines: [rawLabel],
     };
   });
 
   // Prevent widened boxes from overlapping same-row Dagre neighbors without altering layout coords.
-  // Each slot uses half the center-to-center distance minus minGapX/2 so symmetric rows keep equal width.
   for (let i = 0; i < items.length; i += 1) {
     for (let j = i + 1; j < items.length; j += 1) {
       const a = items[i];
@@ -843,6 +888,35 @@ function resolveAxisBoxWidths(rawNodes, { nodePadX, maxBoxW, minGapX, minGapY, l
       }
     }
   }
+
+  // Wrap every label cleanly into multiline <tspan> rows with zero truncation and grow box height to fit.
+  // Keep line-end kinsoku punctuation inside the widened box only when needed so same-row boxes stay uncluttered.
+  for (const item of items) {
+    const availW = Math.max(labelFontSize * 2, item.w - nodePadX * 2);
+    const lines = wrapLabelToLines(item.rawLabel, availW, labelFontSize);
+    item.lines = lines;
+    const maxLineW = Math.max(0, ...lines.map((l) => estimateLabelVisualWidthPx(l, labelFontSize)));
+    const neededW = Math.ceil(maxLineW + nodePadX * 2);
+    if (neededW > item.w) item.w = Math.min(maxBoxW, neededW);
+    const textBlockH = lines.length * lineHeight;
+    item.h = Math.max(item.baseH, Math.ceil(textBlockH + nodePadY * 2));
+  }
+
+  // Ensure horizontal/vertical gaps stay valid even after a line widens for kinsoku closing punctuation.
+  const ordered = items.slice().sort((a, b) => (a.cy - b.cy) || (a.cx - b.cx));
+  for (let i = 0; i < ordered.length; i += 1) {
+    for (let j = i + 1; j < ordered.length; j += 1) {
+      const a = ordered[i];
+      const b = ordered[j];
+      const overlapX = (a.cx - a.w / 2) < (b.cx + b.w / 2) + minGapX / 2
+        && (a.cx + a.w / 2) + minGapX / 2 > (b.cx - b.w / 2);
+      if (!overlapX) continue;
+      const minCenterDistY = (a.h + b.h) / 2 + minGapY;
+      if (b.cy - a.cy < minCenterDistY) {
+        b.cy = a.cy + minCenterDistY;
+      }
+    }
+  }
   return items;
 }
 
@@ -852,40 +926,44 @@ export function renderAxisLayoutSvg(layout, axisId) {
   const padX = 24;
   const padY = 20;
   const nodePadX = 12;
+  const nodePadY = 10;
   const maxBoxW = 320;
   const minGapX = 16;
-  const minGapY = 6;
+  const minGapY = 12;
   const labelFontSize = 11;
+  const lineHeight = 16;
 
-  // Use pure JS truncation (instead of clipPath) so truncated labels always end with "…".
-  const sizedNodes = resolveAxisBoxWidths(nodes, {
+  // Full-text wrapping into multiline <tspan> nodes (zero truncation, zero ellipsis).
+  const sizedNodes = resolveAxisBoxLayout(nodes, {
     nodePadX,
+    nodePadY,
     maxBoxW,
     minGapX,
     minGapY,
     labelFontSize,
-  }).map((item) => {
-    const availW = Math.max(0, item.w - nodePadX * 2);
-    const fitted = fitLabelToBox(item.rawLabel, availW, labelFontSize);
-    return {
-      ...item,
-      displayLabel: fitted.display,
-      truncated: fitted.truncated,
-    };
+    lineHeight,
   });
 
-  // Compute safe viewBox bounds covering widened boxes so mobile 390px never clips edges.
+  const nodePosById = new Map();
+  for (const s of sizedNodes) {
+    nodePosById.set(s.n.id, s);
+  }
+
+  // Compute safe viewBox bounds covering widened/tall nodes so desktop & 390px never clip edges.
   let maxX = (layout?.width || 400);
   let maxY = (layout?.height || 120);
   let minLeft = 0;
+  let minTop = 0;
   for (const s of sizedNodes) {
     minLeft = Math.min(minLeft, s.cx - s.w / 2);
+    minTop = Math.min(minTop, s.cy - s.h / 2);
     maxX = Math.max(maxX, s.cx + s.w / 2);
     maxY = Math.max(maxY, s.cy + s.h / 2);
   }
   const shiftX = padX - minLeft;
+  const shiftY = padY - minTop;
   const vbW = Math.max(360, Math.ceil(maxX + shiftX + padX));
-  const vbH = Math.max(120, Math.ceil(maxY + padY * 2));
+  const vbH = Math.max(120, Math.ceil(maxY + shiftY + padY));
 
   const svg = mkSvg('svg', {
     id: `smv-axis-svg-${axisId}`,
@@ -897,8 +975,24 @@ export function renderAxisLayoutSvg(layout, axisId) {
   });
   for (const e of edges) {
     const pts = Array.isArray(e.points) ? e.points : [];
-    if (pts.length >= 2) {
-      const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x + shiftX} ${p.y + padY}`).join(' ');
+    const srcNode = nodePosById.get(e.from);
+    const dstNode = nodePosById.get(e.to);
+    if (srcNode && dstNode) {
+      const x1 = srcNode.cx + shiftX;
+      const y1 = srcNode.cy + shiftY;
+      const x2 = dstNode.cx + shiftX;
+      const y2 = dstNode.cy + shiftY;
+      const d = pts.length >= 2 && srcNode.cy === (Number(srcNode.n.y) || 0) && dstNode.cy === (Number(dstNode.n.y) || 0)
+        ? pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x + shiftX} ${p.y + shiftY}`).join(' ')
+        : `M ${x1} ${y1} L ${x2} ${y2}`;
+      svg.append(mkSvg('path', {
+        d,
+        class: 'smv-axis-edge',
+        'data-edge-from': e.from,
+        'data-edge-to': e.to,
+      }));
+    } else if (pts.length >= 2) {
+      const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x + shiftX} ${p.y + shiftY}`).join(' ');
       svg.append(mkSvg('path', {
         d,
         class: 'smv-axis-edge',
@@ -908,27 +1002,37 @@ export function renderAxisLayoutSvg(layout, axisId) {
     }
   }
   for (const s of sizedNodes) {
-    const { n, rawLabel, displayLabel, w, h, cx, cy } = s;
+    const { n, rawLabel, lines, w, h, cx, cy } = s;
     const gx = cx - w / 2 + shiftX;
-    const gy = cy - h / 2 + padY;
+    const gy = cy - h / 2 + shiftY;
     const g = mkSvg('g', {
       class: 'smv-axis-node',
       'data-axis-node': n.id,
       'data-x': String(n.x ?? 0),
       'data-y': String(n.y ?? 0),
       'data-box-width': String(w),
+      'data-box-height': String(h),
       'data-pad-x': String(nodePadX),
-      'data-truncated': s.truncated ? 'true' : 'false',
+      'data-pad-y': String(nodePadY),
+      'data-line-count': String(lines.length),
+      'data-truncated': 'false',
+    });
+    const textEl = mkSvg('text', {
+      x: gx + w / 2,
+      y: gy + (h - lines.length * lineHeight) / 2 + labelFontSize,
+      'text-anchor': 'middle',
+      class: 'smv-axis-node-label',
+    });
+    lines.forEach((line, idx) => {
+      textEl.append(mkSvg('tspan', {
+        x: gx + w / 2,
+        dy: idx === 0 ? '0' : String(lineHeight),
+      }, line));
     });
     g.append(
       mkSvg('title', {}, rawLabel),
       mkSvg('rect', { x: gx, y: gy, width: w, height: h, rx: 6, class: 'smv-axis-node-rect' }),
-      mkSvg('text', {
-        x: gx + w / 2,
-        y: gy + h / 2 + 4,
-        'text-anchor': 'middle',
-        class: 'smv-axis-node-label',
-      }, displayLabel),
+      textEl,
     );
     svg.append(g);
   }

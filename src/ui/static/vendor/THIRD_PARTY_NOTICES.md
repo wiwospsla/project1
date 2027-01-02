@@ -610,3 +610,166 @@ This project vendors the following unmodified upstream bundles locally so that e
 - **License file:** `src/core/vendor/simple-statistics/LICENSE` (`745` bytes,
   SHA-256 `63b5b6a85bc21476ebee13febd48d0a52056a695754a73aaed1ed7eafb059f29`)
 - **License:** ISC License — Copyright (c) 2014, Tom MacWright.
+
+## 36. file-type (MIT License)
+
+- **Repository:** https://github.com/sindresorhus/file-type
+- **Source tarball:** `npm pack file-type@22.4.0` (`35167` bytes,
+  SHA-256 `a7a44b2db849bf9e821c2cb49ad24cfead384d6a45c0bb649985d7139f801c3c`)
+- **Version:** `22.4.0`
+- **Vendored directory:** `src/core/vendor/file-type/` (65 files incl. runtime deps, `251887` bytes; 仅保留运行时子集)
+- **Entry file:** `src/core/vendor/file-type/source/index.js` (ESM, unmodified)
+- **Pruned note:** Removed 4 unreachable files (`node_modules/strtok3/lib/{FileTokenizer,index,NotRegularFileError,types}.js`);
+  kept all `LICENSE*` (incl. `ms/license.md`) and `package.json` files.
+- **Vendored runtime dependencies (MIT unless noted):**
+  `@tokenizer/inflate@0.6.0`, `@tokenizer/token@1.0.0`, `strtok3@10.11.0`,
+  `token-types@6.2.2`, `uint8array-extras@1.6.0`, `@borewit/text-codec@1.0.0`,
+  `ieee754@1.2.1` (BSD-3-Clause), `debug@4.4.3`, `ms@2.1.3`
+- **License file:** `src/core/vendor/file-type/license` (`1117` bytes,
+  SHA-256 `5c932d88256b4ab958f64a856fa48e8bd1f55bc1d96b8149c65689e0c61789d3`)
+- **License:** MIT License
+
+## 37. image-size (MIT License)
+
+- **Repository:** https://github.com/image-size/image-size
+- **Source tarball:** `npm pack image-size@2.4.0` (`21067` bytes,
+  SHA-256 `8c76c360f19bafaffda6d16b949401f271943eb26b5f786a52b3d324413b2e2d`)
+- **Version:** `2.4.0`
+- **Vendored directory:** `src/core/vendor/image-size/` (32 files, `46502` bytes; zero transitive dependencies; 仅保留运行时子集)
+- **Entry file:** `src/core/vendor/image-size/dist/esm/index.js` (ESM, unmodified)
+- **Pruned note:** Removed 2 unreachable files (`dist/esm/fromFile.js`, `dist/esm/types/interface.js`).
+- **License file:** `src/core/vendor/image-size/LICENSE` (`1112` bytes,
+  SHA-256 `3109783dad7527b490aabc49c3cb148573c19b41b843e70cf9388a93f3d7fccd`)
+- **License:** MIT License
+
+## 38. chardet (MIT License)
+
+- **Repository:** https://github.com/runk/node-chardet
+- **Source tarball:** `npm pack chardet@2.2.3` (`42674` bytes,
+  SHA-256 `fa8ef92a6e998ad22ffcc9f2da7ce4b23d94bf09397f25e8bb1e81eca6d4c03d`)
+- **Version:** `2.2.3`
+- **Vendored directory:** `src/core/vendor/chardet/` (12 files, `84794` bytes; zero transitive dependencies; 仅保留运行时子集)
+- **Entry file:** `src/core/vendor/chardet/lib/index.js` (CommonJS, unmodified)
+- **Pruned note:** Removed 3 unreachable files (`lib/encoding/index.js`, `lib/encoding/models/generated.js`,
+  `lib/fs/browser.js`).
+- **License file:** `src/core/vendor/chardet/LICENSE` (`1059` bytes,
+  SHA-256 `04c53d57d2262d584caa8403251095d51df02146aa4628b6c01e63753bc64b3d`)
+- **License:** MIT License
+
+## 39. iconv-lite (MIT License)
+
+- **Repository:** https://github.com/ashtuchkin/iconv-lite
+- **Source tarball:** `npm pack iconv-lite@1.1.0` (`135000` bytes,
+  SHA-256 `a36645d15505f516df1661d2a86706f4ece708a3b10406728020fde9dead6a97`)
+- **Version:** `1.1.0`
+- **Vendored directory:** `src/core/vendor/iconv-lite/` (41 files, `373687` bytes; zero transitive dependencies; 仅保留运行时子集)
+- **Entry file:** `src/core/vendor/iconv-lite/dist/lib/index-node.js` (ESM, unmodified)
+- **Pruned note:** Removed 4 unreachable web/codecs entry files (`dist/backends/web.js`,
+  `dist/lib/{codecs,index-codecs,index-web}.js`).
+- **License file:** `src/core/vendor/iconv-lite/LICENSE` (`1064` bytes,
+  SHA-256 `ac779f7314c74f232ef847ea86e714abe25cf6eeb5cc97b69451b74e2af6492d`)
+- **License:** MIT License
+
+## 40. marked (MIT License)
+
+- **Repository:** https://github.com/markedjs/marked
+- **Source tarball:** `npm pack marked@18.4.5` (`246041` bytes,
+  SHA-256 `7db5d969e99905b55ca9e87144889738676cfc248e83b59423978bcb0713c0ee`)
+- **Version:** `18.4.5`
+- **Vendored directory:** `src/core/vendor/marked/` (3 files, `80786` bytes; zero transitive dependencies)
+- **Entry file:** `src/core/vendor/marked/lib/marked.esm.js` (ESM, unmodified)
+- **License file:** `src/core/vendor/marked/LICENSE` (`2942` bytes,
+  SHA-256 `8e3a3f82f59a60958f56ca08f445647c32a4733dc7ca6c2c46f6eb898471ab9c`)
+- **License:** MIT License
+
+## 41. music-metadata (MIT License)
+
+- **Repository:** https://github.com/Borewit/music-metadata
+- **Source tarball:** `npm pack music-metadata@13.12.1` (`420298` bytes,
+  SHA-256 `6d313b5343587e62c54e61afdb2d2de14d36e7e0ad3235777fe132fd0f8d9c04`)
+- **Version:** `13.12.1`
+- **Vendored directory:** `src/core/vendor/music-metadata/` (235 files incl. runtime deps, `1342977` bytes; 仅保留运行时子集)
+- **Entry file:** `src/core/vendor/music-metadata/lib/index.js` (ESM, unmodified)
+- **Pruned note:** Removed 5 unreachable files (`lib/parsers.js`, `lib/tokens/index.js`,
+  `lib/write/core/{types,writer.browser}.js`, `node_modules/strtok3/lib/types.js`).
+- **Vendored runtime dependencies (MIT unless noted):**
+  `@borewit/text-codec@1.0.0`, `@tokenizer/token@1.0.0`, `media-typer@2.0.0`,
+  `strtok3@10.11.0`, `token-types@6.2.2`, `win-guid@0.2.1`, `ieee754@1.2.1` (BSD-3-Clause)
+- **License file:** `src/core/vendor/music-metadata/LICENSE.txt` (`1073` bytes,
+  SHA-256 `ea3650ea685874234f2693ace59917108653348a0fbe04494f8627a49d23b3c0`)
+- **License:** MIT License
+
+## 42. minisearch Node-core mirror (MIT License)
+
+- **Repository:** https://github.com/lucaong/minisearch
+- **Version:** `7.3.0` (byte-identical mirror of `src/ui/static/vendor/minisearch/minisearch.min.js`)
+- **Vendored directory:** `src/core/vendor/minisearch/` (2 files, `20384` bytes; zero transitive dependencies)
+- **Entry file:** `src/core/vendor/minisearch/minisearch.min.cjs` (UMD/CommonJS mirror for Node ESM import)
+- **License file:** `src/core/vendor/minisearch/LICENSE` (`1051` bytes,
+  SHA-256 `70d37354d6395629fb99edb28cb37a5d356ffa24a48cd02a5def5b83a300a899`)
+- **License:** MIT License
+
+## 43. sentence-splitter (MIT License)
+
+- **Repository:** https://github.com/textlint-rule/sentence-splitter
+- **Source tarball:** `npm pack sentence-splitter@5.1.1` (`44665` bytes,
+  SHA-256 `f405cb5047e6092376986c5c0c0ed46558495cd70bfa413ede15a29d23ff33ff`)
+- **Version:** `5.1.1`
+- **Vendored directory:** `src/core/vendor/sentence-splitter/` (11 files incl. runtime dep, `52271` bytes; 仅保留运行时子集)
+- **Entry file:** `src/core/vendor/sentence-splitter/module/sentence-splitter.js` (ESM, unmodified)
+- **Pruned note:** Removed 7 unreachable files (`module/index.js`, `module/parser/lang/{index,LanguageInterface}.js`,
+  4 unused `@textlint/ast-node-types` JS files; kept its `LICENSE` and `package.json`).
+- **Vendored runtime dependencies (MIT):**
+  `@textlint/ast-node-types@15.8.0` (`8219` bytes tarball,
+  SHA-256 `6d870b0c8bd28dd6f353ba8684f9b52bfbf136b42b38b1bb68708dc885377ab1`)
+- **License file:** `src/core/vendor/sentence-splitter/LICENSE` (`1047` bytes,
+  SHA-256 `d1ff68b313b5b44635a4ff21399af8bca1d949b2663ade036b2112707f5e174e`)
+- **License:** MIT License
+
+## 44. natural (MIT License)
+
+- **Repository:** https://github.com/NaturalNode/natural
+- **Source tarball:** `npm pack natural@8.2.6` (`1762176` bytes,
+  SHA-256 `05094a3b7c6750e942b943758288ca193249a96cc1105f25c4eeb35c2df60040`)
+- **Version:** `8.2.6` (仅保留运行时子集: `distance`, `tokenizers`, `stemmers/porter_stemmer`, `stemmers/stemmer`,
+  3 `normalizers`, `util/stopwords`, `util/utils`, and `underscore` Node CJS entry)
+- **Vendored directory:** `src/core/vendor/natural/` (53 files incl. runtime metadata, `221853` bytes)
+- **Pruned note:** Removed 110 unreachable files including `inflectors/`, `ngrams/`, `phonetics/`, `spellcheck/`,
+  `tfidf/`, `trie/`, unused `stemmers/` (incl. `indonesian/data/kata-dasar.json`), unused `util/stopwords_*.js`,
+  `stopwords-iso/{README.md,stopwords-iso.json}`, `underscore-umd.js`, and unreachable JS of `afinn-165*`,
+  `apparatus`, `safe-stable-stringify`, `sylvester`. All `LICENSE*` and `package.json` files retained.
+- **Entry files:** `src/core/vendor/natural/lib/natural/distance/index.js`,
+  `src/core/vendor/natural/lib/natural/tokenizers/index.js`,
+  `src/core/vendor/natural/lib/natural/stemmers/porter_stemmer.js` (CommonJS, unmodified)
+- **Vendored runtime dependencies (all MIT):**
+  `underscore@1.13.9` (SHA-256 `101094adab52668d06dd6bf220d80b9bd4bec466c8810994545919e10f6fbf91`),
+  `apparatus@0.0.10` (SHA-256 `4bc0726d881db4dadab338f7cb2eb2dc1f2b9adc682263753d851daeb80c58ee`),
+  `sylvester@0.0.21` (SHA-256 `8b97514fbb01de0f73b9104091bb79e835d227eb4c2ca88a843696b22f347022`),
+  `stopwords-iso@1.1.0` (SHA-256 `e09c4b231be8c26eba98cf22468d0c2bcc0fd564b57b5b6304537373c24d1130`),
+  `afinn-165@2.0.2` (SHA-256 `5b8d4c97091946ad27890262e8cfc3bba60399bef18100c22746f6120e23f73d`),
+  `afinn-165-financialmarketnews@3.0.0` (SHA-256 `36a2aac369849f191d11ba3c4233558ae8839d09b7f77381dc267584c2a04aa3`),
+  `safe-stable-stringify@2.5.0` (SHA-256 `acf5b4e0f8e5f0bfd9479eae41a6dd90e175d89eecd98fe1c834eab602073e91`)
+- **Excluded optional/non-NLP dependencies (documented):** DB storage drivers (`pg`, `redis`, `mongoose`,
+  `memjs`, `dotenv`, `uuid`) and `wordnet-db` (35 MB uncompressed) and multi-language sentiment JSON dumps
+  are omitted from the vendored core subset because asset import does not use DB backends, WordNet, or sentiment.
+- **License file:** `src/core/vendor/natural/LICENSE.txt` (`1109` bytes,
+  SHA-256 `eae490df676975a28de21015a355e4bc65c6d1f91fbfc2f88575bcbc68ab4864`)
+- **License:** MIT License
+
+## 45. wink-nlp & wink-eng-lite-web-model (MIT License)
+
+- **Repository:** https://github.com/winkjs/wink-nlp and https://github.com/winkjs/wink-eng-lite-web-model
+- **Source tarballs:**
+  `npm pack wink-nlp@2.4.0` (`122408` bytes,
+  SHA-256 `77346526465a53c1da47653cf7389b2aad4005d67c93973454a4b3f9bd290443`);
+  `npm pack wink-eng-lite-web-model@1.8.1` (`1028446` bytes,
+  SHA-256 `dd6b14160a6a9f6b1de6a8b07bdaaa47691b03090e1a6a6764b494b9ad71ce07`)
+- **Version:** `wink-nlp@2.4.0`, `wink-eng-lite-web-model@1.8.1` (zero additional transitive dependencies)
+- **Vendored directory:** `src/core/vendor/wink-nlp/` (82 files incl. English lite model, `4045047` bytes)
+- **Entry files:** `src/core/vendor/wink-nlp/src/wink-nlp.js` (CommonJS, unmodified),
+  `src/core/vendor/wink-nlp/node_modules/wink-eng-lite-web-model/dist/model.js` (CommonJS, unmodified)
+- **License files:** `src/core/vendor/wink-nlp/LICENSE` (`1122` bytes,
+  SHA-256 `9ceae11c087d256c7e21aa87cb99eed9cacfba226644ea870c9b38418326881a`),
+  `src/core/vendor/wink-nlp/node_modules/wink-eng-lite-web-model/LICENSE` (`1122` bytes,
+  SHA-256 `1b310883a1e5674f523f586cae719dfa2474e53ed3d95b41fc84334d724ab823`)
+- **License:** MIT License
