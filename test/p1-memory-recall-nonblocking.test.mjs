@@ -16,6 +16,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createMondstadtRpgServer } from '../src/ui/mondstadt_rpg_server.mjs';
 import { handleMemoryRecall } from '../src/ui/routes/gallery_routes.mjs';
 import { createActorCard } from '../src/core/entity_cards.mjs';
+import { shardValue } from '../src/core/kv_shard.mjs';
 import { createEmptyStudioState } from '../src/core/unified_studio_store.mjs';
 import { createRpWorldState } from '../src/core/rp_engine.mjs';
 import { createMemoryIndex, queryMemoryIndex } from '../src/core/memory_index.mjs';
@@ -26,7 +27,8 @@ import {
 } from '../src/infrastructure/memory_recall_node.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
-const ENTRY_COUNT = 4000;
+const ENTRY_COUNT = 6000;
+const BIG_KV_PADDING_BYTES = 2 * 1024 * 1024;
 
 function makeTempDirs(prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -57,14 +59,18 @@ function buildLargeTimeline(count, tag = 'bench') {
   }));
 }
 
-function seedLargeMemoryDb(dbPath, actorId, timeline) {
+function seedLargeMemoryDb(dbPath, actorId, timeline, { paddingBytes = BIG_KV_PADDING_BYTES } = {}) {
   const oc = {
     ...createActorCard({ id: actorId, name: '高负载记忆角色', archetype: '测试' }),
     independent: true,
     linkedOcId: null,
     life: { branch: 'windblume', scheduleTasks: [], timeline, log: [] },
   };
-  const st = { ...createEmptyStudioState(), actors: { [actorId]: oc } };
+  const st = {
+    ...createEmptyStudioState(),
+    actors: { [actorId]: oc },
+    __benchPadding: paddingBytes > 0 ? 'x'.repeat(paddingBytes) : '',
+  };
   const rp = createRpWorldState();
   const db = new DatabaseSync(dbPath);
   try {
@@ -72,7 +78,11 @@ function seedLargeMemoryDb(dbPath, actorId, timeline) {
       'INSERT INTO rp_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     );
     upsert.run('rp_mainline_state', JSON.stringify(rp));
-    upsert.run('unified_studio_state', JSON.stringify(st));
+    const sharded = shardValue(JSON.stringify(st), { key: 'unified_studio_state' });
+    for (const row of sharded.rows) {
+      upsert.run(row.key, row.value);
+    }
+    return { sharded: sharded.sharded, shardCount: Math.max(0, sharded.rows.length - 1) };
   } finally {
     db.close();
   }
@@ -86,17 +96,17 @@ test('memory-recall nonblocking: gallery_routes delegates indexing to worker_thr
 
   const nodeSrc = readFileSync(join(ROOT, 'src/infrastructure/memory_recall_node.mjs'), 'utf8');
   assert.ok(nodeSrc.includes("from 'node:worker_threads'"), 'controller must use worker_threads');
-  assert.equal(DEFAULT_MEMORY_RECALL_TIMEOUT_MS, 4000);
+  assert.equal(DEFAULT_MEMORY_RECALL_TIMEOUT_MS, 8000);
 });
 
-test('memory-recall nonblocking: 6 concurrent /api/health stay 200 and < 500ms with 4000 entries', async () => {
+test('memory-recall nonblocking: 6 concurrent /api/health stay 200 and < 500ms with 6000 entries & sharded 2MB KV', async () => {
   const dirs = makeTempDirs('p1-mem-nb-');
   const prevModel = process.env.P1_LOCAL_MODEL_DIR;
   const prevCache = process.env.P1_LOCAL_EMBED_CACHE_DIR;
   const prevTimeout = process.env.P1_MEMORY_RECALL_TIMEOUT_MS;
   process.env.P1_LOCAL_MODEL_DIR = dirs.noModelDir;
   process.env.P1_LOCAL_EMBED_CACHE_DIR = dirs.cacheDir;
-  // 并发压测下避免默认 4000ms 超时误触发假降级；finally 中还原，不污染其它测试或超时降级断言。
+  // 并发压测下避免 CPU 争抢误触发假降级；finally 中还原，不污染其它测试或超时降级断言。
   process.env.P1_MEMORY_RECALL_TIMEOUT_MS = '20000';
   resetMemoryRecallWorker();
 
@@ -110,7 +120,9 @@ test('memory-recall nonblocking: 6 concurrent /api/health stay 200 and < 500ms w
   try {
     const { port } = await server.start(0, '127.0.0.1');
     const base = `http://127.0.0.1:${port}`;
-    seedLargeMemoryDb(dirs.dbPath, 'oc_mem_bench', buildLargeTimeline(ENTRY_COUNT));
+    const seeded = seedLargeMemoryDb(dirs.dbPath, 'oc_mem_bench', buildLargeTimeline(ENTRY_COUNT));
+    assert.equal(seeded.sharded, true, 'unified_studio_state must be sharded in SQLite');
+    assert.ok(seeded.shardCount >= 8, `expected multiple KV shards, got ${seeded.shardCount}`);
 
     // Warm up one trivial health check so server socket/route initialization is complete.
     const warm = await fetch(`${base}/api/health`);
@@ -138,11 +150,12 @@ test('memory-recall nonblocking: 6 concurrent /api/health stay 200 and < 500ms w
     const maxHealthMs = Math.max(...healthTimes);
 
     console.log(
-      `[memory-recall-nb] entries=${ENTRY_COUNT} healthMs=[${healthTimes.join(',')}]`
+      `[memory-recall-nb] entries=${ENTRY_COUNT} shards=${seeded.shardCount} healthMs=[${healthTimes.join(',')}]`
       + ` maxHealthMs=${maxHealthMs} recallMs=${recall.ms} total=${recall.body?.total}`
-      + ` engine=${recall.body?.engine} hybrid=${recall.body?.hybrid}`
-      + ` cacheHit=${recall.body?.cache?.cacheHit} lexBuilds=${recall.body?.cache?.lexicalBuilds}`
-      + ` vecBuilds=${recall.body?.cache?.vectorBuilds}`,
+      + ` items=${recall.body?.items?.length ?? 0} engine=${recall.body?.engine} hybrid=${recall.body?.hybrid}`
+      + ` embedProvider=${recall.body?.embedProvider?.id} degraded=${recall.body?.degraded}`
+      + ` cacheHit=${recall.body?.cache?.cacheHit} dbLoads=${recall.body?.cache?.dbLoads}`
+      + ` lexBuilds=${recall.body?.cache?.lexicalBuilds} vecBuilds=${recall.body?.cache?.vectorBuilds}`,
     );
 
     assert.equal(recall.status, 200);
@@ -150,6 +163,7 @@ test('memory-recall nonblocking: 6 concurrent /api/health stay 200 and < 500ms w
     assert.equal(recall.body.engine, 'minisearch');
     assert.equal(recall.body.total, ENTRY_COUNT);
     assert.equal(recall.body.items.length, 20);
+    assert.ok(recall.body.embedProvider && typeof recall.body.embedProvider.id === 'string', 'embedProvider must be present');
     assert.equal(recall.body.hasMore, true);
     assert.equal(recall.body.nextOffset, 20);
     assert.ok(recall.ms < 10000, `memory-recall took too long: ${recall.ms}ms`);

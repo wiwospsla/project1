@@ -6,11 +6,15 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { parentPort } from 'node:worker_threads';
-import { canViewEntry } from '../core/life.mjs';
+import { isShardHeader, joinShards, shardKeyFor } from '../core/kv_shard.mjs';
+import { canViewEntry, lifeWorld, mergeTimelineEntries } from '../core/life.mjs';
 import { createMemoryIndex, queryMemoryIndex } from '../core/memory_index.mjs';
+import { createRpWorldState } from '../core/rp_engine.mjs';
+import { createEmptyStudioState } from '../core/unified_studio_store.mjs';
 import {
   embedWithProvider,
   embedWithProviderAsync,
@@ -25,18 +29,24 @@ import {
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 const MINISEARCH_VENDOR_PATH = resolve(MODULE_DIR, '../ui/static/vendor/minisearch/minisearch.min.js');
 const DEFAULT_INDEX_CACHE_LIMIT = 8;
+const DEFAULT_DB_SNAPSHOT_CACHE_LIMIT = 2;
 
 let cachedMiniSearchCtor = null;
+let cachedEmbedder = null;
+let cachedEmbedderKey = '';
 
-// Bounded LRU caches (key -> index).
+// Bounded LRU caches (key -> index / db snapshot).
 const lexicalIndexCache = new Map();
 const vectorIndexCache = new Map();
+const dbSnapshotCache = new Map();
 const cacheStats = {
   lexicalBuilds: 0,
   lexicalHits: 0,
   vectorBuilds: 0,
   vectorHits: 0,
   evictions: 0,
+  dbLoads: 0,
+  dbSnapshotHits: 0,
 };
 
 function makeError(code, message) {
@@ -44,6 +54,120 @@ function makeError(code, message) {
     code: String(code || 'MEMORY_RECALL_ERROR'),
     message: String(message || code || 'memory_recall_error'),
   };
+}
+
+function readKvRowRaw(selectKv, key) {
+  const row = selectKv.get(key);
+  return row && typeof row.value === 'string' ? row.value : null;
+}
+
+function parseKvFromStmt(selectKv, key, fallback) {
+  const raw = readKvRowRaw(selectKv, key);
+  if (raw === null) return fallback;
+  const parsed = JSON.parse(raw);
+  if (!isShardHeader(parsed)) return parsed;
+  const chunks = [];
+  for (let i = 0; i < parsed.count; i += 1) {
+    const partRaw = readKvRowRaw(selectKv, shardKeyFor(key, i));
+    if (partRaw === null) {
+      throw Object.assign(new Error(`KV shard missing: ${key}#shard:${i}`), { code: 'KV_SHARD_CORRUPT' });
+    }
+    chunks.push(partRaw);
+  }
+  const joined = joinShards(parsed, chunks);
+  if (!joined.ok) {
+    throw Object.assign(new Error(`KV shard corrupt: ${key} (${joined.code})`), { code: joined.code || 'KV_SHARD_CORRUPT' });
+  }
+  return JSON.parse(joined.rawJson);
+}
+
+function readKvHeaderFingerprint(selectKv, key) {
+  const raw = readKvRowRaw(selectKv, key);
+  if (raw === null) return '<null>';
+  try {
+    const parsed = JSON.parse(raw);
+    if (isShardHeader(parsed)) return `shard:${parsed.count}:${parsed.bytes}:${parsed.hash}`;
+  } catch {
+    // fall through to raw hash
+  }
+  return `raw:${createHash('sha256').update(raw, 'utf8').digest('hex')}`;
+}
+
+function computeRawKvFingerprint(selectKv, keys) {
+  const parts = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    parts.push(`${key}=${readKvHeaderFingerprint(selectKv, key)}`);
+  }
+  return parts.join('\n');
+}
+
+function loadEntriesFromDb(dbPath, { actorId = '', viewer = 'self', presetOverride = '' }) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const selectKv = db.prepare('SELECT value FROM rp_kv WHERE key = ?');
+    const fingerprint = computeRawKvFingerprint(selectKv, ['rp_mainline_state', 'unified_studio_state']);
+    const snapshotKey = `${dbPath}|${fingerprint}`;
+    let snapshot = lruGet(dbSnapshotCache, snapshotKey);
+    if (snapshot) {
+      cacheStats.dbSnapshotHits += 1;
+    } else {
+      const rp = parseKvFromStmt(selectKv, 'rp_mainline_state', null) || createRpWorldState();
+      const preset = presetOverride || rp.preset || 'windblume';
+      const st = parseKvFromStmt(selectKv, 'unified_studio_state', null) || createEmptyStudioState();
+      const world = lifeWorld(st, rp);
+      const actors = Object.values(world.actors || {}).filter((a) => a && a.id);
+      const byActorId = new Map();
+      const byLinkedOcId = new Map();
+      const allEntries = [];
+      for (let i = 0; i < actors.length; i += 1) {
+        const card = actors[i];
+        const merged = mergeTimelineEntries(card, preset).map((e) => ({ ...e, actorId: card.id }));
+        byActorId.set(card.id, merged);
+        if (card.linkedOcId) byLinkedOcId.set(card.linkedOcId, card.id);
+        for (let j = 0; j < merged.length; j += 1) allEntries.push(merged[j]);
+      }
+      snapshot = {
+        preset,
+        fingerprint,
+        allEntries,
+        byActorId,
+        byLinkedOcId,
+        allHash: computeEntriesHash(allEntries, preset),
+        actorHashes: new Map(),
+      };
+      lruSet(dbSnapshotCache, snapshotKey, snapshot, DEFAULT_DB_SNAPSHOT_CACHE_LIMIT);
+      cacheStats.dbLoads += 1;
+    }
+
+    let resolvedActorKey = '__all__';
+    let entries = snapshot.allEntries;
+    let contentHash = snapshot.allHash;
+    if (actorId) {
+      const targetId = snapshot.byActorId.has(actorId)
+        ? actorId
+        : (snapshot.byLinkedOcId.get(actorId) || '');
+      if (!targetId) {
+        throw Object.assign(new Error('找不到该角色'), { code: 'MEMORY_RECALL_ACTOR_NOT_FOUND' });
+      }
+      resolvedActorKey = targetId;
+      entries = snapshot.byActorId.get(targetId) || [];
+      if (!snapshot.actorHashes.has(targetId)) {
+        snapshot.actorHashes.set(targetId, computeEntriesHash(entries, snapshot.preset));
+      }
+      contentHash = snapshot.actorHashes.get(targetId);
+    }
+
+    const visibleEntries = entries.filter((e) => e && e.text && canViewEntry(e, viewer));
+    return {
+      actorKey: resolvedActorKey,
+      preset: snapshot.preset,
+      visibleEntries,
+      contentHash,
+    };
+  } finally {
+    db.close();
+  }
 }
 
 function normalizeCacheLimit(raw) {
@@ -184,17 +308,22 @@ function snapshotCacheStats(cacheHit, cacheKey) {
     vectorBuilds: cacheStats.vectorBuilds,
     vectorHits: cacheStats.vectorHits,
     evictions: cacheStats.evictions,
+    dbLoads: cacheStats.dbLoads,
+    dbSnapshotHits: cacheStats.dbSnapshotHits,
     lexicalCacheSize: lexicalIndexCache.size,
     vectorCacheSize: vectorIndexCache.size,
+    dbSnapshotCacheSize: dbSnapshotCache.size,
   };
 }
 
 async function handleRecallMessage(msg) {
   const {
+    dbPath = '',
+    actorId = '',
     actorKey = '__all__',
     entries: rawEntries = [],
     entriesHash: incomingHash = '',
-    preset = 'windblume',
+    preset: incomingPreset = 'windblume',
     viewer = 'self',
     q = '',
     branch = '',
@@ -205,8 +334,8 @@ async function handleRecallMessage(msg) {
     limit = 50,
     offset = undefined,
     page = 1,
-    maxEmbedCandidates = 120,
-    embedBudgetMs = 3000,
+    maxEmbedCandidates = 28,
+    embedBudgetMs = 6000,
     deadlineMs = undefined,
     cacheLimit: rawCacheLimit = DEFAULT_INDEX_CACHE_LIMIT,
     localEmbedderDir = '',
@@ -216,19 +345,36 @@ async function handleRecallMessage(msg) {
   } = msg || {};
 
   const cacheLimit = normalizeCacheLimit(rawCacheLimit);
-  const allEntries = Array.isArray(rawEntries) ? rawEntries : [];
-  const visibleEntries = allEntries.filter((e) => e && e.text && canViewEntry(e, viewer));
-  const contentHash = incomingHash || computeEntriesHash(allEntries, preset);
-  const actorScope = String(actorKey || '__all__');
-  const lexCacheKey = `${actorScope}|${viewer}|${preset}|${contentHash}`;
-  const MiniSearchCtor = loadMiniSearchCtor();
-
-  const effectiveEmbedBudget = Math.max(1, Math.floor(Number(embedBudgetMs) || 3000));
   const now = Date.now();
+  const effectiveEmbedBudget = Math.max(1, Math.floor(Number(embedBudgetMs) || 6000));
   const embedDeadlineMs = Number.isFinite(deadlineMs)
     ? Math.min(deadlineMs, now + effectiveEmbedBudget)
     : now + effectiveEmbedBudget;
   const remainingMs = () => Math.max(0, Math.floor(embedDeadlineMs - Date.now()));
+
+  let visibleEntries;
+  let contentHash;
+  let actorScope;
+  let preset = incomingPreset || 'windblume';
+
+  if (dbPath) {
+    const loaded = loadEntriesFromDb(dbPath, {
+      actorId,
+      viewer,
+      presetOverride: '',
+    });
+    visibleEntries = loaded.visibleEntries;
+    contentHash = loaded.contentHash;
+    actorScope = loaded.actorKey;
+    preset = loaded.preset;
+  } else {
+    const allEntries = Array.isArray(rawEntries) ? rawEntries : [];
+    visibleEntries = allEntries.filter((e) => e && e.text && canViewEntry(e, viewer));
+    contentHash = incomingHash || computeEntriesHash(allEntries, preset);
+    actorScope = String(actorKey || '__all__');
+  }
+  const lexCacheKey = `${actorScope}|${viewer}|${preset}|${contentHash}`;
+  const MiniSearchCtor = loadMiniSearchCtor();
 
   // Always reuse cached lexical index when actor + viewer + content hash match.
   const lexEntry = getOrBuildLexicalIndex(lexCacheKey, visibleEntries, MiniSearchCtor, preset, cacheLimit);
@@ -250,7 +396,17 @@ async function handleRecallMessage(msg) {
       if (localEmbedderDir) embedderOpts.vendorDir = localEmbedderDir;
       if (localModelDir) embedderOpts.modelDir = localModelDir;
       if (localEmbedCacheDir !== undefined) embedderOpts.cacheDir = localEmbedCacheDir;
-      localEmbedder = await createLocalEmbedder(embedderOpts);
+      const embKey = `${embedderOpts.vendorDir || ''}|${embedderOpts.modelDir || ''}|${String(embedderOpts.cacheDir ?? '')}`;
+      if (cachedEmbedder && cachedEmbedderKey === embKey) {
+        localEmbedder = cachedEmbedder;
+      } else {
+        localEmbedder = await createLocalEmbedder(embedderOpts);
+        if (cachedEmbedder && cachedEmbedder !== localEmbedder) {
+          try { cachedEmbedder.dispose?.(); } catch { /* ignore */ }
+        }
+        cachedEmbedder = localEmbedder;
+        cachedEmbedderKey = embKey;
+      }
     } catch (err) {
       localEmbedErr = String(err?.message || 'local_embedder_init_failed');
     }
@@ -466,11 +622,19 @@ if (parentPort) {
       if (msg?.op === 'reset_cache') {
         lexicalIndexCache.clear();
         vectorIndexCache.clear();
+        dbSnapshotCache.clear();
         cacheStats.lexicalBuilds = 0;
         cacheStats.lexicalHits = 0;
         cacheStats.vectorBuilds = 0;
         cacheStats.vectorHits = 0;
         cacheStats.evictions = 0;
+        cacheStats.dbLoads = 0;
+        cacheStats.dbSnapshotHits = 0;
+        if (cachedEmbedder) {
+          try { cachedEmbedder.dispose?.(); } catch { /* ignore */ }
+        }
+        cachedEmbedder = null;
+        cachedEmbedderKey = '';
         resetLocalEmbedderCache();
         parentPort.postMessage({ id, result: { ok: true } });
         return;

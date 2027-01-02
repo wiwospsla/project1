@@ -11,7 +11,7 @@ import { canViewEntry } from '../core/life.mjs';
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_MEMORY_RECALL_WORKER_PATH = resolve(MODULE_DIR, 'memory_recall_worker.mjs');
-export const DEFAULT_MEMORY_RECALL_TIMEOUT_MS = 4000;
+export const DEFAULT_MEMORY_RECALL_TIMEOUT_MS = 8000;
 export const DEFAULT_MEMORY_RECALL_CACHE_LIMIT = 8;
 export const FALLBACK_LEXICAL_SCAN_CAP = 500;
 
@@ -323,6 +323,7 @@ export function createMemoryRecallWorker({
         deadlineMs,
       }, effectiveTimeoutMs);
     } catch (err) {
+      if (err?.code === 'MEMORY_RECALL_ACTOR_NOT_FOUND') throw err;
       const isTimeout = err?.code === 'MEMORY_RECALL_TIMEOUT';
       const reason = isTimeout
         ? 'memory_recall_timeout'

@@ -46,14 +46,27 @@ const STORY_PLUGIN_ID = 'core_story_workbench';
 const text = (v,n=2000) => typeof v === 'string' ? v.trim().slice(0,n) : '';
 const clamp = (v,min,max,fallback) => Number.isFinite(v) ? Math.max(min,Math.min(max,v)) : fallback;
 const MAX_TIMELINE_LIMIT = 200;
-const DEFAULT_MEMORY_EMBED_CANDIDATES = 120;
+const DEFAULT_MEMORY_EMBED_CANDIDATES = 28;
 const MAX_MEMORY_EMBED_CANDIDATES = 200;
-const DEFAULT_MEMORY_EMBED_BUDGET_MS = 3000;
+const DEFAULT_MEMORY_EMBED_BUDGET_MS = 6000;
 
 function resolvePositiveInt(raw, fallback, max = Infinity) {
   const n = Number(raw);
   if (!Number.isSafeInteger(n) || n <= 0) return fallback;
   return Math.min(n, max);
+}
+
+function resolveDbPathFromCtx(ctx) {
+  if (typeof ctx?.dbPath === 'string' && ctx.dbPath && ctx.dbPath !== ':memory:') {
+    return ctx.dbPath;
+  }
+  try {
+    const loc = ctx?.db && typeof ctx.db.location === 'function' ? ctx.db.location() : '';
+    if (typeof loc === 'string' && loc && loc !== ':memory:') return loc;
+  } catch {
+    return '';
+  }
+  return '';
 }
 
 function formatSafeRecallError(err) {
@@ -109,26 +122,6 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
     offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : undefined;
     page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1;
 
-    const rp = ctx.getKv('rp_mainline_state') || createRpWorldState();
-    const preset = rp.preset || 'windblume';
-    const st = ctx.getKv('unified_studio_state') || createEmptyStudioState();
-    const world = lifeWorld(st, rp);
-    const actors = Object.values(world.actors || {}).filter((a) => a && a.id);
-
-    let entries = [];
-    let resolvedActorKey = '__all__';
-    if (actorId) {
-      const card = actors.find((a) => a.id === actorId || a.linkedOcId === actorId);
-      if (!card) return fail('ACTOR_NOT_FOUND', '找不到该角色', 404);
-      resolvedActorKey = card.id;
-      entries = mergeTimelineEntries(card, preset).map((e) => ({ ...e, actorId: card.id }));
-    } else {
-      for (const card of actors) {
-        const merged = mergeTimelineEntries(card, preset);
-        for (const e of merged) entries.push({ ...e, actorId: card.id });
-      }
-    }
-
     const maxEmbedCandidates = resolvePositiveInt(
       ctx?.memoryEmbedCandidates ?? process.env.P1_MEMORY_EMBED_CANDIDATES,
       DEFAULT_MEMORY_EMBED_CANDIDATES,
@@ -142,8 +135,34 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
     const recallTimeoutMs = resolveMemoryRecallTimeoutMs(ctx?.memoryRecallTimeoutMs);
     const cacheLimit = resolveMemoryRecallCacheLimit(ctx?.memoryRecallCacheLimit ?? DEFAULT_MEMORY_RECALL_CACHE_LIMIT);
     const worker = ctx?.memoryRecallWorker || getSharedMemoryRecallWorker();
-    visibleEntries = entries.filter((e) => e && e.text && canViewEntry(e, viewer));
-    const entriesHash = computeMemoryEntriesHash(visibleEntries, preset);
+    const dbPath = resolveDbPathFromCtx(ctx);
+
+    let resolvedActorKey = actorId || '__all__';
+    let preset = 'windblume';
+    let entriesHash = '';
+    if (!dbPath) {
+      // Fallback for in-memory/mock ctx without a file-backed SQLite path (e.g. unit test stubs).
+      const rp = ctx.getKv('rp_mainline_state') || createRpWorldState();
+      preset = rp.preset || 'windblume';
+      const st = ctx.getKv('unified_studio_state') || createEmptyStudioState();
+      const world = lifeWorld(st, rp);
+      const actors = Object.values(world.actors || {}).filter((a) => a && a.id);
+
+      let entries = [];
+      if (actorId) {
+        const card = actors.find((a) => a.id === actorId || a.linkedOcId === actorId);
+        if (!card) return fail('ACTOR_NOT_FOUND', '找不到该角色', 404);
+        resolvedActorKey = card.id;
+        entries = mergeTimelineEntries(card, preset).map((e) => ({ ...e, actorId: card.id }));
+      } else {
+        for (const card of actors) {
+          const merged = mergeTimelineEntries(card, preset);
+          for (const e of merged) entries.push({ ...e, actorId: card.id });
+        }
+      }
+      visibleEntries = entries.filter((e) => e && e.text && canViewEntry(e, viewer));
+      entriesHash = computeMemoryEntriesHash(visibleEntries, preset);
+    }
 
     // Probe injected localEmbedder (e.g. unit test stubs) with timeout/budget so fake
     // embedders cannot cross the worker boundary and neither sync throws nor rejections escape.
@@ -169,30 +188,55 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
       }
     }
 
-    const result = await worker.recall({
-      actorKey: resolvedActorKey,
-      entries: visibleEntries,
-      entriesHash,
-      preset,
-      viewer,
-      query: q,
-      q,
-      branch,
-      witness,
-      kind,
-      excludeKinds,
-      order,
-      limit,
-      offset,
-      page,
-      maxEmbedCandidates,
-      embedBudgetMs,
-      cacheLimit,
-      localEmbedderDir: ctx?.localEmbedderDir || '',
-      localModelDir: ctx?.localModelDir || '',
-      localEmbedCacheDir: ctx?.localEmbedCacheDir,
-      disableLocalEmbed: Boolean(forceLocalEmbedFallbackReason),
-    }, {
+    const workerPayload = dbPath
+      ? {
+        dbPath,
+        actorId,
+        viewer,
+        query: q,
+        q,
+        branch,
+        witness,
+        kind,
+        excludeKinds,
+        order,
+        limit,
+        offset,
+        page,
+        maxEmbedCandidates,
+        embedBudgetMs,
+        cacheLimit,
+        localEmbedderDir: ctx?.localEmbedderDir || '',
+        localModelDir: ctx?.localModelDir || '',
+        localEmbedCacheDir: ctx?.localEmbedCacheDir,
+        disableLocalEmbed: Boolean(forceLocalEmbedFallbackReason),
+      }
+      : {
+        actorKey: resolvedActorKey,
+        entries: visibleEntries,
+        entriesHash,
+        preset,
+        viewer,
+        query: q,
+        q,
+        branch,
+        witness,
+        kind,
+        excludeKinds,
+        order,
+        limit,
+        offset,
+        page,
+        maxEmbedCandidates,
+        embedBudgetMs,
+        cacheLimit,
+        localEmbedderDir: ctx?.localEmbedderDir || '',
+        localModelDir: ctx?.localModelDir || '',
+        localEmbedCacheDir: ctx?.localEmbedCacheDir,
+        disableLocalEmbed: Boolean(forceLocalEmbedFallbackReason),
+      };
+
+    const result = await worker.recall(workerPayload, {
       timeoutMs: recallTimeoutMs,
       cacheLimit,
     });
@@ -229,6 +273,9 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
       },
     });
   } catch (err) {
+    if (err?.code === 'MEMORY_RECALL_ACTOR_NOT_FOUND') {
+      return fail('ACTOR_NOT_FOUND', '找不到该角色', 404);
+    }
     const safeReason = formatSafeRecallError(err).slice(0, 120);
     console.error(`[memory-recall] degraded fallback: ${safeReason}`);
     const fallback = buildDegradedMemoryRecallResult(visibleEntries, {
