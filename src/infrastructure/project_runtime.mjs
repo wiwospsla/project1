@@ -1,10 +1,15 @@
+import { shardKeyPrefix } from '../core/kv_shard.mjs';
+
 // Keep the existing active KV layout. Move inactive rows inside the same SQLite transaction as project selection.
 export function createProjectRuntime(db, domains) {
   const keys = [...domains].filter(k=>k!=='rp_projects_index');
   keys.push('rp_run_epoch','rp_undo_stack','rp_undo_revision','unified_studio_history',
     'life_revision_range','life_clock','rm_database_meta');
+  const shardPatterns = keys.map(k => `${shardKeyPrefix(k)}*`);
+  const shardFilter = shardPatterns.map(() => 'key GLOB ?').join(' OR ');
   const filter = `key IN (${keys.map(()=>'?').join(',')}) OR key GLOB 'rp_frame_[0-9]*'`
-    + ` OR key GLOB 'rp_quicksave_[0-9]*' OR key GLOB '*#shard:*'`;
+    + ` OR key GLOB 'rp_quicksave_[0-9]*'${shardFilter ? ` OR ${shardFilter}` : ''}`;
+  const filterParams = [...keys, ...shardPatterns];
   db.exec(`CREATE TABLE IF NOT EXISTS project_runtime_v1(
     project TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(project,key))`);
   const park=db.prepare(`INSERT INTO project_runtime_v1 SELECT ?,key,value FROM rp_kv WHERE ${filter}`);
@@ -18,8 +23,8 @@ export function createProjectRuntime(db, domains) {
     },
     switchTo(from,to) {
       if(from===to)return;
-      park.run(from,...keys);
-      clear.run(...keys);
+      park.run(from,...filterParams);
+      clear.run(...filterParams);
       restore.run(to);
       consume.run(to);
     },

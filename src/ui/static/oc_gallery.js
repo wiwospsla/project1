@@ -1,6 +1,28 @@
 import { renderStylePackPanel } from './style_pack_panel.js';
+import {
+  INSPECTOR_CONTAINER_ID,
+  ensureInspectorStyles,
+  wireInspectorEntries,
+} from './context_inspector.js';
 // 同一扇 dialog 供独立页与工作台复用。调用方在事件返回时立即检查 open。
+function ensureUniqueInspector(doc = document) {
+  if (!doc || typeof doc.getElementById !== 'function') return null;
+  let node = doc.getElementById(INSPECTOR_CONTAINER_ID);
+  if (!node && typeof doc.createElement === 'function') {
+    node = doc.createElement('aside');
+    node.id = INSPECTOR_CONTAINER_ID;
+    node.hidden = true;
+    node.setAttribute('aria-label', '统一检视器');
+    doc.body?.append(node);
+  }
+  return node;
+}
 function mountGallery() {
+  try {
+    ensureInspectorStyles(document);
+    ensureUniqueInspector(document);
+  } catch { /* ignore */ }
+  wireInspectorEntries(document);
   if (document.getElementById('oc-gallery')) return;
   const standalone = document.body.classList.contains('oc-page');
   const el = (tag, cls = '', text = '') => {

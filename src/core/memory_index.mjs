@@ -1,4 +1,10 @@
 import { canViewEntry, mergeTimelineEntries } from './life.mjs';
+import { EMBED_DIM, embedText } from './vector_embed.mjs';
+import * as defaultOrama from './vendor/orama/index.js';
+
+export const RRF_K = 60;
+const VECTOR_SIMILARITY_FLOOR = 0.2;
+const VECTOR_SEARCH_CAP = 50;
 
 const DEFAULT_FIELDS = ['text', 'kind', 'sceneName', 'branch', 'witness', 'tagsText'];
 const DEFAULT_BOOST = Object.freeze({
@@ -132,6 +138,48 @@ function buildFallbackScores(docs, query) {
   return scores;
 }
 
+function resolveOramaApi(options) {
+  if (options.orama === false || options.Orama === false || options.disableVector === true) {
+    return null;
+  }
+  const candidate = options.Orama || options.orama || defaultOrama;
+  if (!candidate || typeof candidate.create !== 'function') return null;
+  if (typeof candidate.insertMultiple !== 'function' && typeof candidate.insert !== 'function') {
+    return null;
+  }
+  if (typeof candidate.searchVector !== 'function') return null;
+  return candidate;
+}
+
+function buildVectorIndex(docs, oramaApi, embedFn, dim) {
+  if (!oramaApi || !docs.length) return null;
+  try {
+    const db = oramaApi.create({
+      schema: {
+        id: 'string',
+        vec: `vector[${dim}]`,
+      },
+    });
+    if (!db || typeof db.then === 'function') return null;
+    const vecDocs = docs.map((doc) => ({
+      id: doc.id,
+      vec: embedFn(docHaystack(doc)),
+    }));
+    if (typeof oramaApi.insertMultiple === 'function') {
+      const res = oramaApi.insertMultiple(db, vecDocs);
+      if (res && typeof res.then === 'function') return null;
+    } else {
+      for (const vd of vecDocs) {
+        const res = oramaApi.insert(db, vd);
+        if (res && typeof res.then === 'function') return null;
+      }
+    }
+    return { db, api: oramaApi, embed: embedFn, dim };
+  } catch {
+    return null;
+  }
+}
+
 export function createMemoryIndex(actorOrEntries, options = {}) {
   const entries = toEntries(actorOrEntries, options.preset);
   const MiniSearchCtor = typeof options.MiniSearch === 'function' ? options.MiniSearch : null;
@@ -174,6 +222,17 @@ export function createMemoryIndex(actorOrEntries, options = {}) {
     }
   }
 
+  const embedFn = typeof options.embed === 'function' ? options.embed : embedText;
+  const embedDim = Number.isSafeInteger(options.embedDim) && options.embedDim > 0
+    ? options.embedDim
+    : EMBED_DIM;
+  const oramaApi = resolveOramaApi(options);
+  const vectorIndex = buildVectorIndex(docs, oramaApi, embedFn, embedDim);
+  const vectorSimilarity = typeof options.vectorSimilarity === 'number' && Number.isFinite(options.vectorSimilarity)
+    ? options.vectorSimilarity
+    : VECTOR_SIMILARITY_FLOOR;
+  const rrfK = Number.isFinite(options.rrfK) && options.rrfK > 0 ? options.rrfK : RRF_K;
+
   return {
     engine,
     size: rows.length,
@@ -181,7 +240,49 @@ export function createMemoryIndex(actorOrEntries, options = {}) {
     docs,
     byId,
     mini,
+    vectorIndex,
+    vectorEngine: vectorIndex ? 'orama' : null,
+    vectorSimilarity,
+    rrfK,
   };
+}
+
+function runVectorSearch(index, qRaw, visibleById, options) {
+  const vIdx = index?.vectorIndex;
+  if (!vIdx || !qRaw) return { ok: false, hits: [] };
+  try {
+    const qVec = vIdx.embed(qRaw.toLowerCase());
+    if (!Array.isArray(qVec) || qVec.length !== vIdx.dim) return { ok: false, hits: [] };
+    let hasNonZero = false;
+    for (let i = 0; i < qVec.length; i += 1) {
+      if (qVec[i] !== 0) {
+        hasNonZero = true;
+        break;
+      }
+    }
+    if (!hasNonZero) return { ok: true, hits: [] };
+    const similarity = typeof options.vectorSimilarity === 'number' && Number.isFinite(options.vectorSimilarity)
+      ? options.vectorSimilarity
+      : (typeof index.vectorSimilarity === 'number' ? index.vectorSimilarity : VECTOR_SIMILARITY_FLOOR);
+    const searchLimit = Math.min(Math.max(index.size, 1), VECTOR_SEARCH_CAP);
+    const res = vIdx.api.searchVector(vIdx.db, {
+      vector: { value: qVec, property: 'vec' },
+      similarity,
+      limit: searchLimit,
+      includeVectors: true,
+    });
+    if (!res || typeof res.then === 'function' || !Array.isArray(res.hits)) {
+      return { ok: false, hits: [] };
+    }
+    const hits = [];
+    for (const hit of res.hits) {
+      if (!hit || !visibleById.has(hit.id)) continue;
+      hits.push({ id: hit.id, score: Number(hit.score) || 0 });
+    }
+    return { ok: true, hits };
+  } catch {
+    return { ok: false, hits: [] };
+  }
 }
 
 export function queryMemoryIndex(index, options = {}) {
@@ -215,6 +316,11 @@ export function queryMemoryIndex(index, options = {}) {
     const nextOffset = offset + items.length < total ? offset + items.length : null;
     return {
       engine: index.engine,
+      hybrid: false,
+      routes: {
+        lexical: { engine: index.engine, hits: 0 },
+        vector: { engine: index.vectorEngine || null, hits: 0 },
+      },
       items,
       total,
       offset,
@@ -228,6 +334,7 @@ export function queryMemoryIndex(index, options = {}) {
 
   const visibleById = new Map(visibleRows.map((row) => [row.doc.id, row]));
   const scoreMap = new Map();
+  const lexicalRanked = [];
 
   if (index.mini) {
     const hits = index.mini.search(qRaw, {
@@ -238,20 +345,27 @@ export function queryMemoryIndex(index, options = {}) {
     });
     for (const hit of hits) {
       if (!visibleById.has(hit.id)) continue;
+      const sc = Number(hit.score) || 0;
       const prev = scoreMap.get(hit.id) || 0;
-      scoreMap.set(hit.id, Math.max(prev, Number(hit.score) || 0));
+      scoreMap.set(hit.id, Math.max(prev, sc));
     }
+    for (const [id, score] of scoreMap.entries()) {
+      lexicalRanked.push({ id, score });
+    }
+    lexicalRanked.sort((a, b) => b.score - a.score);
   }
 
   const visibleDocs = visibleRows.map((row) => row.doc);
   const fallbackScores = buildFallbackScores(visibleDocs, qRaw);
 
   // Guarantee exact substring hits from queryLifeTimeline are always recalled as a subset.
+  const exactIds = new Set();
   for (const row of visibleRows) {
     const hay = docHaystack(row.doc);
     const exactHit = hay.includes(qLower);
     const fbScore = fallbackScores.get(row.doc.id) || 0;
     const miniScore = scoreMap.get(row.doc.id);
+    if (exactHit) exactIds.add(row.doc.id);
     if (miniScore !== undefined) {
       if (exactHit) scoreMap.set(row.doc.id, miniScore + fbScore + 5);
     } else if (exactHit || (!index.mini && fbScore > 0)) {
@@ -259,12 +373,43 @@ export function queryMemoryIndex(index, options = {}) {
     }
   }
 
+  const vectorRes = runVectorSearch(index, qRaw, visibleById, options);
+  const vectorHits = vectorRes.ok ? vectorRes.hits : [];
+  const lexicalEngine = index.mini ? 'minisearch' : 'fallback';
+  const useHybrid = Boolean(index.mini && vectorRes.ok && options.hybrid !== false);
+
   const ranked = [];
-  for (const [id, score] of scoreMap.entries()) {
-    const row = visibleById.get(id);
-    if (row) ranked.push({ row, score });
+  if (useHybrid) {
+    const k = Number.isFinite(options.rrfK) && options.rrfK > 0
+      ? options.rrfK
+      : (Number.isFinite(index.rrfK) && index.rrfK > 0 ? index.rrfK : RRF_K);
+    const fused = new Map();
+    const lexList = [];
+    for (const [id, score] of scoreMap.entries()) {
+      lexList.push({ id, score, order: visibleById.get(id)?.order ?? 0 });
+    }
+    lexList.sort((a, b) => (b.score - a.score) || (b.order - a.order));
+    for (let i = 0; i < lexList.length; i += 1) {
+      const id = lexList[i].id;
+      const bonus = exactIds.has(id) ? 1 / (k + 1) : 0;
+      fused.set(id, (fused.get(id) || 0) + 1 / (k + i + 1) + bonus);
+    }
+    for (let i = 0; i < vectorHits.length; i += 1) {
+      const id = vectorHits[i].id;
+      fused.set(id, (fused.get(id) || 0) + 1 / (k + i + 1));
+    }
+    for (const [id, score] of fused.entries()) {
+      const row = visibleById.get(id);
+      if (row) ranked.push({ row, score });
+    }
+    ranked.sort((a, b) => (b.score - a.score) || (b.row.order - a.row.order));
+  } else {
+    for (const [id, score] of scoreMap.entries()) {
+      const row = visibleById.get(id);
+      if (row) ranked.push({ row, score });
+    }
+    ranked.sort((a, b) => (b.score - a.score) || (b.row.order - a.row.order));
   }
-  ranked.sort((a, b) => (b.score - a.score) || (b.row.order - a.row.order));
 
   const total = ranked.length;
   const pageSlice = ranked.slice(offset, offset + limit);
@@ -274,6 +419,11 @@ export function queryMemoryIndex(index, options = {}) {
   const nextOffset = offset + items.length < total ? offset + items.length : null;
   return {
     engine: index.engine,
+    hybrid: useHybrid,
+    routes: {
+      lexical: { engine: lexicalEngine, hits: index.mini ? lexicalRanked.length : scoreMap.size },
+      vector: { engine: vectorRes.ok ? 'orama' : null, hits: vectorHits.length },
+    },
     items,
     total,
     offset,

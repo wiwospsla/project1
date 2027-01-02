@@ -213,3 +213,39 @@ This project vendors the following unmodified upstream bundles locally so that e
 - **License summary:** Apache License, Version 2.0 — Copyright (c) TheaterJS Oy / Aria Minaei and Theatre.js contributors.
   Licensed under the Apache License, Version 2.0 (see `LICENSE` in each package directory for full terms and conditions).
   Provided on an "AS IS" basis without warranties or conditions of any kind.
+
+## 12. @orama/orama (Apache License 2.0)
+
+- **Repository:** https://github.com/oramasearch/orama
+- **Source tarball:** `https://registry.npmjs.org/@orama/orama/-/orama-3.1.18.tgz` (`206889` bytes,
+  SHA-256 `9a7e80dee8333703ee6fa76b2ad5236f43c72e0de00caea8227c02962dd670ff`)
+- **Version:** `3.1.18`
+- **Vendored directory:** `src/core/vendor/orama/` (47 unmodified ESM `.js` files from `dist/esm/`, total `228992` bytes, plus
+  `package.json` `4905` bytes)
+- **Entry file:** `src/core/vendor/orama/index.js` (`814` bytes)
+- **License file:** `src/core/vendor/orama/LICENSE.md` (`556` bytes,
+  SHA-256 `c6a43f1d2439f7e79a586a66cbae73692f560bb6702be755175a590fdc216de3`)
+- **License summary:** Apache License, Version 2.0 — Copyright 2023 OramaSearch Inc.
+  Licensed under the Apache License, Version 2.0 (see `LICENSE.md` for full terms and conditions).
+  Provided on an "AS IS" basis without warranties or conditions of any kind.
+
+## 13. fast-json-patch (MIT License)
+
+- **Repository:** https://github.com/Starcounter-Jack/JSON-Patch
+- **Source tarball:** `https://registry.npmjs.org/fast-json-patch/-/fast-json-patch-3.2.1.tgz` (`34244` bytes,
+  SHA-256 `c7cdd885c46aa7373526d968c995ffda046e556f63f2baeeeb602518f9b59f8b`)
+- **Version:** `3.2.1`
+- **Vendored directory:** `src/core/vendor/fast-json-patch/` (ESM distribution: `index.js` + `module/*.js` + `package.json`
+  with `"type": "module"`; relative `.mjs` import specifiers updated to `.js` only so repo-wide `.mjs` static checks ignore vendor code)
+- **Files (size / SHA-256):**
+  - `package.json` — `103` bytes — `9b19280292bc2b489a9036add450c1af3bcc127992cfa5240e5519bcea560a24`
+  - `index.js` — `749` bytes — `7f77d51e0bc67e4c5fc40e4c4f2eb6dffc610254a26b1bdcecce98f04f3a4464`
+  - `module/core.js` — `22504` bytes — `b23db657a9ef4a75984422b41651a48a8b45cb7004905cb1b8f75579712ed2e3`
+  - `module/duplex.js` — `6292` bytes — `2c2d4b72794f3659b4f40b41e9743ab464475bfa07cbaf248728291c8f1c681f`
+  - `module/helpers.js` — `5360` bytes — `ecdf1d09455f5c6e8e753404be28df2363a0cfa74813de9551a657f812718887`
+- **License file:** `src/core/vendor/fast-json-patch/LICENSE.txt` (`1089` bytes,
+  SHA-256 `26593d78926902a82eb9bc7e40d1811fc381055f23516b92fe48ca8399bf02df`)
+- **License summary:** MIT License — Copyright (c) 2013, 2014, 2020 Joachim Wester.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.

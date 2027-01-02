@@ -210,3 +210,19 @@ test('all changed/new files respect 140-column line limit', () => {
     }
   }
 });
+
+test('pages_shell.js uses existing /api/assets/audit endpoint instead of /api/assets', () => {
+  const shellJs = readFileSync(resolve(STATIC, 'pages_shell.js'), 'utf8');
+  assert.equal(shellJs.includes("'/api/assets'"), false, 'pages_shell.js must not call nonexistent /api/assets');
+  assert.equal(shellJs.includes('"/api/assets"'), false, 'pages_shell.js must not call nonexistent /api/assets');
+  assert.equal(shellJs.includes("'/api/assets/audit'"), true, 'pages_shell.js must call /api/assets/audit');
+});
+
+test('oc_gallery.js imports INSPECTOR_CONTAINER_ID and mounts shared #ctx-inspector', () => {
+  const ocJs = readFileSync(resolve(STATIC, 'oc_gallery.js'), 'utf8');
+  assert.match(ocJs, /import\s+\{[\s\S]*INSPECTOR_CONTAINER_ID[\s\S]*\}\s+from\s+['"]\.\/context_inspector\.js['"]/);
+  assert.equal(ocJs.includes('ensureInspectorStyles'), true);
+  assert.equal(ocJs.includes('wireInspectorEntries'), true);
+  assert.match(ocJs, /getElementById\(\s*INSPECTOR_CONTAINER_ID\s*\)/);
+  assert.match(ocJs, /\.id\s*=\s*INSPECTOR_CONTAINER_ID\b/);
+});

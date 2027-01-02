@@ -79,23 +79,30 @@ async function bootAssets(host) {
     setStatus('正在读取素材与备份状态…');
     try {
       const [assetsResp, backupResp] = await Promise.all([
-        getJson('/api/assets'),
+        getJson('/api/assets/audit'),
         getJson('/api/ops/full-backups'),
       ]);
-      const items = Array.isArray(assetsResp.data?.assets)
-        ? assetsResp.data.assets
-        : (Array.isArray(assetsResp.data?.list) ? assetsResp.data.list : []);
+      const items = Array.isArray(assetsResp.data?.index)
+        ? assetsResp.data.index
+        : [
+          ...(Array.isArray(assetsResp.data?.referenced) ? assetsResp.data.referenced : []),
+          ...(Array.isArray(assetsResp.data?.orphans) ? assetsResp.data.orphans : []),
+        ];
+      const totalCount = Number.isFinite(assetsResp.data?.totalCount) ? assetsResp.data.totalCount : items.length;
+      const orphanCount = Number.isFinite(assetsResp.data?.orphanCount)
+        ? assetsResp.data.orphanCount
+        : (Array.isArray(assetsResp.data?.orphans) ? assetsResp.data.orphans.length : 0);
       const backups = Array.isArray(backupResp.data?.backups) ? backupResp.data.backups : [];
-      if (!items.length && !backups.length) {
+      if (!totalCount && !backups.length) {
         setStatus('当前暂无素材或备份记录');
         showEmpty(host, '尚无已登记的素材或备份快照，可前往导出与发布或打开制作助手。', '/publish', '前往导出与发布');
         return;
       }
-      setStatus(`素材 ${items.length} 项 · 本机备份 ${backups.length} 份`);
+      setStatus(`素材 ${totalCount} 项（待清理 ${orphanCount}）· 本机备份 ${backups.length} 份`);
       const list = el('div', { class: 'p1-page-list' });
       list.append(el('div', { class: 'p1-page-item' },
         el('strong', {}, '已登记素材'),
-        el('p', { class: 'p1-page-muted' }, `共 ${items.length} 项`),
+        el('p', { class: 'p1-page-muted' }, `共 ${totalCount} 项 · 孤立 ${orphanCount} 项`),
         el('a', { class: 'p1-page-btn', href: '/publish' }, '打开导出与发布'),
       ));
       list.append(el('div', { class: 'p1-page-item' },

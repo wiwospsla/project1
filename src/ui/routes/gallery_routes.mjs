@@ -113,6 +113,11 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
     viewer,
     q,
     ...result,
+    hybrid: Boolean(result.hybrid),
+    routes: result.routes || {
+      lexical: { engine: result.engine, hits: 0 },
+      vector: { engine: null, hits: 0 },
+    },
   });
 }
 
