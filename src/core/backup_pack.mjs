@@ -234,7 +234,7 @@ function normalizeEntryRelPath(rawPath) {
   return { ok: true, relPath: stripped, packPath: `entries/${stripped}`, parts: check.parts };
 }
 
-function isAllowedPublicPackPath(packPath) {
+export function isAllowedPublicPackPath(packPath) {
   if (typeof packPath !== 'string' || !packPath) return false;
   if (PUBLIC_PACK_ALLOWED_ROOT_FILES.includes(packPath)) return true;
   if (PUBLIC_PACK_ALLOWED_EXACT_ENTRIES.includes(packPath)) return true;
@@ -246,7 +246,7 @@ function isAllowedPublicPackPath(packPath) {
   return false;
 }
 
-function isAllowedTypedPackPath(typed, packPath) {
+export function isAllowedTypedPackPath(typed, packPath) {
   if (typeof packPath !== 'string' || !packPath) return false;
   if (PUBLIC_PACK_ALLOWED_ROOT_FILES.includes(packPath)) return true;
   for (const prefix of typed.allowedPrefixes) {
@@ -255,6 +255,14 @@ function isAllowedTypedPackPath(typed, packPath) {
     }
   }
   return false;
+}
+
+export function validatePackEntryPath(kind, rawPath) {
+  const pCheck = normalizeEntryRelPath(rawPath);
+  if (!pCheck.ok) return pCheck;
+  const kCheck = validateKindRule(kind, pCheck.relPath);
+  if (!kCheck.ok) return { ...kCheck, path: pCheck.packPath, relPath: pCheck.relPath };
+  return pCheck;
 }
 
 function validateKindRule(kind, relPath) {

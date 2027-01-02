@@ -37,6 +37,8 @@ export const STATIC_ASSETS = new Map([
   ['/story-map', ['mondstadt_rpg.html', 'text/html']],
   ['/life', ['life_page.html', 'text/html']],
   ['/assets', ['assets_page.html', 'text/html']],
+  ['/import', ['import_wizard.html', 'text/html']],
+  ['/import_wizard.js', ['import_wizard.js', 'application/javascript']],
   ['/style', ['style_page.html', 'text/html']],
   ['/assistant', ['assistant_page.html', 'text/html']],
   ['/publish', ['mondstadt_rpg.html', 'text/html']],

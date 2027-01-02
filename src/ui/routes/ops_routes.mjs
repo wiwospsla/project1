@@ -1,5 +1,6 @@
+import { mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { checkpointSqlite, backupSqlite, listSqliteBackups } from '../../infrastructure/sqlite_ops.mjs';
@@ -24,9 +25,12 @@ import {
   unpackZip,
   validatePackKind,
 } from '../../core/backup_pack.mjs';
+import { applyPackImport, planPackImport } from '../../core/pack_import.mjs';
+import { planBigRowRewrite } from '../../core/kv_compact.mjs';
 import { evaluateModuleGate } from '../../core/module_runtime.mjs';
 
 const MAX_PORTABLE_UPLOAD_BYTES = 34 * 1024 * 1024;
+const DEFAULT_PACK_IMPORTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../../artifacts/pack-imports');
 const FFLATE_VENDOR_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '../static/vendor/fflate/fflate.min.js');
 let cachedFflate = null;
 
@@ -113,6 +117,96 @@ function statusForBackupError(code) {
   if (code === 'PORTABLE_TOO_LARGE') return 413;
   if (code === 'FULL_BACKUP_FAILED' || code === 'SQLITE_BACKUP_FAILED' || code === 'RESTORE_FAILED') return 500;
   return 400;
+}
+
+function decodeBytesByPath(rawMap) {
+  if (!rawMap || typeof rawMap !== 'object') return {};
+  const out = {};
+  for (const [k, v] of Object.entries(rawMap)) {
+    if (typeof v === 'string') {
+      out[k] = new Uint8Array(Buffer.from(v, 'base64'));
+    } else if (v && typeof v === 'object' && typeof v.dataBase64 === 'string') {
+      out[k] = new Uint8Array(Buffer.from(v.dataBase64, 'base64'));
+    } else if (v && typeof v === 'object' && typeof v.content === 'string') {
+      out[k] = new Uint8Array(Buffer.from(v.content, 'utf8'));
+    } else if (Array.isArray(v)) {
+      out[k] = new Uint8Array(v);
+    }
+  }
+  return out;
+}
+
+function resolvePackImportsRoot(ctx) {
+  if (ctx && typeof ctx.packImportsDir === 'string' && ctx.packImportsDir.trim()) {
+    return resolve(ctx.packImportsDir.trim());
+  }
+  if (ctx && typeof ctx.backupDir === 'string' && ctx.backupDir.trim()) {
+    return resolve(dirname(ctx.backupDir.trim()), 'pack-imports');
+  }
+  return DEFAULT_PACK_IMPORTS_DIR;
+}
+
+function createFsImportStore(rootDir) {
+  const safePath = (key) => {
+    if (typeof key !== 'string' || !key.startsWith('imports/')) {
+      throw new Error('NON_ISOLATED_KEY');
+    }
+    const rel = key.slice('imports/'.length);
+    const full = resolve(rootDir, rel);
+    const rootResolved = resolve(rootDir);
+    if (!full.startsWith(`${rootResolved}\\`) && !full.startsWith(`${rootResolved}/`) && full !== rootResolved) {
+      throw new Error('PATH_TRAVERSAL');
+    }
+    return full;
+  };
+  return {
+    has(key) {
+      try {
+        statSync(safePath(key));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    get(key) {
+      try {
+        return readFileSync(safePath(key));
+      } catch {
+        return undefined;
+      }
+    },
+    set(key, val) {
+      const full = safePath(key);
+      mkdirSync(dirname(full), { recursive: true });
+      const buf = typeof val === 'string' ? Buffer.from(val, 'utf8') : Buffer.from(val);
+      writeFileSync(full, buf);
+    },
+  };
+}
+
+function listImportedFiles(rootDir, importId) {
+  const dir = resolve(rootDir, String(importId || ''));
+  const files = [];
+  const walk = (cur, prefix) => {
+    let entries;
+    try {
+      entries = readdirSync(cur, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const full = join(cur, ent.name);
+      const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) walk(full, rel);
+      else if (ent.isFile()) {
+        const st = statSync(full);
+        files.push({ path: `imports/${importId}/${rel}`, bytes: st.size });
+      }
+    }
+  };
+  walk(dir, '');
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return files;
 }
 
 // Ops/health routes. ctx: { db, backupDir, fullBackupStore, diag, healthReport, sendJson, readBody }.
@@ -735,6 +829,139 @@ export async function handleOpsRoute({ method, pathname, request, response, ctx 
         sha256: e.sha256,
         dataBase64: Buffer.from(e.bytes).toString('base64'),
       })),
+    });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/ops/pack-import/preview') {
+    let body = {};
+    try {
+      body = await readLargeJson(request);
+    } catch (err) {
+      sendJson(response, err instanceof RangeError ? 413 : 400, {
+        ok: false,
+        code: err instanceof RangeError ? 'BODY_TOO_LARGE' : 'INVALID_JSON',
+        error: '请求体无效。',
+      });
+      return true;
+    }
+    const badField = rejectClientPathFields(body);
+    if (badField) {
+      sendJson(response, 400, { ok: false, code: 'CLIENT_PATH_FORBIDDEN', error: `禁止传入路径字段：${badField}` });
+      return true;
+    }
+    let manifest = body?.manifest || null;
+    let entries = Array.isArray(body?.entries) ? body.entries : null;
+    let bytesByPath = decodeBytesByPath(body?.bytesByPath);
+    if (typeof body?.zipBase64 === 'string' && body.zipBase64.trim()) {
+      const fflate = loadFflate();
+      const rawBytes = new Uint8Array(Buffer.from(body.zipBase64, 'base64'));
+      const unpacked = unpackZip(fflate, rawBytes, body?.targetKind ? { expectedKind: body.targetKind } : {});
+      if (!unpacked.ok) {
+        sendJson(response, statusForBackupError(unpacked.code), unpacked);
+        return true;
+      }
+      manifest = unpacked.manifest;
+      entries = unpacked.entries.map((e) => ({ path: e.path, bytes: e.sizeBytes, sha256: e.sha256 }));
+      bytesByPath = Object.fromEntries(unpacked.entries.map((e) => [e.path, e.bytes]));
+    }
+    const planned = planPackImport({
+      manifest,
+      entries: entries || undefined,
+      bytesByPath,
+      targetKind: typeof body?.targetKind === 'string' && body.targetKind.trim() ? body.targetKind.trim() : undefined,
+    });
+    sendJson(response, planned.ok ? 200 : statusForBackupError(planned.code), planned);
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/ops/pack-import/apply') {
+    let body = {};
+    try {
+      body = await readLargeJson(request);
+    } catch (err) {
+      sendJson(response, err instanceof RangeError ? 413 : 400, {
+        ok: false,
+        code: err instanceof RangeError ? 'BODY_TOO_LARGE' : 'INVALID_JSON',
+        error: '请求体无效。',
+      });
+      return true;
+    }
+    const badField = rejectClientPathFields(body);
+    if (badField) {
+      sendJson(response, 400, { ok: false, code: 'CLIENT_PATH_FORBIDDEN', error: `禁止传入路径字段：${badField}` });
+      return true;
+    }
+    const rootDir = resolvePackImportsRoot(ctx);
+    const store = createFsImportStore(rootDir);
+    let bytesByPath = decodeBytesByPath(body?.bytesByPath);
+    if (typeof body?.zipBase64 === 'string' && body.zipBase64.trim()) {
+      const fflate = loadFflate();
+      const rawBytes = new Uint8Array(Buffer.from(body.zipBase64, 'base64'));
+      const unpacked = unpackZip(fflate, rawBytes, body?.plan?.kind ? { expectedKind: body.plan.kind } : {});
+      if (!unpacked.ok) {
+        sendJson(response, statusForBackupError(unpacked.code), unpacked);
+        return true;
+      }
+      bytesByPath = Object.fromEntries(unpacked.entries.map((e) => [e.path, e.bytes]));
+    }
+    const commandId = typeof body?.commandId === 'string' && body.commandId.trim()
+      ? body.commandId.trim()
+      : `cmd_${String(body?.plan?.importId || 'import')}`;
+    const applied = applyPackImport(body?.plan, { bytesByPath, store }, { commandId });
+    if (!applied.ok) {
+      sendJson(response, statusForBackupError(applied.code), applied);
+      return true;
+    }
+    const files = listImportedFiles(rootDir, applied.importId);
+    sendJson(response, 200, {
+      ...applied,
+      isolatedDir: `artifacts/pack-imports/${applied.importId}`,
+      files,
+    });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/ops/pack-import/list') {
+    const params = new URL(request.url, 'http://127.0.0.1').searchParams;
+    const importId = String(params.get('importId') || '').trim();
+    if (!/^imp_[a-zA-Z0-9_-]{4,64}$/.test(importId)) {
+      sendJson(response, 400, { ok: false, code: 'INVALID_IMPORT_ID', error: 'importId 无效。' });
+      return true;
+    }
+    const rootDir = resolvePackImportsRoot(ctx);
+    const files = listImportedFiles(rootDir, importId);
+    sendJson(response, 200, { ok: true, importId, files });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/ops/kv-compact/plan') {
+    let body = {};
+    try {
+      body = readBody ? await readBody(request, true) : {};
+    } catch {
+      body = {};
+    }
+    let rows = Array.isArray(body?.rows) ? body.rows : [];
+    if (!rows.length && db && typeof db.prepare === 'function') {
+      try {
+        rows = db.prepare('SELECT key, value FROM rp_kv').all();
+      } catch {
+        rows = [];
+      }
+    }
+    const opts = Number.isFinite(body?.threshold) ? { threshold: Number(body.threshold) } : {};
+    const planned = planBigRowRewrite(rows, opts);
+    sendJson(response, planned.ok ? 200 : 400, { ...planned, mode: 'plan-only' });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/ops/kv-compact/apply') {
+    sendJson(response, 501, {
+      ok: false,
+      code: 'PLAN_ONLY',
+      mode: 'plan-only',
+      error: '在线 rp_kv 自动重写已保持只读禁用；请先使用 /api/ops/kv-compact/plan 预演并由离线维护窗口执行。',
     });
     return true;
   }

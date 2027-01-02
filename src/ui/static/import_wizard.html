@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>包导入向导 · P1 故事工作台</title>
+  <link rel="stylesheet" href="/pages_shell.css">
+  <script type="module" src="/style_tokens_client.js"></script>
+  <script type="module" src="/import_wizard.js"></script>
+</head>
+<body class="p1-page-shell" data-page-kind="import">
+  <header class="p1-page-header">
+    <div class="p1-page-brand"><h1>.p1pack 安全导入向导</h1></div>
+    <nav class="p1-page-nav" aria-label="工作台页面">
+      <a href="/">首页</a>
+      <a href="/oc-gallery">人物馆</a>
+      <a href="/assets">素材与备份</a>
+      <a href="/import" aria-current="page">包导入</a>
+      <a href="/director">剧本分镜</a>
+    </nav>
+  </header>
+  <main class="p1-page-main">
+    <section class="p1-page-card" aria-label="导入步骤">
+      <h2>三步安全导入（只落隔离副本，不覆盖在线库）</h2>
+      <p class="p1-page-muted">
+        支持 .p1pack、.p1oc、.p1life、.p1style、.p1story、.p1board。导入前先预演校验，确认后写入独立隔离目录。
+      </p>
+      <div class="p1-page-list" id="iw-steps">
+        <div class="p1-page-item" data-step="1">
+          <strong>步骤 1 · 选择包文件</strong>
+          <p class="p1-page-muted">从本机选择一个项目包文件进行预演校验。</p>
+          <input
+            id="iw-file-input"
+            type="file"
+            accept=".p1pack,.p1oc,.p1life,.p1style,.p1story,.p1board"
+            aria-label="选择 .p1pack 包文件"
+          >
+        </div>
+        <div class="p1-page-item" data-step="2">
+          <strong>步骤 2 · 预演与校验</strong>
+          <p class="p1-page-muted">核对条目数量、总大小、校验和与隐私安全规则。</p>
+          <button type="button" id="iw-preview-btn" class="p1-page-btn primary">开始预览</button>
+        </div>
+        <div class="p1-page-item" data-step="3">
+          <strong>步骤 3 · 确认落隔离副本</strong>
+          <p class="p1-page-muted">写入 imports/&lt;importId&gt;/ 独立副本，绝不修改在线 rp_kv。</p>
+          <button type="button" id="iw-apply-btn" class="p1-page-btn" disabled>确认导入到隔离副本</button>
+        </div>
+      </div>
+      <p id="iw-status" class="p1-page-status" role="status">请选择包文件开始导入向导。</p>
+    </section>
+
+    <section class="p1-page-card" aria-label="向导结果">
+      <h2>预览与回执</h2>
+      <div id="iw-panel" class="p1-page-empty">
+        <p>尚未选择任何包文件。点击下方按钮选择文件，或前往素材与备份页查看本机备份。</p>
+        <div class="p1-page-actions">
+          <button type="button" id="iw-empty-pick" class="p1-page-btn primary">选择包文件</button>
+          <a class="p1-page-btn" href="/assets">返回素材与备份</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="ctx-inspector" hidden data-empty="1" aria-label="上下文检视器"></section>
+  </main>
+  <noscript>请启用 JavaScript 以使用包导入向导。</noscript>
+</body>
+</html>
