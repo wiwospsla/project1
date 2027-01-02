@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>素材体检与导出 · P1 故事工作台</title>
+  <link rel="stylesheet" href="/pages_shell.css">
+  <script type="module" src="/style_tokens_client.js"></script>
+  <script type="module" src="/pages_shell.js"></script>
+</head>
+<body class="p1-page-shell" data-page-kind="assets">
+  <header class="p1-page-header">
+    <div class="p1-page-brand"><h1>素材体检与导出</h1></div>
+    <nav class="p1-page-nav" aria-label="工作台页面">
+      <a href="/">首页</a>
+      <a href="/assets" aria-current="page">素材体检</a>
+      <a href="/assistant">制作助手</a>
+      <a href="/style">风格包</a>
+      <a href="/publish">导出与发布</a>
+    </nav>
+  </header>
+  <main class="p1-page-main">
+    <section class="p1-page-card" aria-label="素材与备份状态">
+      <h2>素材与本机备份</h2>
+      <p class="p1-page-muted">汇总当前已登记素材与本机私有全量备份状态。</p>
+      <div class="p1-page-actions">
+        <button type="button" id="p1-assets-refresh" class="p1-page-btn primary">刷新状态</button>
+        <a class="p1-page-btn" href="/publish">前往导出与发布</a>
+        <a class="p1-page-btn" href="/?studioCat=assets_audit">打开旧版素材工作台</a>
+        <span id="p1-page-status" class="p1-page-status" role="status">读取中…</span>
+      </div>
+      <div id="p1-page-root" class="p1-page-empty">
+        <p>正在读取素材与备份状态…</p>
+        <a class="p1-page-btn primary" href="/publish">前往导出与发布</a>
+      </div>
+    </section>
+    <section id="ctx-inspector" hidden data-empty="1" aria-label="上下文检视器"></section>
+  </main>
+  <noscript>请启用 JavaScript 以查看素材体检状态。</noscript>
+</body>
+</html>

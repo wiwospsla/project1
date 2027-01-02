@@ -8,7 +8,7 @@ import { makeBoard } from '../src/core/direction.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 
-test('GET /story-map and aliases redirect to story_process and reject external returnTo', async (t) => {
+test('GET /story-map serves story_process scope; aliases 302 to /story-map and strip unsafe returnTo', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'p1-nav-r48-'));
   const app = createMondstadtRpgServer({
     configPath: join(dir, 'config/app.json'),
@@ -20,35 +20,50 @@ test('GET /story-map and aliases redirect to story_process and reject external r
   const { port } = await app.start(0, '127.0.0.1');
   const base = `http://127.0.0.1:${port}`;
 
-  for (const route of ['/story-map', '/story_map', '/story-graph']) {
+  // Dedicated route /story-map serves 200 with story_process scope
+  const mapRes = await fetch(`${base}/story-map`, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+  assert.equal(mapRes.status, 200);
+  const mapHtml = await mapRes.text();
+  assert.match(mapHtml, /window\.__P1_PAGE_SCOPE__/);
+  assert.match(mapHtml, /"route":"\/story-map"/);
+  assert.match(mapHtml, /"cat":"story_process"/);
+
+  // Legacy workbench query entrypoint stays available (200)
+  const legacyRes = await fetch(`${base}/?studioCat=story_process`, { signal: AbortSignal.timeout(10000) });
+  assert.equal(legacyRes.status, 200);
+  const legacyHtml = await legacyRes.text();
+  assert.match(legacyHtml, /oc_gallery\.js/);
+
+  // Legacy aliases still 302 to /story-map
+  for (const route of ['/story_map', '/story-graph', '/storymap', '/starmap']) {
     const res = await fetch(`${base}${route}`, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
     assert.equal(res.status, 302, route);
     const loc = res.headers.get('location') || '';
     const u = new URL(loc, base);
-    assert.equal(u.pathname, '/');
-    assert.equal(u.searchParams.get('studioCat'), 'story_process');
+    assert.equal(u.pathname, '/story-map', route);
   }
 
-  // Safe local returnTo + workId preserved
+  // Safe local returnTo + workId preserved on alias redirect
   const safeRes = await fetch(
-    `${base}/story-map?workId=w_demo&returnTo=${encodeURIComponent('/director?workId=w_demo')}`,
+    `${base}/story_map?workId=w_demo&returnTo=${encodeURIComponent('/director?workId=w_demo')}`,
     { redirect: 'manual', signal: AbortSignal.timeout(10000) },
   );
   assert.equal(safeRes.status, 302);
   const safeUrl = new URL(safeRes.headers.get('location'), base);
-  assert.equal(safeUrl.searchParams.get('studioCat'), 'story_process');
+  assert.equal(safeUrl.pathname, '/story-map');
   assert.equal(safeUrl.searchParams.get('workId'), 'w_demo');
   assert.equal(safeUrl.searchParams.get('returnTo'), '/director?workId=w_demo');
 
   // External / protocol-relative / backslash returnTo rejected (stripped)
   for (const bad of ['https://evil.example/x', '//evil.example/x', '/\\evil.example/x']) {
     const badRes = await fetch(
-      `${base}/story-map?returnTo=${encodeURIComponent(bad)}`,
+      `${base}/story_map?workId=w_demo&returnTo=${encodeURIComponent(bad)}`,
       { redirect: 'manual', signal: AbortSignal.timeout(10000) },
     );
     assert.equal(badRes.status, 302);
     const badUrl = new URL(badRes.headers.get('location'), base);
-    assert.equal(badUrl.searchParams.get('studioCat'), 'story_process');
+    assert.equal(badUrl.pathname, '/story-map');
+    assert.equal(badUrl.searchParams.get('workId'), 'w_demo');
     assert.equal(badUrl.searchParams.get('returnTo'), null, `should strip ${bad}`);
   }
 });

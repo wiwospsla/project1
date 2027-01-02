@@ -387,7 +387,13 @@
 .ss-left > [data-ss-subjects] { width: 100%; margin-bottom: 8px; white-space: normal; padding: 8px 4px; color: var(--p1-pine); border-color: var(--p1-mint-border); background: var(--p1-mint-bg); font-weight: 600; }
 .ss-spaces { display: grid; gap: 5px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 4px 0 10px; }
 .ss-spaces button { padding: 7px 3px; }
-.ss-spaces [aria-pressed=true] { background: var(--p1-pine); border-color: var(--p1-pine); color: var(--p1-on-accent); font-weight: bold; }
+.ss-spaces [aria-pressed=true] {
+  background: var(--p1-pine);
+  border-color: var(--p1-pine);
+  color: var(--p1-on-accent);
+  font-weight: bold;
+  transition: none;
+}
 .ss-advanced { margin-top: 6px; border-top: 1px solid var(--p1-rule); }
 .ss-advanced summary { cursor: pointer; color: var(--p1-ink-muted); padding: 9px 6px; font-weight: 600; }
 .ss-left .ss-tree-title { color: var(--p1-gold); margin-top: 10px; }
@@ -428,6 +434,7 @@
   border-color: var(--p1-pine);
   color: var(--p1-on-accent);
   font-weight: 600;
+  transition: none;
 }
 .ss-tree-item.is-active .ss-tree-badge { color: var(--p1-on-accent); opacity: 0.85; }
 .ss-tree-badge {

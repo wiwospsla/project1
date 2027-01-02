@@ -1618,9 +1618,42 @@ function mountGallery() {
     root.showModal();
     request();
   }
+  function readRouteActorId() {
+    const scopeId = window.__P1_PAGE_SCOPE__?.ocId;
+    if (typeof scopeId === 'string' && scopeId) return scopeId;
+    if (location.pathname.startsWith('/oc/')) {
+      const seg = location.pathname.slice(4);
+      if (seg && !seg.includes('/')) {
+        try { return decodeURIComponent(seg); } catch { return ''; }
+      }
+    }
+    return new URLSearchParams(location.search).get('actorId');
+  }
+  function renderMissingActorBanner(requestedId) {
+    if (!requestedId || !state) return;
+    const actors = Array.isArray(state.actors) ? state.actors : [];
+    const found = actors.some(a => same(a.id, requestedId));
+    if (found) return;
+    const box = el('div', 'oc-empty-route');
+    box.id = 'oc-missing-banner';
+    const msg = el('span', '', `未找到角色档案：${requestedId}`);
+    const backLink = el('a', 'oc-btn-link', '返回人物馆');
+    backLink.href = '/oc-gallery';
+    box.append(msg, backLink);
+    warning.replaceChildren(box);
+    warning.hidden = false;
+  }
   page.addEventListener('scroll', () => { if (root.open) savedScroll = page.scrollTop; }, { passive: true });
   window.addEventListener('p1:oc-open', e => open(e.detail?.actorId));
-  if (standalone) open(new URLSearchParams(location.search).get('actorId'));
+  if (standalone) {
+    const routeActorId = readRouteActorId();
+    open(routeActorId || null);
+    if (routeActorId) {
+      const origRequest = request;
+      setTimeout(() => renderMissingActorBanner(routeActorId), 800);
+      void origRequest;
+    }
+  }
 }
 if (document.body) mountGallery();
 else document.addEventListener('DOMContentLoaded', mountGallery, { once:true });

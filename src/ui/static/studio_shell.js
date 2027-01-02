@@ -85,6 +85,10 @@ function initStudioShell() {
   const theater = document.getElementById('theater');
   if (!theater) return;
 
+  const pageScope = (typeof window !== 'undefined' && window.__P1_PAGE_SCOPE__ && typeof window.__P1_PAGE_SCOPE__ === 'object')
+    ? window.__P1_PAGE_SCOPE__
+    : null;
+  const scopedKeepPanels = pageScope && Array.isArray(pageScope.keepPanelIds) ? new Set(pageScope.keepPanelIds) : null;
   const store = createStudioStore();
   const audio = createStageAudio();
   let compositor = null;
@@ -4120,6 +4124,17 @@ function initStudioShell() {
   };
   const restoreReturnContext = () => {
     let ctx = null;
+    if (pageScope && pageScope.cat) {
+      const q = new URLSearchParams(location.search);
+      return {
+        cat: pageScope.cat,
+        selectedKind: q.get('selectedKind') || '',
+        selectedId: q.get('selectedId') || '',
+        actorId: q.get('actorId') || '',
+        sceneId: q.get('sceneId') || '',
+        eventKey: q.get('eventKey') || '',
+      };
+    }
     try {
       const q = new URLSearchParams(location.search);
       const fromUrl = q.get('studioCat') || q.get('returnCat');
@@ -4313,7 +4328,12 @@ function initStudioShell() {
       const panels = {};
       for (const spec of LEGACY_DOM_PANELS) {
         const node = document.getElementById(spec.domId);
-        if (node) panels[spec.id] = node;
+        if (!node) continue;
+        if (scopedKeepPanels && !scopedKeepPanels.has(spec.id)) {
+          node.remove();
+          continue;
+        }
+        panels[spec.id] = node;
       }
       activeLegacyNodes = {
         topbar: theater.querySelector('.topbar-minimal'),
@@ -7209,6 +7229,14 @@ function initStudioShell() {
   renderBackboneBar();
   refreshBackboneStatus();
   wireInspectorEntries(document);
+  if (pageScope && pageScope.cat && findPanel(pageScope.cat)) {
+    const hero = document.getElementById('hero-splash');
+    if (hero) hero.hidden = true;
+    theater.classList.remove('theater-hidden');
+    getLegacy();
+    store.setCat(pageScope.cat);
+    store.setTimelineOpen(false);
+  }
   store.refresh().then((snap) => {
     const ctx = restoreReturnContext();
     if (!ctx) return;
@@ -7216,7 +7244,8 @@ function initStudioShell() {
     if (hero) hero.hidden = true;
     theater.classList.remove('theater-hidden');
     if (ctx.eventKey) selectedEventKey = ctx.eventKey;
-    if (ctx.cat && findPanel(ctx.cat)) store.setCat(ctx.cat);
+    const lockCat = pageScope && pageScope.cat ? pageScope.cat : ctx.cat;
+    if (lockCat && findPanel(lockCat)) store.setCat(lockCat);
     if (ctx.selectedKind && ctx.selectedId) {
       store.setSelected(ctx.selectedKind, ctx.selectedId);
     } else if (ctx.actorId && (snap?.actors || []).some(a => a.id === ctx.actorId)) {

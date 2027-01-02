@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>人物生活 · P1 故事工作台</title>
+  <link rel="stylesheet" href="/pages_shell.css">
+  <link rel="stylesheet" href="/life_panel.css">
+  <script type="module" src="/style_tokens_client.js"></script>
+  <script type="module" src="/life_panel.js"></script>
+  <script type="module" src="/pages_shell.js"></script>
+</head>
+<body class="p1-page-shell" data-page-kind="life">
+  <header class="p1-page-header">
+    <div class="p1-page-brand"><h1>人物生活</h1></div>
+    <nav class="p1-page-nav" aria-label="工作台页面">
+      <a href="/">首页</a>
+      <a href="/oc-gallery">人物馆</a>
+      <a href="/world">世界沙盘</a>
+      <a href="/story-map">故事图谱</a>
+      <a href="/life" aria-current="page">人物生活</a>
+      <a href="/director">剧本分镜</a>
+    </nav>
+  </header>
+  <main class="p1-page-main">
+    <section class="p1-page-card" aria-label="人物生活面板">
+      <h2>人物生活状态</h2>
+      <p class="p1-page-muted">展示当前世界各人物的可见生活状态，点击打开完整生活面板。</p>
+      <div class="p1-page-actions">
+        <button type="button" id="p1-life-open" class="p1-page-btn primary">打开生活面板</button>
+        <a class="p1-page-btn" href="/oc-gallery">打开人物馆</a>
+        <span id="p1-page-status" class="p1-page-status" role="status">读取中…</span>
+      </div>
+      <div id="p1-page-root" class="p1-page-empty">
+        <p>正在读取人物生活状态…</p>
+        <a class="p1-page-btn primary" href="/oc-gallery">打开人物馆</a>
+      </div>
+    </section>
+    <section id="ctx-inspector" hidden data-empty="1" aria-label="上下文检视器"></section>
+  </main>
+  <noscript>请启用 JavaScript 以查看人物生活状态。</noscript>
+</body>
+</html>

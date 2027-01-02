@@ -55,6 +55,7 @@ import {
 } from '../core/kv_shard.mjs';
 
 import { STATIC_ASSETS as assets } from './static_whitelist.mjs';
+import { handlePageRoute, renderWorkbenchHtml } from './page_routes.mjs';
 
 const FILE = fileURLToPath(import.meta.url);
 const ROOT = resolve(dirname(FILE), '..', '..');
@@ -693,26 +694,9 @@ export function createMondstadtRpgServer({
         return response.end();
       }
 
-      if (
-        method === 'GET' && (
-          pathname === '/story-map' || pathname === '/story_map' ||
-          pathname === '/story-graph' || pathname === '/storymap' || pathname === '/starmap'
-        )
-      ) {
-        const next = new URLSearchParams(parsedUrl.searchParams);
-        if (!next.get('studioCat')) next.set('studioCat', 'story_process');
-        const rawReturnTo = next.get('returnTo') || '';
-        const isSafeLocal = (value) => typeof value === 'string'
-          && value.startsWith('/')
-          && !value.startsWith('//')
-          && !value.startsWith('/\\')
-          && !/[\r\n]/.test(value);
-        if (rawReturnTo && !isSafeLocal(rawReturnTo)) {
-          next.delete('returnTo');
-        }
-        response.writeHead(302, { Location: `/?${next.toString()}` });
-        return response.end();
-      }
+      if (handlePageRoute({
+        method, pathname, rawPath, searchParams: parsedUrl.searchParams, response, staticDir: STATIC,
+      })) return;
 
       if (method === 'GET' && assets.has(pathname)) {
         let [filename, mime] = assets.get(pathname);
@@ -721,20 +705,11 @@ export function createMondstadtRpgServer({
           const wantsWorkbench = sp.has('studioCat') || sp.has('mode') || sp.has('preset') ||
             sp.has('actorId') || sp.has('workId') || sp.has('projectId') ||
             sp.has('returnTo') || sp.has('view') || sp.has('tab') || sp.has('rp');
-          if (!wantsWorkbench) {
-            filename = 'start_here.html';
-          }
+          if (!wantsWorkbench) filename = 'start_here.html';
         }
-        const filePath = resolve(STATIC, filename);
         const content = filename === 'mondstadt_rpg.html'
-          ? readFileSync(filePath, 'utf8').replace('<!-- P1_SUBJECT_PANEL -->',
-            '<link rel="stylesheet" href="./subject_panel.css"><script type="module" src="./subject_panel.js"></script>' +
-            '<link rel="stylesheet" href="./story_compass.css"><script type="module" src="./story_compass.js"></script>' +
-            '<link rel="stylesheet" href="./art_assist.css"><script type="module" src="./art_assist.js"></script>' +
-            '<link rel="stylesheet" href="./production_assistant.css"><script type="module" src="./production_assistant.js"></script>' +
-            '<link rel="stylesheet" href="./oc_gallery.css"><link rel="stylesheet" href="./style_pack_panel.css">' +
-            '<script type="module" src="./oc_gallery.js"></script>')
-          : readFileSync(filePath);
+          ? renderWorkbenchHtml(STATIC, filename)
+          : readFileSync(resolve(STATIC, filename));
         const ctype = mime.startsWith('image/') ? mime : `${mime}; charset=utf-8`;
         response.writeHead(200, { 'Content-Type': ctype });
         return response.end(content);

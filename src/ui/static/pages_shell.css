@@ -1,0 +1,121 @@
+/* Shared dark DTCG shell stylesheet for independent R12 Phase 1 page shells. */
+:root {
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body.p1-page-shell {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--p1-color-bg, #14171c);
+  color: var(--p1-color-ink, #e8edf2);
+  font: 14px/1.6 system-ui, 'Microsoft YaHei', sans-serif;
+  color-scheme: dark;
+}
+.p1-page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  background: var(--p1-color-surface, #1d222a);
+  border-bottom: 1px solid var(--p1-color-border, #343d4b);
+}
+.p1-page-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.p1-page-brand h1 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--p1-color-ink, #e8edf2);
+}
+.p1-page-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.p1-page-nav a,
+.p1-page-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--p1-color-border, #343d4b);
+  background: var(--p1-color-surface-raised, #262d38);
+  color: var(--p1-color-ink, #e8edf2);
+  text-decoration: none;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.p1-page-nav a[aria-current="page"],
+.p1-page-btn.primary {
+  background: var(--p1-color-accent, #6c9bd2);
+  color: var(--p1-on-accent, #14171c);
+  border-color: var(--p1-color-accent, #6c9bd2);
+  font-weight: 600;
+}
+.p1-page-nav a:hover,
+.p1-page-btn:hover {
+  border-color: var(--p1-color-accent, #6c9bd2);
+}
+.p1-page-main {
+  width: min(1120px, 94%);
+  margin: 20px auto 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.p1-page-card {
+  background: var(--p1-color-surface, #1d222a);
+  border: 1px solid var(--p1-color-border, #343d4b);
+  border-radius: 12px;
+  padding: 18px;
+  color: var(--p1-color-ink, #e8edf2);
+}
+.p1-page-card h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  color: var(--p1-color-ink, #e8edf2);
+}
+.p1-page-muted {
+  color: var(--p1-color-ink-muted, #a9b4c0);
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+.p1-page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.p1-page-status {
+  color: var(--p1-color-ink-muted, #a9b4c0);
+  font-size: 13px;
+}
+.p1-page-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.p1-page-item {
+  background: var(--p1-color-bg, #14171c);
+  border: 1px solid var(--p1-color-border, #343d4b);
+  border-radius: 8px;
+  padding: 12px;
+  color: var(--p1-color-ink, #e8edf2);
+}
+.p1-page-empty {
+  padding: 16px;
+  border: 1px dashed var(--p1-color-border, #343d4b);
+  border-radius: 10px;
+  background: var(--p1-color-bg, #14171c);
+  color: var(--p1-color-ink-muted, #a9b4c0);
+}
+.p1-page-empty p {
+  margin: 0 0 10px;
+}

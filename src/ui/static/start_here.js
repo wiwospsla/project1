@@ -70,7 +70,7 @@
     const shownName = displayName(actor.name);
     const row = element('article'), link = element('a'), info = element('span');
     row.className = 'person';
-    link.href = '/oc-gallery?actorId=' + encodeURIComponent(id);
+    link.href = '/oc/' + encodeURIComponent(id);
     info.append(element('strong', shownName), element('small', (id === current ? '同行中 · ' : '') + (summary || '查看人物资料')));
     link.append(avatar({ ...actor, name: shownName }), info);
     function visit() {

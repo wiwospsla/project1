@@ -233,6 +233,8 @@ test('director HTML/JS/CSS and server static route wire publish dialog cleanly',
   const js = readFileSync('src/ui/static/director.js', 'utf8');
   const css = readFileSync('src/ui/static/director.css', 'utf8');
   const srv = readFileSync('src/ui/mondstadt_rpg_server.mjs', 'utf8');
+  const routes = readFileSync('src/ui/page_routes.mjs', 'utf8');
+  const scope = readFileSync('src/ui/page_scope.mjs', 'utf8');
 
   assert.match(html, /id="share"[^>]*>发布离线作品</);
   assert.match(html, /id="publish-dialog"/);
@@ -254,8 +256,11 @@ test('director HTML/JS/CSS and server static route wire publish dialog cleanly',
   assert.equal(STATIC_ASSETS.has('/core/film_export.mjs'), true);
   assert.equal(STATIC_ASSETS.has('/vendor/animejs/anime.umd.min.js'), true);
   assert.equal(STATIC_ASSETS.has('/vendor/vttjs/vtt.min.js'), true);
-  assert.match(srv, /pathname === '\/storymap'/);
-  assert.match(srv, /pathname === '\/starmap'/);
+  assert.match(srv, new RegExp("fro" + "m '\\./page_routes\\.mjs'"));
+  assert.match(srv, /handlePageRoute\(/);
+  assert.match(routes, /LEGACY_ROUTE_ALIASES\.has\(pathname\)/);
+  assert.match(scope, /\['\/storymap',\s*'\/story-map'\]/);
+  assert.match(scope, /\['\/starmap',\s*'\/story-map'\]/);
   assert.match(srv, /PRAGMA journal_size_limit = 8388608;/);
 });
 
@@ -291,7 +296,7 @@ test('vendored OSS routes, root landing vs studioCat routing, /storymap & /starm
   const wbHtml = await wbRes.text();
   assert.match(wbHtml, /oc_gallery\.js/);
 
-  // /storymap and /starmap redirect to editable story_process, rejecting unsafe returnTo.
+  // /storymap and /starmap redirect to dedicated /story-map route, rejecting unsafe returnTo.
   for (const alias of ['/storymap', '/starmap']) {
     const r = await fetch(`${base}${alias}?workId=w1&returnTo=${encodeURIComponent('https://evil.example')}`, {
       redirect: 'manual',
@@ -299,8 +304,10 @@ test('vendored OSS routes, root landing vs studioCat routing, /storymap & /starm
     });
     assert.equal(r.status, 302);
     const loc = r.headers.get('location') || '';
-    assert.match(loc, /studioCat=story_process/);
-    assert.match(loc, /workId=w1/);
+    const u = new URL(loc, base);
+    assert.equal(u.pathname, '/story-map', alias);
+    assert.equal(u.searchParams.get('workId'), 'w1', alias);
+    assert.equal(u.searchParams.get('returnTo'), null, alias);
     assert.doesNotMatch(loc, /evil\.example/);
   }
 

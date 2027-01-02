@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>制作助手 · P1 故事工作台</title>
+  <link rel="stylesheet" href="/pages_shell.css">
+  <link rel="stylesheet" href="/production_assistant.css">
+  <script type="module" src="/style_tokens_client.js"></script>
+  <script type="module" src="/production_assistant.js"></script>
+  <script type="module" src="/pages_shell.js"></script>
+</head>
+<body class="p1-page-shell" data-page-kind="assistant">
+  <header class="p1-page-header">
+    <div class="p1-page-brand"><h1>制作助手</h1></div>
+    <nav class="p1-page-nav" aria-label="工作台页面">
+      <a href="/">首页</a>
+      <a href="/assistant" aria-current="page">制作助手</a>
+      <a href="/assets">素材体检</a>
+      <a href="/style">风格包</a>
+      <a href="/publish">导出与发布</a>
+    </nav>
+  </header>
+  <main class="p1-page-main">
+    <section class="p1-page-card" aria-label="制作助手">
+      <h2>素材生成与导入助手</h2>
+      <p class="p1-page-muted">通过独立页面打开既有制作助手抽屉，处理候选生成与本地导入。</p>
+      <div class="p1-page-actions">
+        <button type="button" id="p1-assistant-open" class="p1-page-btn primary">打开制作助手</button>
+        <a class="p1-page-btn" href="/assets">查看素材体检</a>
+        <span id="p1-page-status" class="p1-page-status" role="status">就绪</span>
+      </div>
+      <div id="p1-page-root" class="p1-page-empty">
+        <p>点击上方按钮打开制作助手抽屉，或先检查素材状态。</p>
+        <a class="p1-page-btn primary" href="/assets">查看素材体检</a>
+      </div>
+    </section>
+    <section id="ctx-inspector" hidden data-empty="1" aria-label="上下文检视器"></section>
+  </main>
+  <noscript>请启用 JavaScript 以使用制作助手。</noscript>
+</body>
+</html>
