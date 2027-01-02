@@ -1,6 +1,7 @@
-import { mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { checkpointSqlite, backupSqlite, listSqliteBackups } from '../../infrastructure/sqlite_ops.mjs';
@@ -26,12 +27,30 @@ import {
   validatePackKind,
 } from '../../core/backup_pack.mjs';
 import { applyPackImport, planPackImport } from '../../core/pack_import.mjs';
-import { planBigRowRewrite } from '../../core/kv_compact.mjs';
+import { applyBigRowRewriteToDb, planBigRowRewrite, readRowValue } from '../../core/kv_compact.mjs';
 import { evaluateModuleGate } from '../../core/module_runtime.mjs';
 
 const MAX_PORTABLE_UPLOAD_BYTES = 34 * 1024 * 1024;
 const DEFAULT_PACK_IMPORTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../../artifacts/pack-imports');
+const DEFAULT_KV_COMPACT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../artifacts');
 const FFLATE_VENDOR_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '../static/vendor/fflate/fflate.min.js');
+
+function isAllowedIsolatedDbPath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return { ok: false, code: 'INVALID_TARGET_PATH' };
+  if (rawPath.includes('\0') || !isAbsolute(rawPath)) return { ok: false, code: 'INVALID_TARGET_PATH' };
+  const normalized = resolve(rawPath);
+  const lower = normalized.toLowerCase();
+  if (!lower.endsWith('.sqlite') && !lower.endsWith('.db')) {
+    return { ok: false, code: 'INVALID_TARGET_PATH' };
+  }
+  const allowedRoots = [
+    resolve(tmpdir()),
+    DEFAULT_KV_COMPACT_ROOT,
+  ].map((p) => p.toLowerCase().replace(/[\\/]+$/, '') + (process.platform === 'win32' ? '\\' : '/'));
+  const isUnderAllowed = allowedRoots.some((prefix) => lower.startsWith(prefix));
+  if (!isUnderAllowed) return { ok: false, code: 'TARGET_PATH_FORBIDDEN' };
+  return { ok: true, dbPath: normalized };
+}
 let cachedFflate = null;
 
 function loadFflate() {
@@ -957,12 +976,97 @@ export async function handleOpsRoute({ method, pathname, request, response, ctx 
   }
 
   if (method === 'POST' && pathname === '/api/ops/kv-compact/apply') {
-    sendJson(response, 501, {
-      ok: false,
-      code: 'PLAN_ONLY',
-      mode: 'plan-only',
-      error: '在线 rp_kv 自动重写已保持只读禁用；请先使用 /api/ops/kv-compact/plan 预演并由离线维护窗口执行。',
-    });
+    let body = {};
+    try {
+      body = readBody ? await readBody(request, true) : {};
+    } catch {
+      body = {};
+    }
+    const rawTarget = typeof body?.targetDbPath === 'string' ? body.targetDbPath.trim() : '';
+    if (!rawTarget) {
+      sendJson(response, 501, {
+        ok: false,
+        code: 'PLAN_ONLY',
+        mode: 'plan-only',
+        error: '在线 rp_kv 自动重写已保持只读禁用；请先使用 /api/ops/kv-compact/plan 预演并由离线维护窗口执行。',
+      });
+      return true;
+    }
+    const checked = isAllowedIsolatedDbPath(rawTarget);
+    if (!checked.ok) {
+      sendJson(response, 403, {
+        ok: false,
+        code: checked.code,
+        error: 'targetDbPath 必须位于临时目录或 artifacts/ 隔离目录内，且为 .sqlite/.db 文件。',
+      });
+      return true;
+    }
+    if (!existsSync(checked.dbPath)) {
+      sendJson(response, 404, {
+        ok: false,
+        code: 'TARGET_DB_NOT_FOUND',
+        error: '指定的隔离副本数据库不存在。',
+      });
+      return true;
+    }
+    let copyDb = null;
+    try {
+      copyDb = new DatabaseSync(checked.dbPath);
+      const beforeRows = copyDb.prepare('SELECT key, value FROM rp_kv').all();
+      const opts = Number.isFinite(body?.threshold) ? { threshold: Number(body.threshold) } : {};
+      const plan = planBigRowRewrite(beforeRows, opts);
+      if (!plan.ok) {
+        sendJson(response, 400, plan);
+        return true;
+      }
+      const beforeMap = new Map();
+      for (const c of plan.candidates) {
+        beforeMap.set(c.key, readRowValue(beforeRows, c.key));
+      }
+      const applied = applyBigRowRewriteToDb(copyDb, plan, { commandId: body?.commandId });
+      if (!applied.ok) {
+        sendJson(response, 500, applied);
+        return true;
+      }
+      const afterRows = copyDb.prepare('SELECT key, value FROM rp_kv').all();
+      for (const item of applied.rewritten) {
+        const expected = beforeMap.get(item.key);
+        const actual = readRowValue(afterRows, item.key);
+        if (actual !== expected) {
+          sendJson(response, 500, {
+            ok: false,
+            code: 'VERIFY_MISMATCH',
+            key: item.key,
+            error: `重读校验不一致：${item.key}`,
+          });
+          return true;
+        }
+      }
+      sendJson(response, 200, {
+        ok: true,
+        action: 'kv_compact',
+        mode: 'isolated-copy',
+        dbPath: checked.dbPath,
+        verified: true,
+        rewritten: applied.rewritten.map(({ key, bytes, chunkCount }) => ({ key, bytes, chunkCount })),
+        skippedShardRows: applied.skippedShardRows,
+        receipt: applied.receipt,
+      });
+    } catch (err) {
+      sendJson(response, 500, {
+        ok: false,
+        code: 'COMPACT_FAILED',
+        error: `隔离副本压缩失败：${String(err?.message || err)}`,
+      });
+    } finally {
+      if (copyDb) {
+        try {
+          copyDb.close();
+        } catch {
+          // Ignore close error.
+        }
+      }
+    }
     return true;
   }
 

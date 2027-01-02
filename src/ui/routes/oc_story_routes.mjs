@@ -50,6 +50,7 @@ import {
   applyOcPlan,
 } from '../../core/oc_mind_engine.mjs';
 import { callStructuredLlm } from '../../infrastructure/llm_gateway.mjs';
+import { resolveModelProviders } from '../../core/model_providers.mjs';
 import {
   PROVIDER_KEYS,
   LEGACY_DISABLED_KEYS,
@@ -983,9 +984,10 @@ export async function handleOcStoryRoute({ method, pathname, request, response, 
     const body = await readBody(request);
     const sim = getKv('world_sim_plus_state') || createDefaultWorldSim();
     const view = projectNodeFocus(sim, body?.nodeId || sim.nodes[0]?.id);
+    const modelRegistry = resolveModelProviders(process.env);
     const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
     const llmKey = process.env.P1_LLM_API_KEY || '';
-    const llmModel = process.env.P1_LLM_MODEL || 'gemini-helium';
+    const llmModel = String(modelRegistry.providers?.remote_env?.model || process.env.P1_LLM_MODEL || '').trim();
     const authHdr = typeof request.headers.authorization === 'string' && request.headers.authorization.trim()
       ? request.headers.authorization.trim() : (llmKey ? `Bearer ${llmKey}` : '');
     const custom = Boolean(request.headers.authorization?.trim());

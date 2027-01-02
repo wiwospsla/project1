@@ -245,15 +245,16 @@ export function planPackImport({ manifest, entries, bytesByPath, targetKind } = 
         };
       }
       totalBytes += actualBytes;
-      previewEntries.push({ path: pCheck.packPath, bytes: actualBytes });
+      previewEntries.push({ path: pCheck.packPath, bytes: actualBytes, sha256: actualSha });
       digestParts.push([pCheck.packPath, actualBytes, actualSha]);
     } else {
       const fallbackBytes = Number.isFinite(meta?.bytes) ? meta.bytes : (Number(item.bytes) || 0);
+      const fallbackSha = typeof meta?.sha256 === 'string' ? meta.sha256 : '';
       checksumOk = false;
       warnings.push(`缺少条目字节数据：${pCheck.packPath}`);
       totalBytes += fallbackBytes;
-      previewEntries.push({ path: pCheck.packPath, bytes: fallbackBytes });
-      digestParts.push([pCheck.packPath, fallbackBytes, String(meta?.sha256 || '')]);
+      previewEntries.push({ path: pCheck.packPath, bytes: fallbackBytes, ...(fallbackSha ? { sha256: fallbackSha } : {}) });
+      digestParts.push([pCheck.packPath, fallbackBytes, fallbackSha]);
     }
   }
 
@@ -296,7 +297,7 @@ function receiptKeyFor(importId, commandId) {
  * Apply an import plan strictly into the isolated `imports/<importId>/` namespace.
  * Never writes outside `imports/`. Replaying the same commandId returns `replayed: true`.
  */
-export function applyPackImport(plan, { bytesByPath, store } = {}, { commandId } = {}) {
+export function applyPackImport(plan, { bytesByPath, store, manifest } = {}, { commandId } = {}) {
   if (!plan || typeof plan !== 'object' || !plan.importId || !plan.planId) {
     return { ok: false, code: 'INVALID_PLAN', error: '缺少有效的导入计划 plan。' };
   }
@@ -335,8 +336,18 @@ export function applyPackImport(plan, { bytesByPath, store } = {}, { commandId }
     return { ok: false, code: 'COMMAND_CONFLICT', error: 'commandId 已被其他计划使用。' };
   }
 
+  const manifestEntries = Array.isArray(manifest?.entries) ? manifest.entries : [];
+  const manifestByPath = new Map();
+  for (const em of manifestEntries) {
+    if (em && typeof em === 'object' && typeof em.path === 'string') {
+      manifestByPath.set(em.path, em);
+    }
+  }
+
   const previewEntries = Array.isArray(plan.preview?.entries) ? plan.preview.entries : [];
-  const written = [];
+  const staged = [];
+
+  // Re-verify ALL entries (path, isolation, presence, secret scan, sha256) before writing anything.
   for (const meta of previewEntries) {
     const entryPath = String(meta?.path || '');
     if (!entryPath) continue;
@@ -351,10 +362,60 @@ export function applyPackImport(plan, { bytesByPath, store } = {}, { commandId }
     if (!bytes) {
       return { ok: false, code: 'MISSING_ENTRY', error: `缺少待写入条目数据：${pCheck.packPath}` };
     }
+
+    const parsed = parseJsonIfPossible(pCheck.relPath, bytes);
+    if (parsed) {
+      const secretHits = findSecretKeysInObject(parsed, pCheck.relPath);
+      if (secretHits.length > 0) {
+        return {
+          ok: false,
+          code: 'SECRET_DETECTED',
+          entry: pCheck.packPath,
+          error: `条目检测到疑似凭证 (${secretHits.map((h) => h.path).slice(0, 3).join(', ')})。`,
+          secretHits,
+        };
+      }
+    }
+
+    const actualSha = sha256Hex(bytes);
+    const planSha = typeof meta?.sha256 === 'string' && meta.sha256 ? meta.sha256 : '';
+    const mEntry = manifestByPath.get(pCheck.packPath) || manifestByPath.get(pCheck.relPath) || null;
+    const manifestSha = typeof mEntry?.sha256 === 'string' && mEntry.sha256 ? mEntry.sha256 : '';
+    const expectedSha = manifestSha && planSha && manifestSha !== planSha
+      ? manifestSha
+      : (planSha || manifestSha);
+    if (expectedSha) {
+      if (planSha && manifestSha && planSha !== manifestSha) {
+        return {
+          ok: false,
+          code: 'HASH_MISMATCH',
+          entry: pCheck.packPath,
+          expected: planSha,
+          actual: manifestSha,
+          error: `清单 sha256 与计划不一致：${pCheck.packPath}`,
+        };
+      }
+      if (actualSha !== expectedSha) {
+        return {
+          ok: false,
+          code: 'HASH_MISMATCH',
+          entry: pCheck.packPath,
+          expected: expectedSha,
+          actual: actualSha,
+          error: `条目 sha256 与预期不一致：${pCheck.packPath}`,
+        };
+      }
+    }
+
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
-    adapter.set(targetKey, copy);
-    written.push(targetKey);
+    staged.push({ targetKey, copy });
+  }
+
+  const written = [];
+  for (const item of staged) {
+    adapter.set(item.targetKey, item.copy);
+    written.push(item.targetKey);
   }
 
   const receipt = {

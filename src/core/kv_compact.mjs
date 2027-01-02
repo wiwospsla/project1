@@ -231,3 +231,119 @@ export function readRowValue(rows, key) {
   const joined = joinShards(header, chunks);
   return joined.ok ? joined.rawJson : null;
 }
+
+/**
+ * Apply a compaction plan directly to an SQLite db handle (duck-typed prepare/exec).
+ * Rewrites eligible oversized legacy rows into header + shard rows inside a single transaction.
+ * Skips already-sharded rows and rolls back cleanly on any failure.
+ */
+export function applyBigRowRewriteToDb(db, plan, opts = {}) {
+  if (!db || typeof db.prepare !== 'function' || typeof db.exec !== 'function') {
+    return { ok: false, code: 'INVALID_DB', error: '缺少有效的 SQLite db 实例。' };
+  }
+  if (!plan || typeof plan !== 'object' || !Array.isArray(plan.candidates)) {
+    return { ok: false, code: 'INVALID_PLAN', error: '缺少有效的压缩计划 plan。' };
+  }
+
+  const thresholdBytes = Number.isFinite(plan.threshold) && plan.threshold >= 0
+    ? Math.trunc(plan.threshold)
+    : KV_SHARD_THRESHOLD_BYTES;
+  const chunkBytes = Number.isFinite(plan.chunkBytes) && plan.chunkBytes > 0
+    ? Math.trunc(plan.chunkBytes)
+    : KV_SHARD_CHUNK_BYTES;
+
+  const selectStmt = db.prepare('SELECT value FROM rp_kv WHERE key = ?');
+  const upsertStmt = db.prepare(
+    'INSERT INTO rp_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+  );
+  const rewritten = [];
+  const skippedShardRows = Array.isArray(plan.skippedShardRows)
+    ? plan.skippedShardRows.map((s) => ({ ...s }))
+    : [];
+  const skippedSeen = new Set(skippedShardRows.map((s) => s.key));
+  const seenKeys = new Set();
+
+  let inTx = false;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    inTx = true;
+
+    for (const cand of plan.candidates) {
+      const key = String(cand?.key ?? '');
+      if (!key || seenKeys.has(key)) continue;
+      seenKeys.add(key);
+
+      if (isShardChunkKey(key)) {
+        if (!skippedSeen.has(key)) {
+          skippedShardRows.push({ key, reason: 'shard_chunk' });
+          skippedSeen.add(key);
+        }
+        continue;
+      }
+
+      const row = selectStmt.get(key);
+      if (!row || typeof row.value !== 'string') continue;
+
+      if (tryParseShardHeader(row.value)) {
+        if (!skippedSeen.has(key)) {
+          skippedShardRows.push({ key, reason: 'shard_header' });
+          skippedSeen.add(key);
+        }
+        continue;
+      }
+
+      const sharded = shardValue(row.value, { key, thresholdBytes, chunkBytes });
+      if (!sharded.sharded) continue;
+
+      for (const part of sharded.rows) {
+        upsertStmt.run(part.key, part.value);
+      }
+      rewritten.push({
+        key,
+        bytes: sharded.header.bytes,
+        chunkCount: sharded.header.count,
+        hash: sharded.header.hash,
+      });
+    }
+
+    db.exec('COMMIT');
+    inTx = false;
+  } catch (err) {
+    if (inTx) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback failure so original error is preserved.
+      }
+    }
+    return {
+      ok: false,
+      code: 'TX_FAILED',
+      error: `压缩事务失败并已回滚：${String(err?.message || err)}`,
+    };
+  }
+
+  const commandId = typeof opts.commandId === 'string' && opts.commandId.trim()
+    ? opts.commandId.trim()
+    : `cmd_${String(plan.planId || 'compact')}`;
+
+  const receipt = {
+    schema: KV_COMPACT_RECEIPT_SCHEMA,
+    action: 'kv_compact',
+    commandId,
+    planId: String(plan.planId || ''),
+    thresholdBytes,
+    chunkBytes,
+    rewrittenCount: rewritten.length,
+    rewrittenKeys: rewritten.map((r) => r.key),
+    skippedShardCount: skippedShardRows.length,
+    totalShardedBytes: rewritten.reduce((sum, r) => sum + r.bytes, 0),
+  };
+
+  return {
+    ok: true,
+    rewritten,
+    skippedShardRows,
+    receipt,
+  };
+}

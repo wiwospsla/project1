@@ -119,7 +119,7 @@ function buildLocalLlmEntry(overrides) {
     requires: Object.freeze([]),
     hasKey: false,
     hasBaseUrl: false,
-    model: 'local-deterministic',
+    model: 'p1-local-deterministic',
     available: overrides.disableLocalLlm !== true,
     reason: overrides.disableLocalLlm === true ? 'local_llm_disabled' : 'ready',
     local: true,
@@ -445,7 +445,9 @@ function buildReceipt({
   cap,
   unit,
   replayed = false,
+  model = '',
 }) {
+  const resolvedModel = String(model || provider?.model || '').trim() || 'default';
   return {
     schema: MODEL_PROVIDER_RECEIPT_SCHEMA,
     action: 'model_call',
@@ -455,6 +457,7 @@ function buildReceipt({
       id: String(provider?.id || ''),
       version: String(provider?.version || ''),
       kind: String(provider?.kind || ''),
+      model: resolvedModel,
     },
     degraded: Boolean(degraded),
     reason: redactProviderSecrets(reason || ''),
@@ -494,11 +497,13 @@ export function applyModelCall(registry, plan, payload = {}, opts = {}) {
     id: plan.providerId,
     version: plan.providerVersion || '1.0.0',
     kind: plan.kind || 'llm',
+    model: '',
   };
   const usedUnits = Number.isFinite(Number(payload?.units)) ? Number(payload.units) : plan.estimatedUnits;
   const degraded = payload?.degraded !== undefined ? Boolean(payload.degraded) : Boolean(plan.degraded);
   const reason = payload?.reason !== undefined ? String(payload.reason) : String(plan.reason || '');
   const result = payload?.result !== undefined ? payload.result : null;
+  const model = String(payload?.model || opts?.model || provider?.model || opts?.env?.P1_LLM_MODEL || '').trim();
   const receipt = buildReceipt({
     commandId,
     planId: plan.planId,
@@ -509,6 +514,7 @@ export function applyModelCall(registry, plan, payload = {}, opts = {}) {
     cap: plan.cap,
     unit: plan.unit,
     replayed: false,
+    model,
   });
   if (commandId) {
     ledger[commandId] = { result, receipt };
@@ -666,6 +672,7 @@ export async function completeWithProvider(registry, req = {}, deps = {}) {
             provider: 'remote_env',
             deterministic: false,
           },
+          model,
           degraded: plan.degraded,
           reason: plan.reason,
           units: Number.isFinite(Number(llmRes.units)) ? Number(llmRes.units) : plan.estimatedUnits,
