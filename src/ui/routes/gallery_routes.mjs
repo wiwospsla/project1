@@ -4,19 +4,14 @@ import { applyStudioAction, createEmptyStudioState } from '../../core/unified_st
 import { createRpWorldState } from '../../core/rp_engine.mjs';
 import { canViewEntry, lifeWorld, lifeSnapshot, mergeTimelineEntries } from '../../core/life.mjs';
 import {
-  DEFAULT_MEMORY_RECALL_CACHE_LIMIT,
   buildDegradedMemoryRecallResult,
-  computeMemoryEntriesHash,
-  getSharedMemoryRecallWorker,
-  resolveMemoryRecallCacheLimit,
-  resolveMemoryRecallMaxEntries,
-  resolveMemoryRecallTimeoutMs,
 } from '../../infrastructure/memory_recall_node.mjs';
 import {
-  DEFAULT_MODEL_DIR,
-  DEFAULT_VENDOR_DIR,
-  isLocalEmbedderAvailable,
-} from '../../infrastructure/local_embedder_node.mjs';
+  ensureMemoryStoreSchema,
+  getIndexedMemoryTotal,
+  queryMemoryStore,
+  syncActorMemoryEntries,
+} from '../../infrastructure/memory_store_sqlite.mjs';
 import { redactProviderSecrets } from '../../core/model_providers.mjs';
 import { mediaKey } from '../../core/subject_index.mjs';
 import { recordHistoryStep } from '../../core/sharded_history.mjs';
@@ -47,27 +42,12 @@ const STORY_PLUGIN_ID = 'core_story_workbench';
 const text = (v,n=2000) => typeof v === 'string' ? v.trim().slice(0,n) : '';
 const clamp = (v,min,max,fallback) => Number.isFinite(v) ? Math.max(min,Math.min(max,v)) : fallback;
 const MAX_TIMELINE_LIMIT = 200;
-const DEFAULT_MEMORY_EMBED_CANDIDATES = 28;
-const MAX_MEMORY_EMBED_CANDIDATES = 28;
 const DEFAULT_MEMORY_EMBED_BUDGET_MS = 6000;
 
 function resolvePositiveInt(raw, fallback, max = Infinity) {
   const n = Number(raw);
   if (!Number.isSafeInteger(n) || n <= 0) return fallback;
   return Math.min(n, max);
-}
-
-function resolveDbPathFromCtx(ctx) {
-  if (typeof ctx?.dbPath === 'string' && ctx.dbPath && ctx.dbPath !== ':memory:') {
-    return ctx.dbPath;
-  }
-  try {
-    const loc = ctx?.db && typeof ctx.db.location === 'function' ? ctx.db.location() : '';
-    if (typeof loc === 'string' && loc && loc !== ':memory:') return loc;
-  } catch {
-    return '';
-  }
-  return '';
 }
 
 function formatSafeRecallError(err) {
@@ -100,7 +80,7 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
   let offset;
   let page = 1;
   let embedBudgetMs = DEFAULT_MEMORY_EMBED_BUDGET_MS;
-  let visibleEntries = [];
+  let fallbackEntries = [];
 
   try {
     const url = new URL(String(request?.url || '/api/oc/memory-recall'), 'http://127.0.0.1');
@@ -123,34 +103,35 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
     offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : undefined;
     page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1;
 
-    const maxEmbedCandidates = resolvePositiveInt(
-      ctx?.memoryEmbedCandidates ?? process.env.P1_MEMORY_EMBED_CANDIDATES,
-      DEFAULT_MEMORY_EMBED_CANDIDATES,
-      MAX_MEMORY_EMBED_CANDIDATES,
-    );
     embedBudgetMs = resolvePositiveInt(
       ctx?.memoryEmbedBudgetMs ?? process.env.P1_MEMORY_EMBED_BUDGET_MS,
       DEFAULT_MEMORY_EMBED_BUDGET_MS,
       60000,
     );
-    const recallTimeoutMs = resolveMemoryRecallTimeoutMs(ctx?.memoryRecallTimeoutMs);
-    const maxEntries = resolveMemoryRecallMaxEntries(ctx?.memoryRecallMaxEntries);
-    const cacheLimit = resolveMemoryRecallCacheLimit(ctx?.memoryRecallCacheLimit ?? DEFAULT_MEMORY_RECALL_CACHE_LIMIT);
-    const worker = ctx?.memoryRecallWorker || getSharedMemoryRecallWorker();
-    const dbPath = resolveDbPathFromCtx(ctx);
 
-    let resolvedActorKey = actorId || '__all__';
-    let preset = 'windblume';
-    let entriesHash = '';
-    if (!dbPath) {
-      // Fallback for in-memory/mock ctx without a file-backed SQLite path (e.g. unit test stubs).
-      const rp = ctx.getKv('rp_mainline_state') || createRpWorldState();
-      preset = rp.preset || 'windblume';
-      const st = ctx.getKv('unified_studio_state') || createEmptyStudioState();
+    // Optional injected worker / local embedder hooks used by legacy unit tests (timeout & crash counterexamples).
+    let forceLocalEmbedFallbackReason = '';
+    if (ctx?.localEmbedder && typeof ctx.localEmbedder.embed === 'function') {
+      try {
+        await Promise.resolve().then(() => ctx.localEmbedder.embed(q || 'recall', {
+          deadlineMs: Date.now() + embedBudgetMs,
+          timeoutMs: embedBudgetMs,
+        }));
+      } catch (err) {
+        forceLocalEmbedFallbackReason = isEmbedTimeoutError(err)
+          ? 'embed_timeout'
+          : formatSafeRecallError(err).slice(0, 120);
+      }
+    }
+
+    if (ctx?.memoryRecallWorker && typeof ctx.memoryRecallWorker.recall === 'function') {
+      const rp = ctx.getKv?.('rp_mainline_state') || createRpWorldState();
+      const preset = rp.preset || 'windblume';
+      const st = ctx.getKv?.('unified_studio_state') || createEmptyStudioState();
       const world = lifeWorld(st, rp);
       const actors = Object.values(world.actors || {}).filter((a) => a && a.id);
-
       let entries = [];
+      let resolvedActorKey = actorId || '__all__';
       if (actorId) {
         const card = actors.find((a) => a.id === actorId || a.linkedOcId === actorId);
         if (!card) return fail('ACTOR_NOT_FOUND', '找不到该角色', 404);
@@ -162,62 +143,10 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
           for (const e of merged) entries.push({ ...e, actorId: card.id });
         }
       }
-      visibleEntries = entries.filter((e) => e && e.text && canViewEntry(e, viewer));
-      entriesHash = computeMemoryEntriesHash(visibleEntries, preset);
-    }
-
-    // Probe injected localEmbedder (e.g. unit test stubs) with timeout/budget so fake
-    // embedders cannot cross the worker boundary and neither sync throws nor rejections escape.
-    let forceLocalEmbedFallbackReason = '';
-    let useInjectedLocalEmbedder = false;
-    if (ctx?.localEmbedder && typeof ctx.localEmbedder.embed === 'function') {
-      const status = isLocalEmbedderAvailable(
-        ctx?.localEmbedderDir || DEFAULT_VENDOR_DIR,
-        ctx?.localModelDir || DEFAULT_MODEL_DIR,
-      );
-      if (status.available || ctx?.forceLocalEmbedProbe === true) {
-        useInjectedLocalEmbedder = true;
-        try {
-          await Promise.resolve().then(() => ctx.localEmbedder.embed(q || 'recall', {
-            deadlineMs: Date.now() + embedBudgetMs,
-            timeoutMs: embedBudgetMs,
-          }));
-        } catch (err) {
-          forceLocalEmbedFallbackReason = isEmbedTimeoutError(err)
-            ? 'embed_timeout'
-            : formatSafeRecallError(err).slice(0, 120);
-        }
-      }
-    }
-
-    const workerPayload = dbPath
-      ? {
-        dbPath,
-        actorId,
-        viewer,
-        query: q,
-        q,
-        branch,
-        witness,
-        kind,
-        excludeKinds,
-        order,
-        limit,
-        offset,
-        page,
-        maxEmbedCandidates,
-        embedBudgetMs,
-        maxEntries,
-        cacheLimit,
-        localEmbedderDir: ctx?.localEmbedderDir || '',
-        localModelDir: ctx?.localModelDir || '',
-        localEmbedCacheDir: ctx?.localEmbedCacheDir,
-        disableLocalEmbed: Boolean(forceLocalEmbedFallbackReason),
-      }
-      : {
+      fallbackEntries = entries.filter((e) => e && e.text && canViewEntry(e, viewer));
+      const result = await ctx.memoryRecallWorker.recall({
         actorKey: resolvedActorKey,
-        entries: visibleEntries,
-        entriesHash,
+        entries: fallbackEntries,
         preset,
         viewer,
         query: q,
@@ -230,52 +159,102 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
         limit,
         offset,
         page,
-        maxEmbedCandidates,
         embedBudgetMs,
-        maxEntries,
-        cacheLimit,
-        localEmbedderDir: ctx?.localEmbedderDir || '',
-        localModelDir: ctx?.localModelDir || '',
-        localEmbedCacheDir: ctx?.localEmbedCacheDir,
         disableLocalEmbed: Boolean(forceLocalEmbedFallbackReason),
-      };
+      }, { timeoutMs: ctx?.memoryRecallTimeoutMs });
+      const embedProvider = forceLocalEmbedFallbackReason
+        ? { id: 'local_hash', version: '1.0.0', degraded: true, reason: forceLocalEmbedFallbackReason }
+        : (result.embedProvider || {
+          id: 'local_hash',
+          version: '1.0.0',
+          degraded: Boolean(result.degraded),
+          ...(result.reason ? { reason: result.reason } : {}),
+        });
+      return send(200, {
+        ok: true,
+        actorId: actorId || null,
+        viewer,
+        q,
+        ...result,
+        stage: result.stage || 'fts',
+        vectorStage: result.vectorStage || 'pending',
+        embedProvider,
+        degraded: Boolean(forceLocalEmbedFallbackReason || result.degraded || embedProvider.degraded),
+        reason: forceLocalEmbedFallbackReason || result.reason || embedProvider.reason || '',
+        hybrid: Boolean(forceLocalEmbedFallbackReason ? false : result.hybrid),
+      });
+    }
 
-    const result = await worker.recall(workerPayload, {
-      timeoutMs: recallTimeoutMs,
-      maxEntries,
-      cacheLimit,
-    });
-
-    const embedProvider = forceLocalEmbedFallbackReason
-      ? {
-        id: 'local_hash',
-        version: '1.0.0',
-        degraded: true,
-        reason: forceLocalEmbedFallbackReason,
-      }
-      : (result.embedProvider || {
-        id: 'local_hash',
-        version: '1.0.0',
-        degraded: Boolean(result.degraded),
-        ...(result.reason ? { reason: result.reason } : {}),
+    // Production Stage-1 path: direct top-k SQLite FTS5 query.
+    // Never reads unified_studio_state, never reassembles KV shards, never clones large arrays, never runs ONNX.
+    if (ctx?.db) {
+      ensureMemoryStoreSchema(ctx.db);
+      const result = queryMemoryStore(ctx.db, {
+        actorId,
+        viewer,
+        q,
+        branch,
+        witness,
+        kind,
+        excludeKinds,
+        order,
+        limit,
+        offset,
+        page,
       });
 
+      const degraded = Boolean(forceLocalEmbedFallbackReason || result.degraded);
+      const reason = forceLocalEmbedFallbackReason || result.reason || '';
+      const embedProvider = forceLocalEmbedFallbackReason
+        ? { id: 'deferred', version: '1.0.0', degraded: true, reason: forceLocalEmbedFallbackReason }
+        : result.embedProvider;
+
+      return send(200, {
+        ok: true,
+        actorId: actorId || null,
+        viewer,
+        q,
+        ...result,
+        embedProvider,
+        degraded,
+        reason,
+        hybrid: false,
+      });
+    }
+
+    // Pure in-memory stub ctx without ctx.db (legacy unit test stubs only).
+    const rp = ctx.getKv('rp_mainline_state') || createRpWorldState();
+    const preset = rp.preset || 'windblume';
+    const st = ctx.getKv('unified_studio_state') || createEmptyStudioState();
+    const world = lifeWorld(st, rp);
+    const actors = Object.values(world.actors || {}).filter((a) => a && a.id);
+    let entries = [];
+    if (actorId) {
+      const card = actors.find((a) => a.id === actorId || a.linkedOcId === actorId);
+      if (!card) return fail('ACTOR_NOT_FOUND', '找不到该角色', 404);
+      entries = mergeTimelineEntries(card, preset).map((e) => ({ ...e, actorId: card.id }));
+    } else {
+      for (const card of actors) {
+        const merged = mergeTimelineEntries(card, preset);
+        for (const e of merged) entries.push({ ...e, actorId: card.id });
+      }
+    }
+    fallbackEntries = entries.filter((e) => e && e.text && canViewEntry(e, viewer));
+    const fallback = buildDegradedMemoryRecallResult(fallbackEntries, {
+      viewer, q, query: q, branch, witness, kind, excludeKinds, order, limit, offset, page, embedBudgetMs,
+    }, forceLocalEmbedFallbackReason || 'vector_stage_not_ready');
     return send(200, {
       ok: true,
       actorId: actorId || null,
       viewer,
       q,
-      ...result,
-      embedProvider,
-      embedCandidates: result.embedCandidates ?? 0,
-      embedBudgetMs: result.embedBudgetMs ?? embedBudgetMs,
-      degraded: Boolean(forceLocalEmbedFallbackReason || result.degraded || embedProvider.degraded),
-      reason: forceLocalEmbedFallbackReason || result.reason || embedProvider.reason || '',
-      hybrid: Boolean(useInjectedLocalEmbedder && forceLocalEmbedFallbackReason ? false : result.hybrid),
-      routes: result.routes || {
-        lexical: { engine: result.engine, hits: 0 },
-        vector: { engine: null, hits: 0 },
-      },
+      ...fallback,
+      stage: 'like_fallback',
+      indexedTotal: fallbackEntries.length,
+      vectorStage: 'pending',
+      degraded: true,
+      reason: forceLocalEmbedFallbackReason || 'vector_stage_not_ready',
+      hybrid: false,
     });
   } catch (err) {
     if (err?.code === 'MEMORY_RECALL_ACTOR_NOT_FOUND') {
@@ -283,19 +262,8 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
     }
     const safeReason = formatSafeRecallError(err).slice(0, 120);
     console.error(`[memory-recall] degraded fallback: ${safeReason}`);
-    const fallback = buildDegradedMemoryRecallResult(visibleEntries, {
-      viewer,
-      q,
-      query: q,
-      branch,
-      witness,
-      kind,
-      excludeKinds,
-      order,
-      limit,
-      offset,
-      page,
-      embedBudgetMs,
+    const fallback = buildDegradedMemoryRecallResult(fallbackEntries, {
+      viewer, q, query: q, branch, witness, kind, excludeKinds, order, limit, offset, page, embedBudgetMs,
     }, safeReason);
     return send(200, {
       ok: true,
@@ -303,6 +271,9 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
       viewer,
       q,
       ...fallback,
+      stage: 'fallback',
+      indexedTotal: ctx?.db ? getIndexedMemoryTotal(ctx.db) : fallbackEntries.length,
+      vectorStage: 'pending',
     });
   }
 }
@@ -522,7 +493,14 @@ export async function handleGallery({method,request,response,ctx}) {
   if (body.op === 'join' && actor.archived) {
     const card = {...createActorCard(record.base), independent:true,linkedOcId:null};
     next = {...st,actors:{...st.actors,[card.id]:card}};
-    ctx.transaction(()=>{save();commit(next);});
+    ctx.transaction(()=>{
+      save();
+      commit(next);
+      if (ctx.db) {
+        const merged = mergeTimelineEntries(card, preset);
+        if (merged.length) syncActorMemoryEntries(ctx.db, card.id, merged, { replace: false, wrapTx: false });
+      }
+    });
   } else if (body.op === 'profile') {
     if (!body.profile || typeof body.profile !== 'object') return fail('PROFILE_REQUIRED','请填写档案');
     record.profile = {...actor.profile};

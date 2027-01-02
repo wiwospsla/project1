@@ -5,6 +5,7 @@ import { recordHistoryStep, normalizeHistory } from '../../core/sharded_history.
 import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { createRpWorldState } from '../../core/rp_engine.mjs';
 import { lifeAction, lifeWorld, lifeSnapshot, waitingFor, searchLifeTimeline } from '../../core/life.mjs';
+import { syncStudioStateMemories } from '../../infrastructure/memory_store_sqlite.mjs';
 import { createDefaultOcGraph, OC_MIND_MODULE_VERSION } from '../../core/oc_mind_engine.mjs';
 import { STORY_PROCESS_MODULE_VERSION, STORY_PROVIDER_ID } from '../../core/story_process.mjs';
 import { ensurePluginRegistry, togglePluginEnabled } from '../../core/plugin_host.mjs';
@@ -195,8 +196,18 @@ export function createLifeController(ctx, testInterval) {
         const start = current.studioRev || 0;
         setKv('life_revision_range',{from:prior?.to === start ? prior.from : start,to:next.studioRev});
       }
-      setKv('unified_studio_state',next);
+      if (ctx.db && typeof ctx.withMemorySyncSuppressed === 'function') {
+        ctx.withMemorySyncSuppressed(() => setKv('unified_studio_state', next));
+      } else {
+        setKv('unified_studio_state', next);
+      }
       setKv('unified_studio_history',recorded.history);
+      if (ctx.db) {
+        syncStudioStateMemories(ctx.db, next, {
+          preset: player?.preset || next?.preset || 'windblume',
+          prevState: current,
+        });
+      }
       if (command?.key) receipt = persistReceipt(ctx, command, next.studioRev);
     });
     return receipt ? { ok: true, replayed: false, receipt } : { ok: true };

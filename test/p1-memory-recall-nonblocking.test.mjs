@@ -98,11 +98,14 @@ function seedLargeMemoryDb(dbPath, actorId, timeline, { paddingBytes = BIG_KV_PA
   }
 }
 
-test('memory-recall nonblocking: gallery_routes delegates indexing to worker_threads controller', () => {
+test('memory-recall nonblocking: gallery_routes uses SQLite FTS5 two-stage path without createMemoryIndex/queryMemoryIndex', () => {
   const gallerySrc = readFileSync(join(ROOT, 'src/ui/routes/gallery_routes.mjs'), 'utf8');
   assert.ok(!gallerySrc.includes('createMemoryIndex('), 'gallery_routes must not build indexes on main thread');
   assert.ok(!gallerySrc.includes('queryMemoryIndex('), 'gallery_routes must not score indexes on main thread');
+  assert.ok(!gallerySrc.includes('createMemoryIndex'), 'gallery_routes must not import createMemoryIndex');
+  assert.ok(!gallerySrc.includes('queryMemoryIndex'), 'gallery_routes must not import queryMemoryIndex');
   assert.ok(!gallerySrc.includes('minisearch.min.js'), 'gallery_routes must not load MiniSearch on main thread');
+  assert.ok(gallerySrc.includes('queryMemoryStore('), 'gallery_routes must use SQLite FTS5 queryMemoryStore');
 
   const nodeSrc = readFileSync(join(ROOT, 'src/infrastructure/memory_recall_node.mjs'), 'utf8');
   assert.ok(nodeSrc.includes("from 'node:worker_threads'"), 'controller must use worker_threads');
@@ -136,6 +139,11 @@ test('memory-recall nonblocking: 6 concurrent /api/health stay 200 and < 500ms w
     assert.equal(seeded.sharded, true, 'unified_studio_state must be sharded in SQLite');
     assert.ok(seeded.shardCount >= 8, `expected multiple KV shards, got ${seeded.shardCount}`);
 
+    // Seed before cold query; run explicit rebuildMemoryIndex to ensure all 6000 entries are in SQLite FTS5.
+    const rebuildInfo = await server.rebuildMemoryIndex();
+    assert.equal(rebuildInfo.ok, true, 'rebuildMemoryIndex must succeed');
+    assert.equal(rebuildInfo.indexedTotal, ENTRY_COUNT, `indexedTotal must cover all ${ENTRY_COUNT} entries`);
+
     // Warm up one trivial health check so server socket/route initialization is complete.
     const warm = await fetch(`${base}/api/health`);
     assert.equal(warm.status, 200);
@@ -167,10 +175,10 @@ test('memory-recall nonblocking: 6 concurrent /api/health stay 200 and < 500ms w
       `[memory-recall-nb] entries=${ENTRY_COUNT} shards=${seeded.shardCount} samples=${healthTimes.length}`
       + ` healthMs=[${healthTimes.join(',')}] p95HealthMs=${p95HealthMs} maxHealthMs=${maxHealthMs}`
       + ` recallMs=${recall.ms} total=${recall.body?.total}`
-      + ` items=${recall.body?.items?.length ?? 0} engine=${recall.body?.engine} hybrid=${recall.body?.hybrid}`
+      + ` items=${recall.body?.items?.length ?? 0} engine=${recall.body?.engine} stage=${recall.body?.stage}`
+      + ` hybrid=${recall.body?.hybrid} indexedTotal=${recall.body?.indexedTotal}`
       + ` embedProvider=${recall.body?.embedProvider?.id} degraded=${recall.body?.degraded}`
-      + ` cacheHit=${recall.body?.cache?.cacheHit} dbLoads=${recall.body?.cache?.dbLoads}`
-      + ` lexBuilds=${recall.body?.cache?.lexicalBuilds} vecBuilds=${recall.body?.cache?.vectorBuilds}`,
+      + ` reason=${recall.body?.reason}`,
     );
     if (slowHealths.length > 0) {
       console.log(
@@ -180,9 +188,13 @@ test('memory-recall nonblocking: 6 concurrent /api/health stay 200 and < 500ms w
 
     assert.equal(recall.status, 200);
     assert.equal(recall.body.ok, true);
-    assert.equal(recall.body.engine, 'minisearch');
+    assert.equal(recall.body.engine, 'sqlite_fts5');
+    assert.equal(recall.body.stage, 'fts');
+    assert.equal(recall.body.indexedTotal, ENTRY_COUNT);
     assert.equal(recall.body.total, ENTRY_COUNT);
     assert.equal(recall.body.items.length, 20);
+    assert.equal(recall.body.degraded, true);
+    assert.ok(recall.body.reason && recall.body.reason.length > 0, 'reason must be non-empty when vector stage pending');
     assert.ok(recall.body.embedProvider && typeof recall.body.embedProvider.id === 'string', 'embedProvider must be present');
     assert.equal(recall.body.hasMore, true);
     assert.equal(recall.body.nextOffset, 20);
@@ -191,7 +203,10 @@ test('memory-recall nonblocking: 6 concurrent /api/health stay 200 and < 500ms w
     for (let i = 0; i < healths.length; i += 1) {
       assert.equal(healths[i].status, 200, `/api/health[${i}] status must be 200`);
     }
-    // 监工验收口径 p95 < 500ms；零超时且每次必须 HTTP 200，超过 500ms 的单样本打印观察
+    assert.ok(
+      maxHealthMs < 500,
+      `/api/health max blocked: ${maxHealthMs}ms >= 500ms (samples=${healthTimes.length}, p95=${p95HealthMs}ms)`,
+    );
     assert.ok(
       p95HealthMs < 500,
       `/api/health p95 blocked: ${p95HealthMs}ms >= 500ms (samples=${healthTimes.length}, max=${maxHealthMs}ms)`,
@@ -535,22 +550,16 @@ test('memory-recall nonblocking: timeout enters rebuild backoff instead of immed
   }
 });
 
-test('memory-recall nonblocking: 8000 entries + truncation + prewarm (real ONNX if available) stays responsive', async () => {
-  const dirs = makeTempDirs('p1-mem-8k-');
+test('memory-recall nonblocking: 9000+ entries indexed completely, 20 old samples hit, 6 health max < 500ms', async () => {
+  const dirs = makeTempDirs('p1-mem-9k-');
   const prevCache = process.env.P1_LOCAL_EMBED_CACHE_DIR;
   const prevMax = process.env.P1_MEMORY_RECALL_MAX_ENTRIES;
   const prevPrewarm = process.env.P1_MEMORY_RECALL_PREWARM;
-  const prevEmbedBudget = process.env.P1_MEMORY_EMBED_BUDGET_MS;
-  const prevRecallTimeout = process.env.P1_MEMORY_RECALL_TIMEOUT_MS;
   process.env.P1_LOCAL_EMBED_CACHE_DIR = dirs.cacheDir;
   process.env.P1_MEMORY_RECALL_MAX_ENTRIES = '6000';
   process.env.P1_MEMORY_RECALL_PREWARM = '1';
-  // 并发压测下给真实 ONNX 模型留足预算，避免冷加载超预算误降级；finally 中还原 env。
-  process.env.P1_MEMORY_EMBED_BUDGET_MS = '20000';
-  process.env.P1_MEMORY_RECALL_TIMEOUT_MS = '20000';
   resetMemoryRecallWorker();
 
-  const realAvail = isLocalEmbedderAvailable();
   const server = createMondstadtRpgServer({
     configPath: dirs.configPath,
     dataPath: dirs.dataPath,
@@ -559,28 +568,45 @@ test('memory-recall nonblocking: 8000 entries + truncation + prewarm (real ONNX 
   });
 
   try {
-    const entryCount = 8000;
-    const seeded = seedLargeMemoryDb(dirs.dbPath, 'oc_mem_8k', buildLargeTimeline(entryCount, 'k8'));
-    assert.equal(seeded.sharded, true, '8k state must be sharded in SQLite');
+    const entryCount = 9200;
+    const timeline = Array.from({ length: entryCount }, (_, i) => ({
+      id: `k9_e${i}`,
+      tick: i,
+      lifeTick: i,
+      worldTick: i,
+      text: `第${i}条档案 独标${String(i).padStart(5, '0')}号 风花节 晨曦酒庄 葡萄园 约定重逢`,
+      kind: i % 5 === 0 ? 'private_note' : 'life',
+      branch: 'windblume',
+      witness: 'self',
+      visibility: i % 3 === 0 ? 'private' : 'public',
+      private: i % 3 === 0,
+      tags: [`tag${i % 10}`, 'k9'],
+    }));
+    const seeded = seedLargeMemoryDb(dirs.dbPath, 'oc_mem_9k', timeline);
+    assert.equal(seeded.sharded, true, '9k state must be sharded in SQLite');
 
     const { port } = await server.start(0, '127.0.0.1');
     const base = `http://127.0.0.1:${port}`;
 
-    // Wait for startup background warmup timer (50ms) + worker warmup completion.
-    await new Promise((r) => setTimeout(r, 80));
+    // Wait for startup non-blocking chunked backfill (must cover ALL 9200 entries, never cap at 6000).
+    await new Promise((r) => setTimeout(r, 60));
     const warmInfo = await server.waitForRecallWarmup();
     console.log(
-      `[memory-recall-8k-warmup] realModel=${realAvail.available} warmInfo=${JSON.stringify({
+      `[memory-recall-9k-warmup] warmInfo=${JSON.stringify({
         ok: warmInfo?.ok,
-        warmed: warmInfo?.warmed,
-        indexedEntries: warmInfo?.indexedEntries,
-        truncated: warmInfo?.truncated,
-        embedWarmed: warmInfo?.embedWarmed,
+        indexedTotal: warmInfo?.indexedTotal,
+        tokenizer: warmInfo?.tokenizer,
         elapsedMs: warmInfo?.elapsedMs,
       })}`,
     );
+    assert.equal(warmInfo?.ok, true, 'startup backfill must succeed');
+    assert.ok(
+      (warmInfo?.indexedTotal ?? 0) >= 9000,
+      `indexedTotal must be >= 9000 (no 6000 truncation), got ${warmInfo?.indexedTotal}`,
+    );
+    assert.equal(warmInfo?.indexedTotal, entryCount, `indexedTotal must equal all ${entryCount} entries`);
 
-    const recallUrl = `${base}/api/oc/memory-recall?actorId=oc_mem_8k`
+    const recallUrl = `${base}/api/oc/memory-recall?actorId=oc_mem_9k`
       + `&q=${encodeURIComponent('晨曦酒庄 约定重逢')}&viewer=self&limit=20&offset=0`;
     const t0 = Date.now();
     const recallPromise = fetch(recallUrl).then(async (res) => ({
@@ -603,67 +629,59 @@ test('memory-recall nonblocking: 8000 entries + truncation + prewarm (real ONNX 
     const slowHealths = healths.map((h, i) => ({ i, ms: h.ms })).filter((h) => h.ms >= 500);
 
     console.log(
-      `[memory-recall-8k] entries=${entryCount} realModel=${realAvail.available} samples=${healthTimes.length}`
+      `[memory-recall-9k] entries=${entryCount} samples=${healthTimes.length}`
       + ` healthMs=[${healthTimes.join(',')}] p95HealthMs=${p95HealthMs} maxHealthMs=${maxHealthMs}`
       + ` recallStatus=${recall.status} recallMs=${recall.ms} total=${recall.body?.total}`
-      + ` indexedEntries=${recall.body?.indexedEntries} truncated=${recall.body?.truncated}`
-      + ` engine=${recall.body?.engine} hybrid=${recall.body?.hybrid}`
-      + ` embedProvider=${recall.body?.embedProvider?.id} degraded=${recall.body?.degraded}`
+      + ` indexedTotal=${recall.body?.indexedTotal} stage=${recall.body?.stage}`
+      + ` vectorStage=${recall.body?.vectorStage} engine=${recall.body?.engine}`
+      + ` hybrid=${recall.body?.hybrid} degraded=${recall.body?.degraded}`
       + ` reason=${recall.body?.reason}`,
     );
     if (slowHealths.length > 0) {
       console.log(
-        `[memory-recall-8k] slow /api/health samples (>=500ms): ${slowHealths.map((h) => `#${h.i}=${h.ms}ms`).join(', ')}`,
+        `[memory-recall-9k] slow /api/health samples (>=500ms): ${slowHealths.map((h) => `#${h.i}=${h.ms}ms`).join(', ')}`,
       );
     }
 
     assert.equal(recall.status, 200);
     assert.equal(recall.body.ok, true);
-    assert.ok(recall.body.total > 0, `warmed first user recall must return total > 0, got ${recall.body.total}`);
-    assert.equal(recall.body.indexedEntries, 6000, 'index must be capped at P1_MEMORY_RECALL_MAX_ENTRIES=6000');
-    assert.equal(recall.body.truncated, true, 'truncated must be true when 8000 > 6000');
-    assert.equal(recall.body.totalEntries, entryCount);
-    assert.ok(recall.body.embedCandidates <= 28, `embedCandidates must stay <= 28, got ${recall.body.embedCandidates}`);
-    if (realAvail.available) {
-      let modelRecall = recall;
-      if (recall.body.embedProvider?.id !== 'local_transformers') {
-        console.log(
-          `[memory-recall-8k] cold recall degraded to ${recall.body.embedProvider?.id}`
-          + ` (reason=${recall.body.embedProvider?.reason || recall.body.reason || ''}); verifying warm call`,
-        );
-        const warmStart = Date.now();
-        const warmRes = await fetch(recallUrl);
-        modelRecall = {
-          status: warmRes.status,
-          ms: Date.now() - warmStart,
-          body: await warmRes.json(),
-        };
-        console.log(
-          `[memory-recall-8k-warm] status=${modelRecall.status} ms=${modelRecall.ms}`
-          + ` total=${modelRecall.body?.total} embedProvider=${modelRecall.body?.embedProvider?.id}`
-          + ` degraded=${modelRecall.body?.degraded} reason=${modelRecall.body?.reason || ''}`,
-        );
-      }
-      assert.equal(modelRecall.status, 200);
-      assert.equal(modelRecall.body.ok, true);
-      assert.ok(modelRecall.body.total > 0, `warm recall must return total > 0, got ${modelRecall.body.total}`);
-      assert.equal(
-        modelRecall.body.embedProvider?.id,
-        'local_transformers',
-        'real ONNX embedder should serve warm recall',
+    assert.ok(recall.body.total > 0, `recall must return total > 0, got ${recall.body.total}`);
+    assert.ok(recall.body.items.length > 0, 'recall must return non-empty items');
+    assert.equal(recall.body.indexedTotal, entryCount, 'indexedTotal must cover all 9200 entries');
+    assert.equal(recall.body.degraded, true, 'degraded must be true when vector stage is pending');
+    assert.ok(recall.body.reason && recall.body.reason.length > 0, 'reason must be non-empty when degraded');
+    assert.equal(recall.body.hybrid, false, 'request path must not run sync ONNX');
+
+    // Deterministic 20 old-entry sample check (all from oldest 0..2999 range, strictly < 6000 cap).
+    const sampleIndices = Array.from({ length: 20 }, (_, k) => k * 147 + 13);
+    let sampleHits = 0;
+    for (const idx of sampleIndices) {
+      const marker = `独标${String(idx).padStart(5, '0')}号`;
+      const sr = await fetch(
+        `${base}/api/oc/memory-recall?actorId=oc_mem_9k&q=${encodeURIComponent(marker)}&viewer=self&limit=5`,
       );
+      assert.equal(sr.status, 200);
+      const sb = await sr.json();
+      assert.ok(sb.total > 0 && sb.items.some((e) => e.id === `k9_e${idx}`), `old entry ${marker} must be recalled`);
+      sampleHits += 1;
     }
+    console.log(`[memory-recall-9k-samples] hit=${sampleHits}/${sampleIndices.length}`);
+    assert.equal(sampleHits, 20, 'all 20 old-entry samples must hit');
 
     for (let i = 0; i < healths.length; i += 1) {
       assert.equal(healths[i].status, 200, `/api/health[${i}] status must be 200`);
     }
+    assert.ok(
+      maxHealthMs < 500,
+      `/api/health max blocked: ${maxHealthMs}ms >= 500ms (samples=${healthTimes.length}, p95=${p95HealthMs}ms)`,
+    );
     assert.ok(
       p95HealthMs < 500,
       `/api/health p95 blocked: ${p95HealthMs}ms >= 500ms (samples=${healthTimes.length}, max=${maxHealthMs}ms)`,
     );
 
     const postHealth = await fetch(`${base}/api/health`);
-    assert.equal(postHealth.status, 200, 'server must remain alive after 8k recall');
+    assert.equal(postHealth.status, 200, 'server must remain alive after 9k recall');
   } finally {
     resetMemoryRecallWorker();
     await server.stop();
@@ -673,10 +691,6 @@ test('memory-recall nonblocking: 8000 entries + truncation + prewarm (real ONNX 
     else process.env.P1_MEMORY_RECALL_MAX_ENTRIES = prevMax;
     if (prevPrewarm === undefined) delete process.env.P1_MEMORY_RECALL_PREWARM;
     else process.env.P1_MEMORY_RECALL_PREWARM = prevPrewarm;
-    if (prevEmbedBudget === undefined) delete process.env.P1_MEMORY_EMBED_BUDGET_MS;
-    else process.env.P1_MEMORY_EMBED_BUDGET_MS = prevEmbedBudget;
-    if (prevRecallTimeout === undefined) delete process.env.P1_MEMORY_RECALL_TIMEOUT_MS;
-    else process.env.P1_MEMORY_RECALL_TIMEOUT_MS = prevRecallTimeout;
     rmSync(dirs.dir, { recursive: true, force: true });
   }
 });

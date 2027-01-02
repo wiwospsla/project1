@@ -11,6 +11,7 @@ import { createDefaultWorldSim, injectTextIntoSim, stepWorldSim, projectNodeFocu
 import { ocRevision } from './oc_revision.mjs';
 import { matchIdentity } from '../../core/actor_identity.mjs';
 import { redactSecrets } from '../../infrastructure/security_guards.mjs';
+import { syncOcGraphMemories } from '../../infrastructure/memory_store_sqlite.mjs';
 import {
   createStoryProcessState,
   setSyuzhetMode,
@@ -447,8 +448,13 @@ export async function handleOcStoryRoute({ method, pathname, request, response, 
     }
     if (res.ok && !res.replayed) {
       const persist = () => {
-        setKv('oc_mind_graph_state', res.graph);
+        if (ctx.db && typeof ctx.withMemorySyncSuppressed === 'function') {
+          ctx.withMemorySyncSuppressed(() => setKv('oc_mind_graph_state', res.graph));
+        } else {
+          setKv('oc_mind_graph_state', res.graph);
+        }
         setKv(OC_RECEIPTS_KEY, res.receipts);
+        if (ctx.db) syncOcGraphMemories(ctx.db, res.graph, { wrapTx: false });
       };
       if (typeof transaction === 'function') transaction(persist);
       else persist();
@@ -1074,7 +1080,18 @@ export async function handleOcStoryRoute({ method, pathname, request, response, 
     }
     const res = applyOcGraphEdit(graph, body || {});
     if (!res.ok) return sendJson(response, 400, res);
-    setKv('oc_mind_graph_state', res.graph);
+    if (typeof transaction === 'function' && ctx.db) {
+      transaction(() => {
+        if (typeof ctx.withMemorySyncSuppressed === 'function') {
+          ctx.withMemorySyncSuppressed(() => setKv('oc_mind_graph_state', res.graph));
+        } else {
+          setKv('oc_mind_graph_state', res.graph);
+        }
+        syncOcGraphMemories(ctx.db, res.graph, { wrapTx: false });
+      });
+    } else {
+      setKv('oc_mind_graph_state', res.graph);
+    }
     return sendJson(response, 200, res);
   }
 

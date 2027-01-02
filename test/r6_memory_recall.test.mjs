@@ -194,7 +194,7 @@ test('r6 memory recall: live server GET /api/oc/memory-recall returns 200 with i
     assert.equal(pubRes.status, 200);
     const pubJson = await pubRes.json();
     assert.equal(pubJson.ok, true);
-    assert.equal(pubJson.engine, 'minisearch');
+    assert.equal(pubJson.engine, 'sqlite_fts5');
     assert.ok(Array.isArray(pubJson.items) && pubJson.items.length > 0);
     assert.equal(pubJson.items.some((e) => e.id === 'pub_1'), true);
     assert.equal(pubJson.items.some((e) => e.id === 'priv_1'), false);

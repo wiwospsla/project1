@@ -26,7 +26,9 @@ import { handleBoard } from './routes/board_routes.mjs';
 import { createProjectRuntime } from '../infrastructure/project_runtime.mjs';
 import { activateRuntime } from './routes/project_activation.mjs';
 import { handleGallery, handleMemoryRecall, handlePersona } from './routes/gallery_routes.mjs';
-import { createMemoryRecallWarmupHandle } from '../infrastructure/memory_recall_node.mjs';
+import {
+  ensureMemoryStoreSchema, rebuildMemoryStoreAsync, scheduleMemoryBackfill, syncKvWriteMemories,
+} from '../infrastructure/memory_store_sqlite.mjs';
 import { mediaAt, mediaKey } from '../core/subject_index.mjs';
 import { handleStyle, handlePreferences } from './routes/story_style.mjs';
 import { handleStyleRoute } from './routes/style_routes.mjs';
@@ -285,6 +287,7 @@ export function createMondstadtRpgServer({
       created_at INTEGER NOT NULL
     );
   `);
+  ensureMemoryStoreSchema(db);
 
   const selectKv = db.prepare('SELECT value FROM rp_kv WHERE key = ?');
   const selectKvShardKeys = db.prepare("SELECT key FROM rp_kv WHERE key >= ? AND key < ?");
@@ -331,7 +334,7 @@ export function createMondstadtRpgServer({
     'rp_mainline_state', 'world_sim_plus_state', 'oc_mind_graph_state', 'story_process_state',
     'unified_studio_state', 'emergence_state', 'director_state', 'director_trust', 'gear_bus_state',
     'author_preferences_v1', 'rp_projects_index']);
-  let runtimeVersion = 0;
+  let runtimeVersion = 0, memorySyncSuppressed = false, lastHealthQcAt = 0, lastHealthOk = 'unknown', lastHealthTbl = 0;
   function setKv(key, obj) {
     const raw = JSON.stringify(obj);
     const safeKey = String(key);
@@ -367,6 +370,9 @@ export function createMondstadtRpgServer({
     if (rpDomains.has(key)) {
       runtimeVersion++;
       upsertKv.run('rp_undo_revision', 'null');
+    }
+    if (!memorySyncSuppressed && (key === 'unified_studio_state' || key === 'oc_mind_graph_state')) {
+      syncKvWriteMemories(db, key, obj, { getPreset: () => getKv('rp_mainline_state')?.preset, onWarn: walLogWarn });
     }
     walWritesSinceCheckpoint += 1;
     if (walWritesSinceCheckpoint >= walCheckpointWrites) {
@@ -581,13 +587,16 @@ export function createMondstadtRpgServer({
   const startedAt = Date.now();
 
   function healthReport() {
-    let integrity = 'unknown';
-    let tables = 0;
-    try {
-      integrity = String(Object.values(db.prepare('PRAGMA quick_check').get())[0]);
-      tables = Number(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'").get().n);
-    } catch (error) {
-      integrity = `error: ${String(error?.message ?? error).slice(0, 120)}`;
+    let integrity = lastHealthOk, tables = lastHealthTbl;
+    const nowQc = Date.now();
+    if (nowQc - lastHealthQcAt >= 5000 || lastHealthOk !== 'ok') {
+      try {
+        integrity = String(Object.values(db.prepare('PRAGMA quick_check').get())[0]);
+        tables = Number(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'").get().n);
+        lastHealthQcAt = nowQc; lastHealthOk = integrity; lastHealthTbl = tables;
+      } catch (error) {
+        integrity = lastHealthOk = `error: ${String(error?.message ?? error).slice(0, 120)}`;
+      }
     }
     let walBytes = readWalBytes();
     if (walBytes > walLimitBytes && !walStopped && dbPath !== ':memory:') {
@@ -636,6 +645,7 @@ export function createMondstadtRpgServer({
   const routeCtx = {
     inactiveReferences:projectRuntime.inactiveReferences, maxBodyBytes: MAX_BODY_BYTES,
     db, backupDir, fullBackupStore, diag, healthReport, sendJson, readBody, getKv, setKv, transaction, getOcGraph,
+    withMemorySyncSuppressed(fn) { memorySyncSuppressed = true; try { return fn(); } finally { memorySyncSuppressed = false; } },
     listAssets, assetRoot, allowedSlots, assetExtensions, insertAsset, deleteAssetRow, maxAssetBytes: MAX_ASSET_BYTES,
     getAssetSlots: () => assetSlots,
     setAssetSlots: (next) => { assetSlots = next; },
@@ -1103,7 +1113,8 @@ export function createMondstadtRpgServer({
   });
 
   let stopPromise;
-  const recallWarmup = createMemoryRecallWarmupHandle(dbPath);
+  let memoryBackfill = null;
+  let memoryBackfillStarted = false;
 
   return {
     start(port = 0, host = '127.0.0.1') {
@@ -1112,15 +1123,20 @@ export function createMondstadtRpgServer({
         server.listen(port, host, () => {
           server.off('error', reject);
           life.start();
-          recallWarmup.schedule();
+          if (memoryBackfillStarted === false) {
+            memoryBackfillStarted = true;
+            memoryBackfill = scheduleMemoryBackfill(db, { delayMs: 25 });
+          }
           resolveStart({ port: server.address().port, host });
         });
       });
     },
-    waitForRecallWarmup: () => recallWarmup.wait(),
+    waitForRecallWarmup: () => (memoryBackfill ? memoryBackfill.wait() : Promise.resolve(null)),
+    rebuildMemoryIndex: (opts) => rebuildMemoryStoreAsync(db, opts),
     stop() {
       if (stopPromise) return stopPromise;
-      const cleanupPromise = recallWarmup.cleanup();
+      memoryBackfill?.cancel();
+      const cleanupPromise = memoryBackfill?.wait() || null;
       stopWalTimer();
       life.stop();
       stopPromise = new Promise((resolveStop, reject) => {
