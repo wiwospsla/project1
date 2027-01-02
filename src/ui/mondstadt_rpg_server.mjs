@@ -6,46 +6,17 @@ import { fileURLToPath } from 'node:url';
 import { createMondstadtSession, observeProjection, dispatchCommand } from '../shell/mondstadt_session.mjs';
 import { createDuelState, DEFAULT_TEXT_MAPPING, stepDuelTurn, computeDuelHash,
   projectDuelTheater, applyDuelOptions } from '../core/duel_layer_b.mjs';
-import {
-  createFestivalState,
-  applyFestivalAction,
-  computeFestivalHash,
-  projectFestivalView,
-  overlayMatchEvents,
-  configureFestivalActor,
-  stepFestivalAutonomousTick,
-  exportEventSnapshotChunk,
-  detachEventFromState,
-  importEventSnapshotChunk,
-  mergeEventSnapshots,
-  splitEventSnapshot,
-  computeNarrativeDispatchChain
-} from '../core/festival_kernel.mjs';
-import {
-  createDefaultWindblumeEmergence,
-  injectPotential,
-  setChannelRoute,
-  stepEmergenceToTick,
-  computeEmergenceHash,
-  projectBubbleLanes
-} from '../core/emergence_engine.mjs';
-import {
-  createDirectorState,
-  collectSignalFromBubble,
-  offerNextStorylet,
-  resolveOffer,
-  evaluateStagHuntRound,
-  updateTrustBelief,
-  extractCandidateProposition,
-  evaluatePropositionChain
-} from '../core/event_director.mjs';
-import {
-  createDailyRhythmState,
-  applyDailyEvent,
-  snapshotDailyRhythm,
-  advanceStoryOrGame,
-  parseCasualTxtToDraft
-} from '../core/slice_of_life.mjs';
+import { createFestivalState, applyFestivalAction, computeFestivalHash, projectFestivalView,
+  overlayMatchEvents, configureFestivalActor, stepFestivalAutonomousTick, exportEventSnapshotChunk,
+  detachEventFromState, importEventSnapshotChunk, mergeEventSnapshots, splitEventSnapshot,
+  computeNarrativeDispatchChain } from '../core/festival_kernel.mjs';
+import { createDefaultWindblumeEmergence, injectPotential, setChannelRoute, stepEmergenceToTick,
+  computeEmergenceHash, projectBubbleLanes } from '../core/emergence_engine.mjs';
+import { createDirectorState, collectSignalFromBubble, offerNextStorylet, resolveOffer,
+  evaluateStagHuntRound, updateTrustBelief, extractCandidateProposition,
+  evaluatePropositionChain } from '../core/event_director.mjs';
+import { createDailyRhythmState, applyDailyEvent, snapshotDailyRhythm, advanceStoryOrGame,
+  parseCasualTxtToDraft } from '../core/slice_of_life.mjs';
 import { DEFAULT_NPCS } from '../core/rp_engine.mjs';
 import { handleOpsRoute } from './routes/ops_routes.mjs';
 import { handleWorldModelRoute } from './routes/world_model_routes.mjs';
@@ -78,6 +49,10 @@ import { createDefaultOcGraph } from '../core/oc_mind_engine.mjs';
 import { createDiagnostics } from '../infrastructure/diagnostics.mjs';
 import { checkpointSqlite, listSqliteBackups, maybeAutoCheckpoint } from '../infrastructure/sqlite_ops.mjs';
 import { createFullBackupStore } from '../infrastructure/full_backup_store.mjs';
+import {
+  KV_SHARD_THRESHOLD_BYTES, KV_SHARD_CHUNK_BYTES,
+  shardValue, joinShards, isShardHeader, shardKeyFor, shardKeyPrefix,
+} from '../core/kv_shard.mjs';
 
 import { STATIC_ASSETS as assets } from './static_whitelist.mjs';
 
@@ -100,30 +75,13 @@ const defaultConfig = {
   showGovernorHud: true
 };
 
-const assetExtensions = new Map([
-  ['image/png', '.png'],
-  ['image/jpeg', '.jpg'],
-  ['image/webp', '.webp'],
-  ['image/gif', '.gif'],
-  ['audio/mpeg', '.mp3'],
-  ['audio/ogg', '.ogg'],
-  ['audio/wav', '.wav']
-]);
+const assetExtensions = new Map([['image/png', '.png'], ['image/jpeg', '.jpg'], ['image/webp', '.webp'],
+  ['image/gif', '.gif'], ['audio/mpeg', '.mp3'], ['audio/ogg', '.ogg'], ['audio/wav', '.wav']]);
 
 const assetMimes = new Map([...assetExtensions].map(([mime, ext]) => [ext, mime]));
-const ACTOR_SLOT_MAP = Object.freeze({
-  '温迪': 'actor_venti',
-  '迪卢克': 'actor_diluc',
-  '琴': 'actor_jean',
-  '芙萝拉': 'actor_flora',
-  '安柏': 'actor_amber',
-  '旅者': 'actor_traveler',
-  Technoblade: 'actor_technoblade',
-  Philza: 'actor_philza',
-  Tommy: 'actor_tommy',
-  Ranboo: 'actor_ranboo',
-  Dream: 'actor_dream',
-});
+const ACTOR_SLOT_MAP = Object.freeze({ '温迪': 'actor_venti', '迪卢克': 'actor_diluc', '琴': 'actor_jean',
+  '芙萝拉': 'actor_flora', '安柏': 'actor_amber', '旅者': 'actor_traveler', Technoblade: 'actor_technoblade',
+  Philza: 'actor_philza', Tommy: 'actor_tommy', Ranboo: 'actor_ranboo', Dream: 'actor_dream' });
 
 const allowedSlots = new Set([
   'bg', 'portrait', 'avatar', 'bgm',
@@ -327,6 +285,8 @@ export function createMondstadtRpgServer({
   `);
 
   const selectKv = db.prepare('SELECT value FROM rp_kv WHERE key = ?');
+  const selectKvShardKeys = db.prepare("SELECT key FROM rp_kv WHERE key >= ? AND key < ?");
+  const deleteKv = db.prepare('DELETE FROM rp_kv WHERE key = ?');
   const upsertKv = db.prepare(`
     INSERT INTO rp_kv (key, value) VALUES (?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value
@@ -345,7 +305,24 @@ export function createMondstadtRpgServer({
 
   function getKv(key, fallback) {
     const row = selectKv.get(key);
-    return row ? JSON.parse(row.value) : fallback;
+    if (!row) return fallback;
+    const parsed = JSON.parse(row.value);
+    if (!isShardHeader(parsed)) return parsed;
+    const chunks = [];
+    for (let i = 0; i < parsed.count; i += 1) {
+      const part = selectKv.get(shardKeyFor(key, i));
+      if (!part) {
+        walLogWarn(`[KV_SHARD_CORRUPT] key=${String(key)} missing=${i}`);
+        return fallback;
+      }
+      chunks.push(part.value);
+    }
+    const joined = joinShards(parsed, chunks);
+    if (!joined.ok) {
+      walLogWarn(`[KV_SHARD_CORRUPT] key=${String(key)} code=${joined.code}`);
+      return fallback;
+    }
+    return JSON.parse(joined.rawJson);
   }
 
   const rpDomains = new Set(['duel_state', 'last_settlement', 'festival_state', 'daily_rhythm_state',
@@ -355,15 +332,36 @@ export function createMondstadtRpgServer({
   let runtimeVersion = 0;
   function setKv(key, obj) {
     const raw = JSON.stringify(obj);
+    const safeKey = String(key);
     const bytes = raw === undefined ? 0 : Buffer.byteLength(raw, 'utf8');
-    if (bytes > kvWarnBytes) {
-      kvOversizedMap.set(key, bytes);
-      const safeKey = String(key);
-      walLogWarn(`[KV_SIZE_ALERT] key=${safeKey} bytes=${bytes} limitBytes=${kvWarnBytes}`);
+    const prefix = shardKeyPrefix(safeKey);
+    const rangeEnd = `${prefix.slice(0, -1)};`;
+    const plan = raw === undefined
+      ? { sharded: false, rows: [{ key: safeKey, value: raw }], header: null }
+      : shardValue(raw, {
+        key: safeKey,
+        thresholdBytes: KV_SHARD_THRESHOLD_BYTES,
+        chunkBytes: KV_SHARD_CHUNK_BYTES,
+      });
+    const newShardKeys = new Set(plan.sharded ? plan.rows.slice(1).map((r) => r.key) : []);
+    let maxRowBytes = 0;
+    for (const r of plan.rows) {
+      upsertKv.run(r.key, r.value);
+      const rb = r.value === undefined ? 0 : Buffer.byteLength(r.value, 'utf8');
+      if (rb > maxRowBytes) maxRowBytes = rb;
+    }
+    for (const old of selectKvShardKeys.all(prefix, rangeEnd)) {
+      if (!newShardKeys.has(old.key)) deleteKv.run(old.key);
+    }
+    if (plan.sharded) {
+      walLogWarn(`[KV_SIZE_SHARDED] key=${safeKey} bytes=${bytes} shards=${plan.header.count}`);
+    }
+    if (maxRowBytes > kvWarnBytes) {
+      kvOversizedMap.set(key, maxRowBytes);
+      walLogWarn(`[KV_SIZE_ALERT] key=${safeKey} bytes=${maxRowBytes} limitBytes=${kvWarnBytes}`);
     } else {
       kvOversizedMap.delete(key);
     }
-    upsertKv.run(key, raw);
     if (rpDomains.has(key)) {
       runtimeVersion++;
       upsertKv.run('rp_undo_revision', 'null');

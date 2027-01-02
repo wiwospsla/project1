@@ -50,6 +50,7 @@ export const STATIC_ASSETS = new Map([
   ['/core/keyframe_engine.mjs', ['../../core/keyframe_engine.mjs', 'application/javascript']],
   ['/core/render_arbiter.mjs', ['../../core/render_arbiter.mjs', 'application/javascript']],
   ['/core/puppet_rig.mjs', ['../../core/puppet_rig.mjs', 'application/javascript']],
+  ['/core/puppet_uv.mjs', ['../../core/puppet_uv.mjs', 'application/javascript']],
   ['/core/renderer_delegate.mjs', ['../../core/renderer_delegate.mjs', 'application/javascript']],
   ['/director/puppet', ['puppet.html', 'text/html']],
   ['/puppet.js', ['puppet.js', 'application/javascript']],

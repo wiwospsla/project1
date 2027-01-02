@@ -2,6 +2,7 @@
 // Line length <= 140 cols. Exposes window.p1PuppetStage when mounted in browser.
 
 import { renderScene, resolveSceneData } from '/core/renderer_delegate.mjs';
+import { uvToImagePoint } from '/core/puppet_uv.mjs';
 
 const isPlain = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const isFiniteNum = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -221,9 +222,9 @@ export function createPuppetStage(canvas, opts = {}) {
           const p0 = worldToCanvas(pos[2 * i0], pos[2 * i0 + 1], w, h);
           const p1 = worldToCanvas(pos[2 * i1], pos[2 * i1 + 1], w, h);
           const p2 = worldToCanvas(pos[2 * i2], pos[2 * i2 + 1], w, h);
-          const s0 = { x: uvs[2 * i0] * iw, y: uvs[2 * i0 + 1] * ih };
-          const s1 = { x: uvs[2 * i1] * iw, y: uvs[2 * i1 + 1] * ih };
-          const s2 = { x: uvs[2 * i2] * iw, y: uvs[2 * i2 + 1] * ih };
+          const s0 = uvToImagePoint(uvs[2 * i0], uvs[2 * i0 + 1], iw, ih);
+          const s1 = uvToImagePoint(uvs[2 * i1], uvs[2 * i1 + 1], iw, ih);
+          const s2 = uvToImagePoint(uvs[2 * i2], uvs[2 * i2 + 1], iw, ih);
           drawTexturedTriangle(ctx, imgRec.img, s0, s1, s2, p0, p1, p2);
         }
       }

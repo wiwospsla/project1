@@ -2,6 +2,10 @@
 // POST /api/director/render-output — never writes KV or runs transactions.
 // Line width <= 140 columns.
 
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { VENDOR_OSS_ASSETS } from '../../core/film_export.mjs';
 import {
   composeSceneData,
   listRegisteredRenderers,
@@ -10,8 +14,36 @@ import {
 import { registerTheatreRenderer } from '../../core/theatre_renderer.mjs';
 
 const RENDER_OUTPUT_PATH = '/api/director/render-output';
+const STATIC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'static');
 
 const isPlain = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+let cachedVendorBundles = null;
+
+function vendorUrlToDiskPath(urlPath) {
+  const rel = String(urlPath || '').replace(/^\/+/, '');
+  return join(STATIC_DIR, ...rel.split('/'));
+}
+
+export function loadVendorBundlesFromDisk() {
+  if (cachedVendorBundles) return cachedVendorBundles;
+  const readAsset = (urlPath) => {
+    try {
+      return readFileSync(vendorUrlToDiskPath(urlPath), 'utf8');
+    } catch {
+      return '';
+    }
+  };
+  const animeJs = readAsset(VENDOR_OSS_ASSETS.animejs.url);
+  const animeLicense = readAsset(VENDOR_OSS_ASSETS.animejs.licenseUrl);
+  const vttJs = readAsset(VENDOR_OSS_ASSETS.vttjs.url);
+  const vttLicense = readAsset(VENDOR_OSS_ASSETS.vttjs.licenseUrl);
+  const bundle = { animeJs, animeLicense, vttJs, vttLicense };
+  if (animeJs && vttJs) {
+    cachedVendorBundles = bundle;
+  }
+  return bundle;
+}
 
 function ensureTheatreRegistered() {
   if (!listRegisteredRenderers().includes('theatre')) {
@@ -64,10 +96,11 @@ export async function handleRenderOutputRoute({ method, pathname, request, respo
     puppet: null,
     studioRev: readStudioRev(ctx),
   });
+  const vendorBundles = loadVendorBundlesFromDisk();
   const result = renderOutputWithFallback(sceneData, {
     rendererId,
     embedded,
-    vendorBundles: {},
+    vendorBundles,
     options,
   });
   if (!result.ok) {
