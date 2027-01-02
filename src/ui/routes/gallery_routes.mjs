@@ -39,8 +39,56 @@ const STORY_PLUGIN_ID = 'core_story_workbench';
 const text = (v,n=2000) => typeof v === 'string' ? v.trim().slice(0,n) : '';
 const clamp = (v,min,max,fallback) => Number.isFinite(v) ? Math.max(min,Math.min(max,v)) : fallback;
 const MAX_TIMELINE_LIMIT = 200;
+const DEFAULT_MEMORY_EMBED_CANDIDATES = 120;
+const MAX_MEMORY_EMBED_CANDIDATES = 200;
+const DEFAULT_MEMORY_EMBED_BUDGET_MS = 3000;
 const MINISEARCH_VENDOR_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '../static/vendor/minisearch/minisearch.min.js');
 let cachedMiniSearchCtor = null;
+
+function resolvePositiveInt(raw, fallback, max = Infinity) {
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n <= 0) return fallback;
+  return Math.min(n, max);
+}
+
+function buildEntryHaystack(e) {
+  return `${e.text || ''} ${e.kind || ''} ${e.sceneName || ''} ${e.branch || ''} ${e.witness || ''} ${(e.tags || []).join(' ')}`
+    .toLowerCase();
+}
+
+function selectEmbedCandidates(entries, query, MiniSearchCtor, preset, maxCandidates) {
+  if (!entries.length) return [];
+  const cap = Math.min(Math.max(1, maxCandidates), entries.length);
+  if (!query) return entries.slice(0, cap);
+  // Pre-filter via pure lexical index (no vector route) so we never embed the entire corpus unboundedly.
+  const lexIndex = createMemoryIndex(entries, {
+    MiniSearch: MiniSearchCtor,
+    preset,
+    disableVector: true,
+  });
+  const lexRes = queryMemoryIndex(lexIndex, {
+    query,
+    viewer: 'self',
+    limit: cap,
+    hybrid: false,
+  });
+  const picked = [];
+  const seen = new Set();
+  for (const item of lexRes.items || []) {
+    if (seen.has(item)) continue;
+    seen.add(item);
+    picked.push(item);
+    if (picked.length >= cap) return picked;
+  }
+  // Fill remaining candidate budget with newest entries so semantic-only recall still has candidates.
+  for (let i = entries.length - 1; i >= 0 && picked.length < cap; i -= 1) {
+    const item = entries[i];
+    if (seen.has(item)) continue;
+    seen.add(item);
+    picked.push(item);
+  }
+  return picked;
+}
 
 function loadMiniSearchCtor() {
   if (cachedMiniSearchCtor) return cachedMiniSearchCtor;
@@ -98,6 +146,19 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
   }
 
   const visibleEntries = entries.filter((e) => e && e.text && canViewEntry(e, viewer));
+  const MiniSearchCtor = loadMiniSearchCtor();
+  const maxEmbedCandidates = resolvePositiveInt(
+    ctx?.memoryEmbedCandidates ?? process.env.P1_MEMORY_EMBED_CANDIDATES,
+    DEFAULT_MEMORY_EMBED_CANDIDATES,
+    MAX_MEMORY_EMBED_CANDIDATES,
+  );
+  const embedBudgetMs = resolvePositiveInt(
+    ctx?.memoryEmbedBudgetMs ?? process.env.P1_MEMORY_EMBED_BUDGET_MS,
+    DEFAULT_MEMORY_EMBED_BUDGET_MS,
+    60000,
+  );
+  const embedDeadlineMs = Date.now() + embedBudgetMs;
+
   const modelRegistry = resolveModelProviders(process.env, {
     probeTransformers: () => isLocalEmbedderAvailable(ctx?.localEmbedderDir, ctx?.localModelDir),
   });
@@ -108,44 +169,110 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
       const embedderOpts = {};
       if (ctx?.localEmbedderDir) embedderOpts.vendorDir = ctx.localEmbedderDir;
       if (ctx?.localModelDir) embedderOpts.modelDir = ctx.localModelDir;
+      if (ctx?.localEmbedCacheDir !== undefined) embedderOpts.cacheDir = ctx.localEmbedCacheDir;
       localEmbedder = ctx?.localEmbedder || await createLocalEmbedder(embedderOpts);
     } catch (err) {
       localEmbedErr = String(err?.message || 'local_embedder_init_failed');
     }
   }
   const embedOpts = localEmbedder
-    ? { localEmbedder }
+    ? {
+      localEmbedder,
+      transformersEmbed: (val) => localEmbedder.embed(val, {
+        deadlineMs: embedDeadlineMs,
+        timeoutMs: embedBudgetMs,
+      }),
+    }
     : (localEmbedErr ? { localEmbedder: { embed() { throw new Error(localEmbedErr); } } } : {});
+
+  const fallbackEmbedProvider = () => ({
+    id: 'local_hash',
+    version: modelRegistry?.providers?.local_hash?.version || '1.0.0',
+    degraded: true,
+    reason: 'embed_timeout',
+  });
+
+  const remainingMs = () => Math.max(0, Math.floor(embedDeadlineMs - Date.now()));
   const embedProbe = localEmbedder
     ? await embedWithProviderAsync(modelRegistry, q || 'recall', embedOpts)
     : embedWithProvider(modelRegistry, q || 'recall', embedOpts);
-  const embedProvider = {
+  let embedProvider = {
     id: embedProbe.providerId,
     version: embedProbe.providerVersion,
     degraded: Boolean(embedProbe.degraded),
     ...(embedProbe.reason ? { reason: embedProbe.reason } : {}),
   };
   const useRealEmbed = embedProbe.providerId === 'local_transformers' && localEmbedder;
+  let finalUseRealEmbed = useRealEmbed;
   const docVectors = new Map();
   let queryVec = null;
-  if (useRealEmbed) {
-    if (q) queryVec = embedProbe.vector;
-    for (const e of visibleEntries) {
-      const hay = `${e.text || ''} ${e.kind || ''} ${e.sceneName || ''} ${e.branch || ''} ${e.witness || ''} ${(e.tags || []).join(' ')}`
-        .toLowerCase();
-      docVectors.set(hay, await localEmbedder.embed(hay));
+  let candidateCount = 0;
+
+  if (finalUseRealEmbed && q) {
+    queryVec = embedProbe.vector;
+    const candidates = selectEmbedCandidates(visibleEntries, q, MiniSearchCtor, preset, maxEmbedCandidates);
+    candidateCount = candidates.length;
+    const haystacks = [...new Set(candidates.map(buildEntryHaystack))];
+    if (haystacks.length > 0) {
+      if (remainingMs() <= 0) {
+        finalUseRealEmbed = false;
+        embedProvider = fallbackEmbedProvider();
+      } else {
+        try {
+          const vectors = typeof localEmbedder.embedMany === 'function'
+            ? await localEmbedder.embedMany(haystacks, { deadlineMs: embedDeadlineMs, timeoutMs: embedBudgetMs })
+            : await (async () => {
+              const out = [];
+              for (const h of haystacks) {
+                if (remainingMs() <= 0) {
+                  const e = new Error('local_embed_budget_exhausted');
+                  e.code = 'LOCAL_EMBED_TIMEOUT';
+                  throw e;
+                }
+                out.push(await localEmbedder.embed(h));
+              }
+              return out;
+            })();
+          for (let i = 0; i < haystacks.length; i += 1) {
+            if (Array.isArray(vectors[i]) && vectors[i].length > 0) {
+              docVectors.set(haystacks[i], vectors[i]);
+            }
+          }
+        } catch (err) {
+          finalUseRealEmbed = false;
+          docVectors.clear();
+          const isTimeout = err?.code === 'LOCAL_EMBED_TIMEOUT' || /timeout|budget/i.test(String(err?.message || ''));
+          embedProvider = {
+            id: 'local_hash',
+            version: modelRegistry?.providers?.local_hash?.version || '1.0.0',
+            degraded: true,
+            reason: isTimeout ? 'embed_timeout' : String(err?.message || 'embed_failed').slice(0, 120),
+          };
+        }
+      }
     }
+  } else if (finalUseRealEmbed && !q) {
+    // Empty query does not need vector search; skip embedding visible entries entirely.
+    finalUseRealEmbed = false;
   }
-  const index = createMemoryIndex(visibleEntries, {
-    MiniSearch: loadMiniSearchCtor(),
+
+  const indexEntries = finalUseRealEmbed
+    ? visibleEntries.filter((e) => docVectors.has(buildEntryHaystack(e)))
+    : visibleEntries;
+  const fallbackIndex = finalUseRealEmbed
+    ? createMemoryIndex(visibleEntries, { MiniSearch: MiniSearchCtor, preset, disableVector: true })
+    : null;
+  const vecIndex = createMemoryIndex(indexEntries, {
+    MiniSearch: MiniSearchCtor,
     preset,
-    embed: useRealEmbed
-      ? (value) => docVectors.get(value) || queryVec || []
+    disableVector: !q,
+    embed: finalUseRealEmbed
+      ? (value) => docVectors.get(value) || (value === q.toLowerCase() ? (queryVec || []) : [])
       : (value) => embedWithProvider(modelRegistry, value, embedOpts).vector,
-    embedDim: useRealEmbed ? localEmbedder.dim : undefined,
+    embedDim: finalUseRealEmbed ? localEmbedder.dim : undefined,
     embedProvider,
   });
-  const result = queryMemoryIndex(index, {
+  const result = queryMemoryIndex(vecIndex, {
     query: q,
     branch,
     witness,
@@ -156,6 +283,20 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
     offset,
     page,
   });
+  if (fallbackIndex && !result.total) {
+    const lexOnly = queryMemoryIndex(fallbackIndex, {
+      query: q, branch, witness, kind, viewer, order, limit, offset, page, hybrid: false,
+    });
+    if (lexOnly.total > 0) {
+      return send(200, {
+        ok: true, actorId: actorId || null, viewer, q, ...lexOnly,
+        embedProvider, embedCandidates: candidateCount, embedBudgetMs,
+        degraded: Boolean(embedProvider.degraded), reason: embedProvider.reason || '',
+        hybrid: false,
+        routes: lexOnly.routes || { lexical: { engine: lexOnly.engine, hits: 0 }, vector: { engine: null, hits: 0 } },
+      });
+    }
+  }
 
   return send(200, {
     ok: true,
@@ -164,6 +305,8 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
     q,
     ...result,
     embedProvider,
+    embedCandidates: candidateCount,
+    embedBudgetMs,
     degraded: Boolean(embedProvider.degraded),
     reason: embedProvider.reason || '',
     hybrid: Boolean(result.hybrid),

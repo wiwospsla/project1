@@ -1,16 +1,17 @@
 // Node.js offline runtime loader for the bge-small-zh-v1.5 ONNX embedder.
-// Uses onnxruntime-web (MIT, wasm) + @huggingface/tokenizers (Apache-2.0). Zero network access.
-// Model weights live outside src/ (data/models/bge-small-zh-v1.5 or P1_LOCAL_MODEL_DIR).
-// Lazy-loads and caches the ONNX session inside the current Node process.
+// Offloads all onnxruntime-web WASM loading and inference to a worker_threads Worker
+// so the main Node.js event loop stays responsive under concurrent HTTP traffic.
+// Provides batch chunking, timeout termination/recreation, and SHA-256 disk caching.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import {
   LOCAL_EMBED_DIM,
   LOCAL_EMBED_MODEL,
   checkVendorFiles,
-  createLocalEmbedderAdapter,
 } from '../core/local_embedder.mjs';
 
 export { LOCAL_EMBED_DIM, LOCAL_EMBED_MODEL };
@@ -18,18 +19,21 @@ export { LOCAL_EMBED_DIM, LOCAL_EMBED_MODEL };
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_VENDOR_DIR = resolve(MODULE_DIR, '../core/vendor/local_embedder');
 export const DEFAULT_MODEL_DIR = resolve(MODULE_DIR, '../../data/models/bge-small-zh-v1.5');
+export const DEFAULT_CACHE_DIR = resolve(MODULE_DIR, '../../data/cache/local_embed');
+export const DEFAULT_WORKER_PATH = resolve(MODULE_DIR, 'local_embedder_worker.mjs');
 export const LEGACY_VENDOR_MODEL_DIR = resolve(DEFAULT_VENDOR_DIR, 'bge-small-zh-v1.5');
 
-let cachedPromise = null;
+export const DEFAULT_MAX_BATCH = 32;
+export const DEFAULT_TIMEOUT_MS = 8000;
+
+let cachedInstance = null;
 let cachedKey = '';
 
-/**
- * Resolve model directory priority:
- * 1) Explicit modelDir arg
- * 2) process.env.P1_LOCAL_MODEL_DIR
- * 3) <repo>/data/models/bge-small-zh-v1.5
- * 4) Legacy <vendorDir>/bge-small-zh-v1.5 (if present on disk)
- */
+function parsePositiveInt(raw, fallback) {
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
+}
+
 export function resolveLocalModelDir(modelDir, vendorDir = DEFAULT_VENDOR_DIR) {
   if (modelDir) return resolve(modelDir);
   const envDir = (process.env.P1_LOCAL_MODEL_DIR || '').trim();
@@ -38,6 +42,59 @@ export function resolveLocalModelDir(modelDir, vendorDir = DEFAULT_VENDOR_DIR) {
   const legacyDir = resolve(vendorDir, 'bge-small-zh-v1.5');
   if (existsSync(legacyDir)) return legacyDir;
   return DEFAULT_MODEL_DIR;
+}
+
+export function resolveLocalEmbedCacheDir(cacheDir) {
+  if (cacheDir === false) return '';
+  if (typeof cacheDir === 'string' && cacheDir.trim()) return resolve(cacheDir.trim());
+  const envDir = (process.env.P1_LOCAL_EMBED_CACHE_DIR || '').trim();
+  if (envDir) return resolve(envDir);
+  return DEFAULT_CACHE_DIR;
+}
+
+export function resolveMaxBatch(maxBatch) {
+  if (Number.isSafeInteger(maxBatch) && maxBatch > 0) return maxBatch;
+  return parsePositiveInt(process.env.P1_LOCAL_EMBED_MAX_BATCH, DEFAULT_MAX_BATCH);
+}
+
+export function resolveTimeoutMs(timeoutMs) {
+  if (Number.isSafeInteger(timeoutMs) && timeoutMs > 0) return timeoutMs;
+  return parsePositiveInt(process.env.P1_LOCAL_EMBED_TIMEOUT_MS, DEFAULT_TIMEOUT_MS);
+}
+
+export function computeEmbedCacheKey(modelId, text) {
+  return createHash('sha256').update(`${modelId}|${String(text ?? '')}`).digest('hex');
+}
+
+function readDiskCache(cacheDir, key) {
+  if (!cacheDir) return null;
+  const filePath = join(cacheDir, `${key}.json`);
+  try {
+    if (!existsSync(filePath)) return null;
+    const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+    if (Array.isArray(raw) && raw.length === LOCAL_EMBED_DIM) return raw;
+    if (Array.isArray(raw?.vector) && raw.vector.length === LOCAL_EMBED_DIM) return raw.vector;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function writeDiskCache(cacheDir, key, vector) {
+  if (!cacheDir || !Array.isArray(vector) || vector.length !== LOCAL_EMBED_DIM) return;
+  try {
+    mkdirSync(cacheDir, { recursive: true });
+    const filePath = join(cacheDir, `${key}.json`);
+    writeFileSync(filePath, JSON.stringify(vector), 'utf8');
+  } catch {
+    // Cache writes are best-effort and must never break embedding calls.
+  }
+}
+
+function makeTypedError(code, message) {
+  const err = new Error(message || code);
+  err.code = code;
+  return err;
 }
 
 /**
@@ -51,114 +108,302 @@ export function isLocalEmbedderAvailable(vendorDir = DEFAULT_VENDOR_DIR, modelDi
 }
 
 /**
- * Lazily initializes and caches the offline ONNX embedder ({ embed, embedMany, dim, model }).
- * Throws if runtime/model files are missing or if ONNX/tokenizer initialization fails.
+ * Creates a Worker-backed local embedder controller.
+ * Supports optional hooks (workerFactory / workerPath / onWorkerCall / cacheDir / timeoutMs / maxBatch)
+ * for deterministic testing while keeping production calls strictly off the main thread.
+ */
+function createWorkerEmbedder({
+  vendorDir,
+  modelDir,
+  cacheDir,
+  workerPath = DEFAULT_WORKER_PATH,
+  workerFactory = null,
+  maxBatch,
+  timeoutMs,
+  onWorkerCall = null,
+}) {
+  let worker = null;
+  let nextReqId = 1;
+  let disposed = false;
+  let workerCalls = 0;
+  let cacheHits = 0;
+  const pending = new Map();
+  const memCache = new Map();
+
+  function rejectAllPending(err) {
+    for (const [id, entry] of pending.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(err);
+      pending.delete(id);
+    }
+  }
+
+  function terminateWorker() {
+    const w = worker;
+    worker = null;
+    if (!w) return;
+    try {
+      w.removeAllListeners?.();
+    } catch {
+      // ignore listener cleanup errors
+    }
+    try {
+      const res = w.terminate?.();
+      if (res && typeof res.catch === 'function') res.catch(() => {});
+    } catch {
+      // ignore termination errors
+    }
+  }
+
+  function ensureWorker() {
+    if (disposed) {
+      throw makeTypedError('LOCAL_EMBED_DISPOSED', 'local_embedder_disposed');
+    }
+    if (worker) return worker;
+    const w = typeof workerFactory === 'function'
+      ? workerFactory({ vendorDir, modelDir, workerPath })
+      : new Worker(workerPath, { workerData: { vendorDir, modelDir } });
+    if (typeof w.unref === 'function') w.unref();
+
+    w.on('message', (msg) => {
+      const entry = pending.get(msg?.id);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      pending.delete(msg.id);
+      if (msg?.error) {
+        entry.reject(makeTypedError(msg.error.code || 'LOCAL_EMBED_ERROR', msg.error.message || 'local_embed_error'));
+        return;
+      }
+      if (!Array.isArray(msg?.vectors)) {
+        entry.reject(makeTypedError('LOCAL_EMBED_INVALID_RESPONSE', 'local_embed_missing_vectors'));
+        return;
+      }
+      entry.resolve(msg.vectors);
+    });
+
+    w.on('error', (err) => {
+      if (worker === w) worker = null;
+      rejectAllPending(makeTypedError(err?.code || 'LOCAL_EMBED_WORKER_ERROR', err?.message || String(err)));
+    });
+
+    w.on('exit', (code) => {
+      if (worker === w) worker = null;
+      if (pending.size > 0) {
+        rejectAllPending(makeTypedError('LOCAL_EMBED_WORKER_EXIT', `local_embed_worker_exited:${code}`));
+      }
+    });
+
+    worker = w;
+    return w;
+  }
+
+  function dispatchBatch(texts, effectiveTimeoutMs) {
+    return new Promise((resolveBatch, rejectBatch) => {
+      let w;
+      try {
+        w = ensureWorker();
+      } catch (err) {
+        rejectBatch(err);
+        return;
+      }
+      const id = nextReqId;
+      nextReqId += 1;
+      workerCalls += 1;
+      if (typeof onWorkerCall === 'function') onWorkerCall({ id, count: texts.length, totalCalls: workerCalls });
+
+      const timer = setTimeout(() => {
+        if (!pending.has(id)) return;
+        pending.delete(id);
+        const err = makeTypedError('LOCAL_EMBED_TIMEOUT', `local_embed_timeout_after_${effectiveTimeoutMs}ms`);
+        terminateWorker();
+        rejectAllPending(err);
+        rejectBatch(err);
+      }, effectiveTimeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+
+      pending.set(id, { resolve: resolveBatch, reject: rejectBatch, timer });
+      try {
+        w.postMessage({ id, texts, vendorDir, modelDir });
+      } catch (err) {
+        clearTimeout(timer);
+        pending.delete(id);
+        rejectBatch(makeTypedError(err?.code || 'LOCAL_EMBED_POST_FAILED', err?.message || String(err)));
+      }
+    });
+  }
+
+  async function embedMany(texts, callOpts = {}) {
+    const list = Array.isArray(texts) ? texts : [texts];
+    if (!list.length) return [];
+
+    const effectiveMaxBatch = resolveMaxBatch(callOpts.maxBatch ?? maxBatch);
+    const effectiveTimeoutMs = resolveTimeoutMs(callOpts.timeoutMs ?? timeoutMs);
+    const deadlineMs = callOpts.deadlineMs;
+    const out = new Array(list.length);
+    const missIndices = [];
+    const missTexts = [];
+    const missKeys = [];
+
+    for (let i = 0; i < list.length; i += 1) {
+      const clean = String(list[i] ?? '').trim();
+      if (!clean) {
+        out[i] = new Array(LOCAL_EMBED_DIM).fill(0);
+        continue;
+      }
+      const key = computeEmbedCacheKey(LOCAL_EMBED_MODEL, clean);
+      if (memCache.has(key)) {
+        out[i] = memCache.get(key);
+        cacheHits += 1;
+        continue;
+      }
+      const diskVec = readDiskCache(cacheDir, key);
+      if (diskVec) {
+        memCache.set(key, diskVec);
+        out[i] = diskVec;
+        cacheHits += 1;
+        continue;
+      }
+      missIndices.push(i);
+      missTexts.push(clean);
+      missKeys.push(key);
+    }
+
+    if (!missTexts.length) return out;
+
+    const status = isLocalEmbedderAvailable(vendorDir, modelDir);
+    if (!status.available) {
+      throw makeTypedError('LOCAL_EMBED_UNAVAILABLE', status.reason || 'local_embedder_unavailable');
+    }
+
+    for (let start = 0; start < missTexts.length; start += effectiveMaxBatch) {
+      let chunkTimeout = effectiveTimeoutMs;
+      if (Number.isFinite(deadlineMs)) {
+        const remaining = Math.floor(deadlineMs - Date.now());
+        if (remaining <= 0) {
+          throw makeTypedError('LOCAL_EMBED_TIMEOUT', 'local_embed_budget_exhausted');
+        }
+        chunkTimeout = Math.min(chunkTimeout, remaining);
+      }
+      const sliceTexts = missTexts.slice(start, start + effectiveMaxBatch);
+      const sliceKeys = missKeys.slice(start, start + effectiveMaxBatch);
+      const sliceIdx = missIndices.slice(start, start + effectiveMaxBatch);
+      const vectors = await dispatchBatch(sliceTexts, chunkTimeout);
+      if (vectors.length !== sliceTexts.length) {
+        throw makeTypedError('LOCAL_EMBED_INVALID_RESPONSE', 'local_embed_vector_count_mismatch');
+      }
+      for (let j = 0; j < vectors.length; j += 1) {
+        const vec = vectors[j];
+        if (!Array.isArray(vec) || vec.length !== LOCAL_EMBED_DIM) {
+          throw makeTypedError('LOCAL_EMBED_DIM_MISMATCH', `local_embed_dim_mismatch:${vec?.length ?? 0}!=${LOCAL_EMBED_DIM}`);
+        }
+        memCache.set(sliceKeys[j], vec);
+        writeDiskCache(cacheDir, sliceKeys[j], vec);
+        out[sliceIdx[j]] = vec;
+      }
+    }
+
+    return out;
+  }
+
+  async function embed(text, callOpts = {}) {
+    const vectors = await embedMany([text], callOpts);
+    return vectors[0];
+  }
+
+  function dispose() {
+    disposed = true;
+    rejectAllPending(makeTypedError('LOCAL_EMBED_DISPOSED', 'local_embedder_disposed'));
+    terminateWorker();
+  }
+
+  function getStats() {
+    return {
+      workerCalls,
+      cacheHits,
+      memCacheSize: memCache.size,
+      pendingCount: pending.size,
+      hasWorker: Boolean(worker),
+    };
+  }
+
+  return {
+    dim: LOCAL_EMBED_DIM,
+    model: LOCAL_EMBED_MODEL,
+    cacheDir,
+    embed,
+    embedMany,
+    dispose,
+    getStats,
+  };
+}
+
+/**
+ * Lazily initializes and caches the Worker-backed offline ONNX embedder.
+ * Does NOT load WASM or model weights on the main thread.
  */
 export async function createLocalEmbedder(options = {}) {
   const vendorDir = resolve(options.vendorDir || DEFAULT_VENDOR_DIR);
   const modelDir = resolveLocalModelDir(options.modelDir, vendorDir);
-  const cacheKey = `${vendorDir}|${modelDir}`;
-  const useCache = options.cache !== false && !options.vendorDir && !options.modelDir;
-  if (useCache && cachedPromise && cachedKey === cacheKey) {
-    return cachedPromise;
+  const cacheDir = resolveLocalEmbedCacheDir(options.cacheDir);
+  const hasCustomOverrides = Boolean(
+    options.vendorDir
+    || options.modelDir
+    || options.cacheDir !== undefined
+    || options.workerFactory
+    || options.workerPath
+    || options.maxBatch !== undefined
+    || options.timeoutMs !== undefined
+    || options.onWorkerCall
+    || options.cache === false
+  );
+  const key = `${vendorDir}|${modelDir}|${cacheDir}`;
+  if (!hasCustomOverrides && cachedInstance && cachedKey === key) {
+    return cachedInstance;
   }
 
-  const init = (async () => {
-    const status = isLocalEmbedderAvailable(vendorDir, modelDir);
-    if (!status.available) {
-      throw new Error(status.reason || 'local_embedder_unavailable');
-    }
-
-    const tokEntry = pathToFileURL(join(vendorDir, 'tokenizers/tokenizers.min.js')).href;
-    const ortEntry = pathToFileURL(join(vendorDir, 'ort/ort.wasm.bundle.min.js')).href;
-    const tokJsonPath = join(modelDir, 'tokenizer.json');
-    const tokCfgPath = join(modelDir, 'tokenizer_config.json');
-    const wasmPath = join(vendorDir, 'ort/ort-wasm-simd-threaded.wasm');
-    const modelPath = join(modelDir, 'model_quantized.onnx');
-
-    const [tokMod, ort] = await Promise.all([import(tokEntry), import(ortEntry)]);
-    if (typeof tokMod?.Tokenizer !== 'function') {
-      throw new Error('local_embedder_tokenizer_missing');
-    }
-    if (!ort?.InferenceSession || !ort?.Tensor || !ort?.env?.wasm) {
-      throw new Error('local_embedder_ort_missing');
-    }
-
-    const tokJson = JSON.parse(readFileSync(tokJsonPath, 'utf8'));
-    const tokCfg = JSON.parse(readFileSync(tokCfgPath, 'utf8'));
-    const tokenizer = new tokMod.Tokenizer(tokJson, tokCfg);
-
-    ort.env.wasm.numThreads = 1;
-    ort.env.wasm.proxy = false;
-    ort.env.wasm.wasmBinary = readFileSync(wasmPath);
-
-    const modelBytes = readFileSync(modelPath);
-    const session = await ort.InferenceSession.create(modelBytes, {
-      executionProviders: ['wasm'],
-      graphOptimizationLevel: 'all',
-    });
-    const outputName = session.outputNames[0];
-
-    const adapter = createLocalEmbedderAdapter({
-      dim: LOCAL_EMBED_DIM,
-      encode: (text) => tokenizer.encode(text),
-      run: async ({ ids, attentionMask }) => {
-        const len = ids.length;
-        const inputIds = BigInt64Array.from(ids.map((x) => BigInt(x)));
-        const mask = BigInt64Array.from(attentionMask.map((x) => BigInt(x)));
-        const tokenTypes = BigInt64Array.from(ids.map(() => 0n));
-        const feeds = {
-          input_ids: new ort.Tensor('int64', inputIds, [1, len]),
-          attention_mask: new ort.Tensor('int64', mask, [1, len]),
-          token_type_ids: new ort.Tensor('int64', tokenTypes, [1, len]),
-        };
-        const out = await session.run(feeds);
-        const hidden = out[outputName];
-        return { data: hidden.data, dims: [...hidden.dims] };
-      },
-    });
-
-    return {
-      dim: adapter.dim,
-      model: adapter.model,
-      embed: (text) => adapter.embed(text),
-      async embedMany(texts) {
-        const list = Array.isArray(texts) ? texts : [texts];
-        const vectors = [];
-        for (const item of list) {
-          vectors.push(await adapter.embed(item));
-        }
-        return vectors;
-      },
-    };
-  })();
-
-  if (useCache) {
-    cachedPromise = init;
-    cachedKey = cacheKey;
-    init.catch(() => {
-      if (cachedPromise === init) {
-        cachedPromise = null;
-        cachedKey = '';
-      }
-    });
+  const status = isLocalEmbedderAvailable(vendorDir, modelDir);
+  if (!status.available) {
+    throw makeTypedError('LOCAL_EMBED_UNAVAILABLE', status.reason || 'local_embedder_unavailable');
   }
-  return init;
+
+  const instance = createWorkerEmbedder({
+    vendorDir,
+    modelDir,
+    cacheDir,
+    workerPath: options.workerPath || DEFAULT_WORKER_PATH,
+    workerFactory: options.workerFactory || null,
+    maxBatch: options.maxBatch,
+    timeoutMs: options.timeoutMs,
+    onWorkerCall: options.onWorkerCall || null,
+  });
+
+  if (!hasCustomOverrides) {
+    cachedInstance = instance;
+    cachedKey = key;
+  }
+  return instance;
 }
 
 /**
- * Convenience helper to embed one or more texts using the cached local ONNX model.
+ * Convenience helper to embed one or more texts using the cached Worker-backed local embedder.
  */
 export async function embedLocal(texts, options = {}) {
   const embedder = await createLocalEmbedder(options);
-  if (Array.isArray(texts)) return embedder.embedMany(texts);
-  return embedder.embed(texts);
+  if (Array.isArray(texts)) return embedder.embedMany(texts, options);
+  return embedder.embed(texts, options);
 }
 
 /**
- * Reset the in-process cached embedder instance (used in tests).
+ * Dispose and reset the in-process cached embedder instance (used in tests and shutdown).
  */
 export function resetLocalEmbedderCache() {
-  cachedPromise = null;
+  if (cachedInstance) {
+    try {
+      cachedInstance.dispose();
+    } catch {
+      // ignore dispose errors during cleanup
+    }
+  }
+  cachedInstance = null;
   cachedKey = '';
 }

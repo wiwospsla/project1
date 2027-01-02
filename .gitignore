@@ -8,6 +8,7 @@ config/app_config.json
 *.tmp
 .DS_Store
 data/models/
+data/cache/
 *.onnx
 src/core/vendor/**/model*.onnx
 src/core/vendor/**/tokenizer*.json
