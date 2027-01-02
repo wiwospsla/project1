@@ -27,6 +27,7 @@ export const STATIC_ASSETS = new Map([
   ['/director.js', ['director.js','application/javascript']],
   ['/core/direction.mjs', ['../../core/direction.mjs','application/javascript']],
   ['/core/film_export.mjs', ['../../core/film_export.mjs','application/javascript']],
+  ['/core/renderer_outputs.mjs', ['../../core/renderer_outputs.mjs','application/javascript']],
   ['/oc-gallery', ['oc_gallery.html','text/html']],
   ['/oc_gallery.css', ['oc_gallery.css','text/css']],
   ['/oc_gallery.js', ['oc_gallery.js','application/javascript']],

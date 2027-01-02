@@ -11,6 +11,11 @@ import {
   sanitizeExportFilename,
   VENDOR_OSS_ASSETS,
 } from '/core/film_export.mjs';
+import {
+  composeSceneData,
+  renderOutput,
+  renderOutputWithFallback,
+} from '/core/renderer_outputs.mjs';
 import { renderStylePackPanel } from './style_pack_panel.js';
 import { wireInspectorEntries } from './context_inspector.js';
 
@@ -1792,6 +1797,7 @@ function getPublishOptions() {
   const fallbackTitle = workTitle || (demo ? '修钟师 · 独立示例' : '未命名影像作品');
   return {
     title: $('publish-title')?.value?.trim() || fallbackTitle,
+    format: $('publish-format')?.value || 'interactive',
     credit: $('publish-credit')?.value?.trim() || '',
     endText: $('publish-end-text')?.value?.trim() || '完',
     aspectPresetId: $('publish-aspect')?.value || FILM_ASPECT_PRESETS[0].id,
@@ -2010,10 +2016,59 @@ async function runPublishExport() {
     }
 
     if (bar) bar.value = 88;
-    if (stageLabel) stageLabel.textContent = '3/4 正在内嵌开源引擎并封装离线独立 HTML 影像包…';
-    const vendorBundles = await loadVendorBundlesBrowser(controller.signal);
-    const html = renderOfflineFilmHtml(manifest, files, vendorBundles);
-    const filename = sanitizeExportFilename(manifest.title, 'html');
+    const format = opts.format || 'interactive';
+    const formatLabels = {
+      interactive: '互动影像',
+      storyboard: '手书 · 自动分镜',
+      comic: '漫剧 · 静态面板',
+      theatre: '关键帧手书（Theatre）',
+    };
+    let html;
+    let filename;
+    let formatNote = formatLabels[format] || '互动影像';
+    if (format === 'interactive') {
+      if (stageLabel) stageLabel.textContent = '3/4 正在内嵌开源引擎并封装离线独立 HTML 影像包…';
+      const vendorBundles = await loadVendorBundlesBrowser(controller.signal);
+      html = renderOfflineFilmHtml(manifest, files, vendorBundles);
+      filename = sanitizeExportFilename(manifest.title, 'html');
+    } else if (format === 'storyboard' || format === 'comic') {
+      if (stageLabel) stageLabel.textContent = `3/4 正在生成${formatNote}离线 HTML…`;
+      const sceneData = composeSceneData({ manifest, puppet: null, studioRev: 0 });
+      const primary = renderOutput(sceneData, { rendererId: format, embedded: files });
+      let out;
+      if (primary.ok) {
+        out = { ...primary, fellBack: false };
+      } else {
+        const vendorBundles = await loadVendorBundlesBrowser(controller.signal);
+        out = renderOutputWithFallback(sceneData, { rendererId: format, embedded: files, vendorBundles });
+      }
+      if (!out.ok) throw Object.assign(new Error(out.reason || out.code || 'RENDER_FAILED'), { code: out.code });
+      html = out.html;
+      filename = out.artifact?.filename || sanitizeExportFilename(manifest.title, 'html');
+      if (out.fellBack) formatNote = `${formatNote}（已回退为互动影像）`;
+    } else if (format === 'theatre') {
+      if (stageLabel) stageLabel.textContent = '3/4 正在请求服务端 Theatre 关键帧渲染…';
+      const resp = await fetch('/api/director/render-output', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ rendererId: 'theatre', manifest, embedded: files }),
+        signal: controller.signal,
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.ok || !data.html) {
+        const msg = data?.reason || data?.code || `HTTP_${resp.status}`;
+        throw Object.assign(new Error(msg), { code: data?.code || 'THEATRE_RENDER_FAILED' });
+      }
+      html = data.html;
+      filename = data.artifact?.filename || sanitizeExportFilename(manifest.title, 'html');
+      if (data.fellBack) formatNote = `${formatNote}（已回退为互动影像）`;
+    } else {
+      if (stageLabel) stageLabel.textContent = '3/4 正在内嵌开源引擎并封装离线独立 HTML 影像包…';
+      const vendorBundles = await loadVendorBundlesBrowser(controller.signal);
+      html = renderOfflineFilmHtml(manifest, files, vendorBundles);
+      filename = sanitizeExportFilename(manifest.title, 'html');
+      formatNote = '互动影像';
+    }
     const sizeKb = Math.max(1, Math.round(new Blob([html]).size / 1024));
 
     if (bar) bar.value = 100;
@@ -2023,10 +2078,14 @@ async function runPublishExport() {
     if (token === publishSeq) {
       if (resText) {
         const audioNote = preflight.hasAudio ? `含 ${preflight.audioCount} 段已授权本地配乐` : '静音版本（无配乐）';
-        resText.textContent = `已导出「${filename}」（约 ${sizeKb} KB · ${manifest.width}×${manifest.height} · 总时长 ${manifest.duration.toFixed(1)} 秒 · ${audioNote}）。原作品与修订号未改变，可离线双击打开或发给他人播放。`;
+        const dims = `${manifest.width}×${manifest.height}`;
+        const dur = `${manifest.duration.toFixed(1)} 秒`;
+        resText.textContent =
+          `已导出「${filename}」（形态：${formatNote} · 约 ${sizeKb} KB · ${dims} · ` +
+          `总时长 ${dur} · ${audioNote}）。原作品与修订号未改变，可离线双击打开或发给他人播放。`;
       }
       if (resBox) resBox.hidden = false;
-      notice(`离线影像成品已生成：${filename}（原作品未改动）。`);
+      notice(`离线影像成品已生成（${formatNote}）：${filename}（原作品未改动）。`);
     }
   } catch (err) {
     if (err?.name === 'AbortError' || controller.signal.aborted) {
@@ -2061,7 +2120,10 @@ $('publish-title')?.addEventListener('input', e => {
   e.target.dataset.edited = '1';
   renderPublishPreflight();
 });
-for (const id of ['publish-credit', 'publish-end-text', 'publish-aspect', 'publish-title-card', 'publish-end-card', 'publish-confirm-rights']) {
+for (const id of [
+  'publish-credit', 'publish-end-text', 'publish-aspect', 'publish-format',
+  'publish-title-card', 'publish-end-card', 'publish-confirm-rights',
+]) {
   $(id)?.addEventListener('change', () => renderPublishPreflight());
 }
 $('publish-form')?.addEventListener('submit', e => {

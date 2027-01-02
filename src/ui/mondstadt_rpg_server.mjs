@@ -4,14 +4,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createMondstadtSession, observeProjection, dispatchCommand } from '../shell/mondstadt_session.mjs';
-import {
-  createDuelState,
-  DEFAULT_TEXT_MAPPING,
-  stepDuelTurn,
-  computeDuelHash,
-  projectDuelTheater,
-  applyDuelOptions
-} from '../core/duel_layer_b.mjs';
+import { createDuelState, DEFAULT_TEXT_MAPPING, stepDuelTurn, computeDuelHash,
+  projectDuelTheater, applyDuelOptions } from '../core/duel_layer_b.mjs';
 import {
   createFestivalState,
   applyFestivalAction,
@@ -64,6 +58,7 @@ import { handleGallery, handleMemoryRecall } from './routes/gallery_routes.mjs';
 import { mediaAt, mediaKey } from '../core/subject_index.mjs';
 import { handleStyle, handlePreferences } from './routes/story_style.mjs';
 import { handleStyleRoute } from './routes/style_routes.mjs';
+import { handleRenderOutputRoute } from './routes/render_output_routes.mjs';
 import { handleSubjects } from './routes/subject_routes.mjs';
 import { handleAssetRoute } from './routes/asset_routes.mjs';
 import { handleStudioRoute } from './routes/studio_routes.mjs';
@@ -1066,6 +1061,8 @@ export function createMondstadtRpgServer({
       if (pathname === '/api/art/generate') return await generateArt(request,response,routeCtx);
       const productionHandled = await production.handle({ method, pathname, request, response });
       if (productionHandled) return;
+      const renderOutputHandled = await handleRenderOutputRoute({ method, pathname, request, response, ctx: routeCtx });
+      if (renderOutputHandled) return;
       if (pathname === '/api/board' || pathname === '/api/works') {
         return await handleBoard({method,request,response,ctx:routeCtx,independent:pathname === '/api/works'});
       }
