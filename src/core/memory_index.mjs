@@ -232,6 +232,14 @@ export function createMemoryIndex(actorOrEntries, options = {}) {
     ? options.vectorSimilarity
     : VECTOR_SIMILARITY_FLOOR;
   const rrfK = Number.isFinite(options.rrfK) && options.rrfK > 0 ? options.rrfK : RRF_K;
+  const embedProvider = options.embedProvider && typeof options.embedProvider === 'object'
+    ? {
+      id: String(options.embedProvider.id || ''),
+      version: String(options.embedProvider.version || ''),
+      degraded: Boolean(options.embedProvider.degraded),
+      ...(options.embedProvider.reason ? { reason: String(options.embedProvider.reason) } : {}),
+    }
+    : null;
 
   return {
     engine,
@@ -244,6 +252,7 @@ export function createMemoryIndex(actorOrEntries, options = {}) {
     vectorEngine: vectorIndex ? 'orama' : null,
     vectorSimilarity,
     rrfK,
+    ...(embedProvider ? { embedProvider } : {}),
   };
 }
 
@@ -329,6 +338,7 @@ export function queryMemoryIndex(index, options = {}) {
       totalPages,
       hasMore: nextOffset !== null,
       nextOffset,
+      ...(index.embedProvider ? { embedProvider: { ...index.embedProvider } } : {}),
     };
   }
 
@@ -432,6 +442,7 @@ export function queryMemoryIndex(index, options = {}) {
     totalPages,
     hasMore: nextOffset !== null,
     nextOffset,
+    ...(index.embedProvider ? { embedProvider: { ...index.embedProvider } } : {}),
   };
 }
 

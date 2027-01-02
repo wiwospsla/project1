@@ -1,10 +1,12 @@
 // src/infrastructure/llm_gateway.mjs - OpenAI-compatible chat completion gateway (no UI imports).
 // Never throws; never echoes the API key or stack traces in returned errors.
 
-const redact = (text, secret) => {
+export const redact = (text, secret) => {
   let s = String(text ?? '');
   if (secret) s = s.split(String(secret)).join('[redacted]');
-  return s.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]').slice(0, 300);
+  return s.replace(/(?:Bearer\s+\S+|sk-[A-Za-z0-9_-]{6,})/gi, (m) => (
+    m.toLowerCase().startsWith('bearer ') ? 'Bearer [redacted]' : 'sk-***'
+  )).slice(0, 300);
 };
 
 export async function callStructuredLlm({

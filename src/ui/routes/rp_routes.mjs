@@ -10,6 +10,11 @@ import { createDefaultOcGraph } from '../../core/oc_mind_engine.mjs';
 import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { compileStudioSteeringForRp, syncRpTurnIntoStudio } from '../../core/studio_rp_bridge.mjs';
 import { callStructuredLlm } from '../../infrastructure/llm_gateway.mjs';
+import {
+  resolveModelProviders,
+  completeWithProvider,
+  redactProviderSecrets,
+} from '../../core/model_providers.mjs';
 
 import {randomUUID,createHash} from 'node:crypto';
 import {publicOpinions} from '../../core/belief_disclosure.mjs';
@@ -553,44 +558,86 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
       prompt[0] = { role: 'system', content: `${prompt[0].content}\n${extraParts.join('\n')}` };
     }
     const activeLore = retrieveActiveLore(cur.lorebook, [playerAction, ...recent]);
-    const llmBase = (process.env.P1_LLM_BASE_URL || '').replace(/\/+$/, '');
-    const llmKey = process.env.P1_LLM_API_KEY || '';
-    const llmModel = process.env.P1_LLM_MODEL || 'gemini-helium';
+    const customAuth = typeof request.headers.authorization === 'string' ? request.headers.authorization.trim() : '';
+    const custom = Boolean(customAuth);
+    const modelRegistry = resolveModelProviders(process.env, {
+      ...(custom && typeof body?.llmBaseUrl === 'string' && /^https?:\/\//.test(body.llmBaseUrl)
+        ? { llmBaseUrl: body.llmBaseUrl } : {}),
+      ...(custom ? { llmApiKey: customAuth } : {}),
+      ...(body?.offline === true ? { offline: true } : {}),
+    });
+    const remoteCfg = modelRegistry.providers.remote_env;
+    const rawEnvKey = custom ? customAuth : (process.env.P1_LLM_API_KEY || '');
+    const authHdr = custom ? customAuth : (rawEnvKey ? `Bearer ${rawEnvKey}` : '');
+    const targetBase = remoteCfg?.baseUrl || '';
+    const llmModel = body?.model || remoteCfg?.model || '';
     let turnResult = null;
     let mode = 'offline_fallback';
     let llmError = null;
-    const authHdr = typeof request.headers.authorization === 'string' && request.headers.authorization.trim()
-      ? request.headers.authorization.trim()
-      : (llmKey ? `Bearer ${llmKey}` : '');
-    const custom = Boolean(request.headers.authorization?.trim());
-    const targetBase = custom && typeof body?.llmBaseUrl === 'string' && /^https?:\/\//.test(body.llmBaseUrl)
-      ? body.llmBaseUrl.replace(/\/+$/, '') : llmBase;
+    let modelProviderInfo = {
+      id: remoteCfg?.available ? 'remote_env' : 'local',
+      version: remoteCfg?.available ? remoteCfg.version : (modelRegistry.providers.local?.version || '1.0.0'),
+      kind: 'llm',
+    };
+    let modelDegraded = !remoteCfg?.available;
+    let modelReason = remoteCfg?.available ? '' : (remoteCfg?.reason || 'local_fallback');
+    let modelReceipt = null;
     const llmTimeout = Math.min(30000, Math.max(1000,
       Number(body?.timeoutMs) || Number(process.env.P1_RP_LLM_TIMEOUT_MS) || 4500));
-    if (!bound && !topic && targetBase && authHdr && body?.offline !== true) {
-      const extraHeaders = { Authorization: authHdr };
+    if (!bound && !topic && body?.offline !== true) {
+      const extraHeaders = authHdr ? { Authorization: authHdr } : {};
       if (targetBase.includes(':18911')) extraHeaders['x-nt-project'] = String(body?.projectId || 'p1-rp');
-      const llmRes = await callStructuredLlm({
-        baseUrl: targetBase,
-        apiKey: authHdr,
-        model: body?.model || llmModel,
+      const llmCall = await completeWithProvider(modelRegistry, {
         messages: prompt,
+        model: llmModel,
         maxTokens: 900,
         temperature: 0.8,
         timeoutMs: llmTimeout,
+        commandId: body?.commandId ? `llm:${body.commandId}` : '',
+        costCap: body?.costCap,
+      }, {
+        callStructuredLlm,
+        baseUrl: targetBase,
+        apiKey: authHdr,
+        model: llmModel,
         extraHeaders,
       });
-      if (llmRes.ok || llmRes.errorCode === 'EMPTY_CONTENT') {
-        const parsed = parseRpTurnOutput(llmRes.content);
-        if (parsed.ok && !guardScene(plan,parsed)) llmError = 'STORY_BOUNDARY';
+      if (!llmCall.ok && llmCall.code === 'COST_LIMIT_EXCEEDED') {
+        return sendJson(response, 400, {
+          ok: false,
+          code: 'COST_LIMIT_EXCEEDED',
+          provider: modelProviderInfo,
+          degraded: true,
+          reason: llmCall.reason,
+          estimatedUnits: llmCall.plan?.estimatedUnits,
+          cap: llmCall.plan?.cap,
+        });
+      }
+      modelReceipt = llmCall.receipt || null;
+      modelProviderInfo = llmCall.receipt?.provider || {
+        id: llmCall.providerId || 'local',
+        version: '1.0.0',
+        kind: 'llm',
+      };
+      modelDegraded = Boolean(llmCall.degraded);
+      modelReason = redactProviderSecrets(llmCall.reason || '');
+      if (llmCall.providerId === 'remote_env' && llmCall.ok && llmCall.result?.content) {
+        const parsed = parseRpTurnOutput(llmCall.result.content);
+        if (parsed.ok && !guardScene(plan, parsed)) llmError = 'STORY_BOUNDARY';
         else if (parsed.ok) { turnResult = parsed; mode = 'llm_live'; }
         else llmError = parsed.code;
-      } else {
-        llmError = redactSecrets(llmRes.errorCode === 'NETWORK_ERROR' ? llmRes.errorMessage : llmRes.errorCode);
+      } else if (llmCall.raw?.errorCode) {
+        llmError = redactSecrets(
+          llmCall.raw.errorCode === 'NETWORK_ERROR' ? llmCall.raw.errorMessage : llmCall.raw.errorCode,
+        );
       }
       diag.record({
-        level: llmRes.ok ? 'info' : 'warn', scope: 'llm-gateway', traceId: nextTraceId(),
-        code: llmRes.ok ? 'LLM_OK' : String(llmRes.errorCode || 'LLM_FAIL'), message: 'rp turn', latencyMs: llmRes.latencyMs,
+        level: llmCall.providerId === 'remote_env' && !llmCall.degraded ? 'info' : 'warn',
+        scope: 'llm-gateway',
+        traceId: nextTraceId(),
+        code: llmCall.raw?.errorCode ? String(llmCall.raw.errorCode) : (llmCall.degraded ? 'LLM_DEGRADED' : 'LLM_OK'),
+        message: `rp turn provider=${modelProviderInfo.id} degraded=${modelDegraded}`,
+        latencyMs: llmCall.raw?.latencyMs ?? 0,
       });
     }
     if (!turnResult) {
@@ -660,6 +707,10 @@ export async function handleRpRoute({ method, pathname, request, response, ctx }
     return sendJson(response, 200, {
       ok: true, mode, projectId:activeProject(), preset: isDsmp ? 'dsmp_s2' : 'windblume',
       receipt, llmError, turn: turnResult, state: nextState, phases: isDsmp ? DSMP_PHASES : [],
+      provider: modelProviderInfo,
+      degraded: modelDegraded,
+      reason: modelReason,
+      modelReceipt,
       storyPlan: { phase:plan.phase, reason:plan.reason, choices:plan.choices, selected:plan.selected },
       preferencePolicy: {
         status: prefPolicy.status,

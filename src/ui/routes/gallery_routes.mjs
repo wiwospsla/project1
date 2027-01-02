@@ -8,6 +8,7 @@ import { applyStudioAction, createEmptyStudioState } from '../../core/unified_st
 import { createRpWorldState } from '../../core/rp_engine.mjs';
 import { canViewEntry, lifeWorld, lifeSnapshot, mergeTimelineEntries } from '../../core/life.mjs';
 import { createMemoryIndex, queryMemoryIndex } from '../../core/memory_index.mjs';
+import { resolveModelProviders, embedWithProvider } from '../../core/model_providers.mjs';
 import { mediaKey } from '../../core/subject_index.mjs';
 import { recordHistoryStep } from '../../core/sharded_history.mjs';
 import { uploadAsset } from './asset_routes.mjs';
@@ -96,9 +97,19 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
   }
 
   const visibleEntries = entries.filter((e) => e && e.text && canViewEntry(e, viewer));
+  const modelRegistry = resolveModelProviders(process.env);
+  const embedProbe = embedWithProvider(modelRegistry, q || 'recall');
+  const embedProvider = {
+    id: embedProbe.providerId,
+    version: embedProbe.providerVersion,
+    degraded: Boolean(embedProbe.degraded),
+    ...(embedProbe.reason ? { reason: embedProbe.reason } : {}),
+  };
   const index = createMemoryIndex(visibleEntries, {
     MiniSearch: loadMiniSearchCtor(),
     preset,
+    embed: (value) => embedWithProvider(modelRegistry, value).vector,
+    embedProvider,
   });
   const result = queryMemoryIndex(index, {
     query: q,
@@ -118,6 +129,9 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
     viewer,
     q,
     ...result,
+    embedProvider,
+    degraded: Boolean(embedProvider.degraded),
+    reason: embedProvider.reason || '',
     hybrid: Boolean(result.hybrid),
     routes: result.routes || {
       lexical: { engine: result.engine, hits: 0 },
