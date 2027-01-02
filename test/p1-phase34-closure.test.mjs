@@ -19,10 +19,18 @@ import {
   negotiateSlot,
 } from '../src/core/plugin_host.mjs';
 import {
+  PACK_CURRENT_MANIFEST_VERSION,
   PACK_KIND_BOARD,
+  PACK_KIND_LIFE,
   PACK_KIND_OC,
+  PACK_KIND_PRIVATE_FULL,
   PACK_KIND_PUBLIC_WORK,
+  PACK_KIND_STORY,
+  PACK_KIND_STYLE,
+  PACK_MANIFEST_SCHEMA,
+  PACK_VERSION,
   buildPackEntries,
+  migratePackManifest,
   packToZip,
   unpackZip,
 } from '../src/core/backup_pack.mjs';
@@ -321,4 +329,157 @@ test('render_output_routes loads vendorBundles from disk and embeds scripts on f
   assert.equal(forcedFallback.out.data.rendererId, 'interactive');
   assert.ok(forcedFallback.out.data.html.includes(bundle.vttJs.slice(0, 40)));
   assert.ok(forcedFallback.out.data.html.includes(bundle.animeJs.slice(0, 40)));
+});
+
+test('life/style/story pack kinds roundtrip via real fs and stay byte-identical', () => {
+  const exportDir = mkdtempSync(join(tmpdir(), 'p1-pack-lss-export-'));
+  const importDir = mkdtempSync(join(tmpdir(), 'p1-pack-lss-import-'));
+  try {
+    const cases = [
+      {
+        kind: PACK_KIND_LIFE,
+        sourceSchema: 'p1.txt_draft.v1',
+        filename: 'sample.p1life',
+        entries: [
+          {
+            path: 'life/draft_day1.json',
+            bytes: Buffer.from(JSON.stringify({ title: '蒙德晨间手记', mood: '安宁', note: '风起地散步' }), 'utf8'),
+          },
+        ],
+      },
+      {
+        kind: PACK_KIND_STYLE,
+        sourceSchema: 'p1.style_pack.v1',
+        filename: 'sample.p1style',
+        entries: [
+          {
+            path: 'style/prose_gentle.json',
+            bytes: Buffer.from(JSON.stringify({ name: '温润日常文风', tone: '轻盈', sample: '风吹过蒲公英' }), 'utf8'),
+          },
+        ],
+      },
+      {
+        kind: PACK_KIND_STORY,
+        sourceSchema: 'p1.story_cube.v1',
+        filename: 'sample.p1story',
+        entries: [
+          {
+            path: 'story/cube_festival.json',
+            bytes: Buffer.from(JSON.stringify({ title: '风花节序幕', beats: ['集市', '广场', '尾声'] }), 'utf8'),
+          },
+        ],
+      },
+    ];
+
+    for (const c of cases) {
+      const built = buildPackEntries(
+        { kind: c.kind, createdAt: '2026-01-01T00:00:00.000Z', sourceSchema: c.sourceSchema },
+        c.entries,
+      );
+      assert.equal(built.ok, true, built.error);
+
+      const packed = packToZip(
+        fflate,
+        { kind: c.kind, createdAt: '2026-01-01T00:00:00.000Z', sourceSchema: c.sourceSchema },
+        c.entries,
+      );
+      assert.equal(packed.ok, true, packed.error);
+
+      const zipPath = join(exportDir, c.filename);
+      writeFileSync(zipPath, packed.bytes);
+
+      const diskBytes = readFileSync(zipPath);
+      const unpacked = unpackZip(fflate, diskBytes, { expectedKind: c.kind });
+      assert.equal(unpacked.ok, true, unpacked.error);
+      assert.equal(unpacked.entries.length, c.entries.length);
+
+      for (const entry of unpacked.entries) {
+        const destPath = join(importDir, c.kind, ...entry.relPath.split('/'));
+        mkdirSync(dirname(destPath), { recursive: true });
+        writeFileSync(destPath, entry.bytes);
+      }
+
+      for (const orig of c.entries) {
+        const expectedPath = `entries/${orig.path}`;
+        const extracted = unpacked.entries.find((e) => e.path === expectedPath);
+        assert.ok(extracted, `missing ${expectedPath}`);
+        const importedBytes = readFileSync(join(importDir, c.kind, ...orig.path.split('/')));
+        assert.deepEqual(Buffer.from(importedBytes), orig.bytes);
+        assert.equal(sha256(importedBytes), sha256(orig.bytes));
+      }
+    }
+  } finally {
+    rmSync(exportDir, { recursive: true, force: true });
+    rmSync(importDir, { recursive: true, force: true });
+  }
+});
+
+test('migratePackManifest preserves legacy v1 fields verbatim and rejects unsupported versions', () => {
+  const legacyPublic = {
+    schema: PACK_MANIFEST_SCHEMA,
+    kind: PACK_KIND_PUBLIC_WORK,
+    packVersion: PACK_VERSION,
+    sourceSchema: PUBLIC_EXPORT_SCHEMA,
+    createdAt: '2025-12-01T08:00:00.000Z',
+    generator: 'p1 0.9',
+    entryCount: 1,
+    entries: [{ path: 'entries/work.json', bytes: 12, sha256: 'a'.repeat(64) }],
+    customNote: '保留旧版备注字段',
+    customMeta: { author: '琴', flags: ['legacy', 'keep'] },
+    legacyCount: 7,
+  };
+
+  const migratedPub = migratePackManifest(legacyPublic);
+  assert.equal(migratedPub.ok, true);
+  assert.equal(migratedPub.migrated, true);
+  assert.equal(migratedPub.fromVersion, '1.0.0');
+  assert.equal(migratedPub.toVersion, PACK_CURRENT_MANIFEST_VERSION);
+  assert.equal(migratedPub.manifest.version, PACK_CURRENT_MANIFEST_VERSION);
+  for (const [k, v] of Object.entries(legacyPublic)) {
+    assert.deepEqual(migratedPub.manifest[k], v, `lost or altered field ${k}`);
+  }
+
+  const legacyPrivate = {
+    kind: PACK_KIND_PRIVATE_FULL,
+    packVersion: PACK_VERSION,
+    createdAt: '2025-11-15T12:30:00.000Z',
+    extraTag: '私有全量旧档',
+    extraNested: { snapshotId: 'snap_001', keep: true },
+  };
+  const migratedPriv = migratePackManifest(legacyPrivate);
+  assert.equal(migratedPriv.ok, true);
+  assert.equal(migratedPriv.migrated, true);
+  assert.equal(migratedPriv.manifest.version, PACK_CURRENT_MANIFEST_VERSION);
+  for (const [k, v] of Object.entries(legacyPrivate)) {
+    assert.deepEqual(migratedPriv.manifest[k], v, `lost or altered private field ${k}`);
+  }
+
+  const futureMajor = migratePackManifest({ ...legacyPublic, version: '9.0.0' });
+  assert.equal(futureMajor.ok, false);
+  assert.equal(futureMajor.code, 'UNSUPPORTED_PACK_VERSION');
+
+  const futureMinor = migratePackManifest({ ...legacyPublic, version: '1.9.0' });
+  assert.equal(futureMinor.ok, false);
+  assert.equal(futureMinor.code, 'UNSUPPORTED_PACK_VERSION');
+});
+
+test('plugin_host graph.render swaps back from graph_svg to cytoscape idempotently', () => {
+  const baseState = {};
+  const toSvg = bindSlot(baseState, { capability: 'graph.render', providerId: 'graph_svg' });
+  assert.equal(toSvg.ok, true);
+  assert.equal(toSvg.unchanged, false);
+  const svgCheck = negotiateSlot(toSvg.state, { capability: 'graph.render' });
+  assert.equal(svgCheck.ok, true);
+  assert.equal(svgCheck.providerId, 'graph_svg');
+
+  const backToCy = bindSlot(toSvg.state, { capability: 'graph.render', providerId: 'cytoscape' });
+  assert.equal(backToCy.ok, true);
+  assert.equal(backToCy.unchanged, false);
+  const cyCheck = negotiateSlot(backToCy.state, { capability: 'graph.render' });
+  assert.equal(cyCheck.ok, true);
+  assert.equal(cyCheck.providerId, 'cytoscape');
+
+  const repeatCy = bindSlot(backToCy.state, { capability: 'graph.render', providerId: 'cytoscape' });
+  assert.equal(repeatCy.ok, true);
+  assert.equal(repeatCy.unchanged, true);
 });
