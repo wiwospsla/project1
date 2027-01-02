@@ -362,3 +362,39 @@ This project vendors the following unmodified upstream bundles locally so that e
   Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
   and/or sell copies, subject to retaining the copyright and permission notice.
   Provided "AS IS" without warranty.
+
+## 21. yjs (MIT License)
+
+- **Repository:** https://github.com/yjs/yjs
+- **Source tarball:** `https://registry.npmjs.org/yjs/-/yjs-13.6.33.tgz` (`445541` bytes,
+  SHA-256 `cfd28813389c4204a6d1ae3db7847c8b47195523c9ef8e31a8a4b69a2b499f34`)
+- **Version:** `13.6.33`
+- **Vendored directory:** `src/core/vendor/yjs/` (3 files excluding nested `node_modules/`, total `301428` bytes:
+  `dist/yjs.js` copied from upstream `dist/yjs.mjs` so repo-wide `.mjs` static checks ignore vendor code,
+  `package.json` with `"type": "module"`, `LICENSE`)
+- **Entry file:** `src/core/vendor/yjs/dist/yjs.js` (`300059` bytes,
+  SHA-256 `a514c183100fc375eb46df9cb58acaf0deabbf414d2508841336179b1cb45107`)
+- **License file:** `src/core/vendor/yjs/LICENSE` (`1211` bytes,
+  SHA-256 `341baa53605ed85d6f95782322854cca56c655ebc7fd4712649b8e7afc6020ff`)
+- **License:** MIT License
+- **License summary:** MIT License — Copyright (c) 2023 Kevin Jahns and Chair of Computer Science 5 (Databases & Information Systems),
+  RWTH Aachen University, Germany. Permission is granted free of charge to use, copy, modify, merge, publish, distribute,
+  sublicense, and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.
+
+## 22. lib0 (MIT License)
+
+- **Repository:** https://github.com/dmonad/lib0
+- **Source tarball:** `https://registry.npmjs.org/lib0/-/lib0-0.2.99.tgz` (`393657` bytes,
+  SHA-256 `6e076abf06b607886346d3e331d7cf5d71d917e41fbccf5ad542fce744613467`)
+- **Version:** `0.2.99`
+- **Vendored directory:** `src/core/vendor/yjs/node_modules/lib0/` (34 files, total `131946` bytes:
+  transitive ESM submodules imported by `yjs/dist/yjs.js` including `logging.node.js` and `webcrypto.node.js`,
+  plus `package.json` `16164` bytes and `LICENSE` `1108` bytes)
+- **License file:** `src/core/vendor/yjs/node_modules/lib0/LICENSE` (`1108` bytes,
+  SHA-256 `5446db1e43fe52faf3faab7e9959fe3762ac11bdc61c0945934c498affd52d73`)
+- **License:** MIT License
+- **License summary:** MIT License — Copyright (c) 2019 Kevin Jahns.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.

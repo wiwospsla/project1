@@ -1,0 +1,10 @@
+{
+  "name": "yjs",
+  "version": "13.6.33",
+  "type": "module",
+  "main": "./dist/yjs.js",
+  "license": "MIT",
+  "dependencies": {
+    "lib0": "^0.2.99"
+  }
+}

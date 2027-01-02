@@ -26,6 +26,12 @@ import {
   applyBackbone,
 } from '../../core/backbone_contract.mjs';
 import { createHistory, normalizeHistory, recordHistoryStep, stepUndo, stepRedo } from '../../core/sharded_history.mjs';
+import {
+  SYNC_SCHEMA,
+  createSyncSession,
+  planSyncApply,
+  applySyncApply,
+} from '../../core/studio_sync.mjs';
 
 const withRev = (state, rev) => (rev > 0 ? { ...state, studioRev: rev } : state);
 const stripRev = ({ studioRev: _rev, ...rest }) => rest;
@@ -792,6 +798,148 @@ export async function handleStudioRoute({ method, pathname, request, response, c
         fallbackReason: redactSecrets(String(err?.message || 'LLM_FAILED')).slice(0, 64),
       });
     }
+  }
+
+  if (method === 'GET' && pathname === '/api/studio/sync/doc') {
+    const saved = getKv('unified_studio_state', null) || createEmptyStudioState();
+    const curRev = Number(saved.studioRev || 0);
+    const seedId = `server-${activeProject()}`;
+    const session = createSyncSession(saved, { clientId: seedId });
+    const stateVectorBase64 = Buffer.from(session.encodeStateVector()).toString('base64');
+    const updateBase64 = Buffer.from(session.encodeUpdate()).toString('base64');
+    const suggestedClientId = `win-${runEpoch(ctx).slice(0, 8)}-${curRev + 1}`;
+    return send(response, 200, {
+      ok: true,
+      schema: SYNC_SCHEMA,
+      projectId: activeProject(),
+      epoch: runEpoch(ctx),
+      studioRev: curRev,
+      clientId: suggestedClientId,
+      stateVectorBase64,
+      updateBase64,
+      readOnly: true,
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/studio/sync/update') {
+    const body = await readBody(request);
+    const rawCur = getKv('unified_studio_state', null) || createEmptyStudioState();
+    const curRev = Number(rawCur.studioRev || 0);
+    const rawCommandId = typeof body?.commandId === 'string' && body.commandId.trim() ? body.commandId.trim() : '';
+    const commandId = rawCommandId || `sync-${curRev + 1}`;
+    const rawB64 = body?.updateBase64;
+    let decodedUpdate = null;
+    if (typeof rawB64 === 'string' && rawB64.length > 0 && /^[A-Za-z0-9+/=]+$/.test(rawB64)) {
+      decodedUpdate = new Uint8Array(Buffer.from(rawB64, 'base64'));
+    }
+    const localApplied = body?.localApplied && typeof body.localApplied === 'object' && !Array.isArray(body.localApplied)
+      ? body.localApplied
+      : null;
+
+    // Reuse existing turn_receipts storage (no new KV key for studio state).
+    const syncReceiptCheck = rawCommandId
+      ? checkTurn(
+        ctx,
+        activeProject(),
+        { commandId: rawCommandId, op: 'studio_sync', updateBase64: rawB64 || '' },
+        'studio-sync-receipt-v1',
+      )
+      : {};
+    if (syncReceiptCheck.error) {
+      return send(response, syncReceiptCheck.error === 'STALE_RUN' || syncReceiptCheck.error === 'COMMAND_CONFLICT' ? 409 : 400, {
+        ok: false,
+        code: syncReceiptCheck.error,
+        studioRev: curRev,
+      });
+    }
+    if (syncReceiptCheck.prior) {
+      const priorKey = JSON.stringify(['studio-sync-receipt-v1', activeProject(), rawCommandId]);
+      const priorStored = getKv(priorKey, null);
+      return send(response, 200, {
+        ok: true,
+        replayed: true,
+        schema: SYNC_SCHEMA,
+        studioRev: Number(syncReceiptCheck.prior.turn ?? curRev),
+        receipt: priorStored?.syncReceipt || syncReceiptCheck.prior,
+        mergedKeys: priorStored?.syncReceipt?.mergedKeys || [],
+        conflicts: priorStored?.syncReceipt?.conflicts || [],
+        degraded: Boolean(priorStored?.syncReceipt?.degraded),
+      });
+    }
+
+    const plan = planSyncApply(rawCur, { update: decodedUpdate, commandId, clientId: 'server-sync' });
+    const applied = applySyncApply(rawCur, plan, { commandId, localApplied });
+    if (!applied.ok) {
+      // Fallback preserves local state (plus any localApplied field) without losing data.
+      // Rev is NOT bumped because no remote CRDT merge succeeded (localApplied persists if provided).
+      let fallbackRev = curRev;
+      if (localApplied && typeof localApplied.key === 'string' && localApplied.key) {
+        fallbackRev = curRev + 1;
+        ctx.transaction(() => {
+          setKv('unified_studio_state', withRev(applied.state, fallbackRev));
+          if (syncReceiptCheck.key) {
+            persistReceipt(ctx, syncReceiptCheck, fallbackRev, { syncReceipt: applied.receipt });
+          }
+        });
+      }
+      return send(response, 200, {
+        ok: false,
+        code: applied.code,
+        reason: applied.reason,
+        fallbackLocal: true,
+        degraded: true,
+        localApplied: applied.localApplied,
+        state: applied.state,
+        studioRev: fallbackRev,
+        mergedKeys: [],
+        conflicts: [],
+        receipt: applied.receipt,
+        replayed: false,
+      });
+    }
+
+    // Rev strategy: bump studioRev by 1 whenever the merged state actually changed (mergedKeys.length > 0),
+    // keeping curRev unchanged for no-op sync updates so optimistic locks and history stay aligned.
+    const nextRev = applied.mergedKeys.length > 0 ? curRev + 1 : curRev;
+    const hist = normalizeHistory(getKv('unified_studio_history', createHistory()));
+    let nextHist = hist;
+    if (applied.mergedKeys.length > 0) {
+      const rec = recordHistoryStep(hist, stripRev(rawCur), stripRev(applied.state), {
+        label: 'studio_sync',
+        maxSteps: 40,
+      });
+      nextHist = rec.history;
+    }
+    const mergedReceipt = Object.freeze({
+      ...applied.receipt,
+      projectId: activeProject(),
+      epoch: runEpoch(ctx),
+      turn: nextRev,
+    });
+    ctx.transaction(() => {
+      if (applied.mergedKeys.length > 0) {
+        setKv('unified_studio_state', withRev(applied.state, nextRev));
+        setKv('unified_studio_history', nextHist);
+      }
+      if (syncReceiptCheck.key) {
+        persistReceipt(ctx, syncReceiptCheck, nextRev, { syncReceipt: mergedReceipt });
+      }
+    });
+    return send(response, 200, {
+      ok: true,
+      replayed: false,
+      schema: SYNC_SCHEMA,
+      projectId: activeProject(),
+      epoch: runEpoch(ctx),
+      studioRev: nextRev,
+      mergedKeys: applied.mergedKeys,
+      conflicts: applied.conflicts,
+      degraded: false,
+      state: withRev(applied.state, nextRev),
+      receipt: mergedReceipt,
+      undoCount: nextHist.undo.length,
+      redoCount: nextHist.redo.length,
+    });
   }
 
   return false;
