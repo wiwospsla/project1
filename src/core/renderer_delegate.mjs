@@ -8,6 +8,23 @@ import {
   buildEvaluatedPose,
   resolvePuppetRig,
 } from './puppet_rig.mjs';
+import {
+  RENDERER_OUTPUT_SCHEMA,
+  OUTPUT_RENDERER_IDS,
+  listOutputRenderers,
+  composeSceneData,
+  renderOutput,
+  renderOutputWithFallback,
+} from './renderer_outputs.mjs';
+
+export {
+  RENDERER_OUTPUT_SCHEMA,
+  OUTPUT_RENDERER_IDS,
+  listOutputRenderers,
+  composeSceneData,
+  renderOutput,
+  renderOutputWithFallback,
+};
 
 export const RENDERER_DELEGATE_SCHEMA = 'p1.renderer_delegate.v1';
 export const RENDERER_IDS = Object.freeze(['rigby2d']);
@@ -27,6 +44,7 @@ export function listRenderers() {
       upstream: UPSTREAM_REPO,
       upstreamCommit: UPSTREAM_COMMIT,
       skeletonVersion: PUPPET_SKELETON_VERSION,
+      outputForms: OUTPUT_RENDERER_IDS,
     },
   ];
 }
