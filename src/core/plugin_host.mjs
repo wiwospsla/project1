@@ -379,6 +379,16 @@ export function disableSlotProvider(state, { capability, providerId } = {}) {
 
 export function slotReport(state) {
   const slots = SLOT_CAPABILITIES.map((capability) => {
+    const candidates = (SLOT_PROVIDERS[capability] || []).map((p) => {
+      const regEntry = state?.pluginRegistry?.plugins?.[p.id];
+      return {
+        id: p.id,
+        version: p.version,
+        label: p.label,
+        license: p.license,
+        enabled: regEntry ? regEntry.enabled !== false : true,
+      };
+    });
     const first = SLOT_PROVIDERS[capability]?.[0];
     const parsed = parseSemverParts(first?.version);
     const required = { major: parsed ? parsed.major : 1, minor: null };
@@ -389,6 +399,7 @@ export function slotReport(state) {
       version: res.version,
       ok: res.ok,
       code: res.code,
+      candidates,
     };
   });
   return { schema: SLOT_SCHEMA, slots };

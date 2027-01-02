@@ -54,6 +54,7 @@ import {
   togglePluginEnabled,
   setPluginParam,
   collectPluginHookTrace,
+  slotReport,
 } from './plugin_host.mjs';
 import {
   createDefaultSlotHub,
@@ -413,6 +414,7 @@ export function buildStudioSnapshot(state) {
     assetCoordinates: buildAssetCoordinatesSummary(st),
     puppets: buildPuppetsSummary(st),
     pluginRegistry: ensurePluginRegistry(st),
+    pluginSlotReport: slotReport(st),
     chatBubbles: projectChatBubbles(st),
     letterDossier: projectLetterDossier(st),
     causalTrace: st.lastCausalTrace || [],

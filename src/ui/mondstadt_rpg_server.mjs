@@ -59,6 +59,7 @@ import { mediaAt, mediaKey } from '../core/subject_index.mjs';
 import { handleStyle, handlePreferences } from './routes/story_style.mjs';
 import { handleStyleRoute } from './routes/style_routes.mjs';
 import { handleRenderOutputRoute } from './routes/render_output_routes.mjs';
+import { handlePluginSlotRoute } from './routes/plugin_slot_routes.mjs';
 import { handleSubjects } from './routes/subject_routes.mjs';
 import { handleAssetRoute } from './routes/asset_routes.mjs';
 import { handleStudioRoute } from './routes/studio_routes.mjs';
@@ -1061,8 +1062,8 @@ export function createMondstadtRpgServer({
       if (pathname === '/api/art/generate') return await generateArt(request,response,routeCtx);
       const productionHandled = await production.handle({ method, pathname, request, response });
       if (productionHandled) return;
-      const renderOutputHandled = await handleRenderOutputRoute({ method, pathname, request, response, ctx: routeCtx });
-      if (renderOutputHandled) return;
+      if (await handleRenderOutputRoute({ method, pathname, request, response, ctx: routeCtx })) return;
+      if (await handlePluginSlotRoute({ method, pathname, request, response, ctx: routeCtx })) return;
       if (pathname === '/api/board' || pathname === '/api/works') {
         return await handleBoard({method,request,response,ctx:routeCtx,independent:pathname === '/api/works'});
       }

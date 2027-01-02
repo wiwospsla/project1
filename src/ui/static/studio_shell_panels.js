@@ -554,6 +554,7 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
       grid.append(c);
     });
     panel.append(grid);
+    panel.append(renderPluginSlotsSection(snap, ctx));
     return panel;
   }
 
@@ -562,6 +563,106 @@ export function renderExtendedCenterPanel(cat, st, ctx) {
   if (cat === 'style') return renderStylePanel(panel, head, ctx);
 
   return null;
+}
+
+const SLOT_CODE_ZH = {
+  OK: '可用',
+  PLUGIN_DISABLED: '已停用',
+  INCOMPATIBLE_MAJOR: '主版本不兼容',
+  INCOMPATIBLE_MINOR: '次版本过低',
+  UNKNOWN_CAPABILITY: '未知能力槽',
+  UNKNOWN_PROVIDER: '未知提供方',
+  UNKNOWN_SLOT_OP: '不支持的槽位操作',
+  NO_PROVIDER: '无可用提供方',
+};
+
+function slotCodeLabel(code) {
+  return SLOT_CODE_ZH[code] || `异常（${code || 'UNKNOWN'}）`;
+}
+
+let slotPanelFeedback = null;
+
+function renderPluginSlotsSection(snap, ctx) {
+  const { store } = ctx;
+  const wrap = el('div', { style: 'margin-top:12px' });
+  wrap.append(el('strong', { style: 'display:block;margin-bottom:6px' }, '渲染器/库插件槽（版本协商与热切换）'));
+  if (slotPanelFeedback) {
+    const cls = slotPanelFeedback.ok ? 'ss-note' : 'ss-note high';
+    wrap.append(el('div', { class: cls, id: 'ss-slot-feedback', style: 'margin-bottom:6px' }, slotPanelFeedback.text));
+  }
+  const slots = snap.pluginSlotReport?.slots || [];
+  if (!slots.length) {
+    wrap.append(el('div', { class: 'ss-author-muted' }, '当前快照未包含插件槽协商报告。'));
+    return wrap;
+  }
+  const grid = el('div', { class: 'ss-grid' });
+  const callSlotAction = async (payload) => {
+    try {
+      const r = await fetch('/api/plugins/slot-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || data.ok === false) {
+        const msg = `操作失败：${slotCodeLabel(data.code || `HTTP_${r.status}`)}`;
+        slotPanelFeedback = { ok: false, text: msg };
+        store.setNotice(msg, 'warn');
+        await store.refresh?.();
+        return;
+      }
+      const actLabel = payload.op === 'bind' ? `已切换为 ${payload.providerId}`
+        : (payload.op === 'disable' ? `已停用 ${payload.providerId}` : `已启用 ${payload.providerId}`);
+      slotPanelFeedback = { ok: true, text: `${payload.capability} · ${actLabel}` };
+      store.setNotice(slotPanelFeedback.text, 'ok');
+      await store.refresh?.();
+    } catch {
+      const msg = '操作失败：网络请求异常';
+      slotPanelFeedback = { ok: false, text: msg };
+      store.setNotice(msg, 'warn');
+      await store.refresh?.();
+    }
+  };
+  slots.forEach((slot) => {
+    const c = el('div', { class: 'ss-card', style: 'cursor:default' });
+    const statusText = slot.ok ? '可用' : slotCodeLabel(slot.code);
+    c.append(
+      el('strong', { class: 'ss-author-accent' }, slot.capability),
+      el('div', { class: 'ss-note', style: 'margin-top:4px' },
+        `当前：${slot.providerId || '无'} · v${slot.version || '—'} · ${statusText}`),
+    );
+    const btnRow = el('div', { class: 'ss-row', style: 'margin-top:6px;flex-wrap:wrap;gap:4px' });
+    const candidates = Array.isArray(slot.candidates) ? slot.candidates : [];
+    candidates.forEach((cand) => {
+      if (cand.id && cand.id !== slot.providerId) {
+        const bSwap = el('button', { type: 'button', class: 'ss-btn' }, `换成 ${cand.id}`);
+        bSwap.addEventListener('click', () => callSlotAction({
+          op: 'bind',
+          capability: slot.capability,
+          providerId: cand.id,
+        }));
+        btnRow.append(bSwap);
+      }
+    });
+    if (slot.providerId) {
+      const isDisabled = slot.code === 'PLUGIN_DISABLED';
+      const bToggle = el(
+        'button',
+        { type: 'button', class: isDisabled ? 'ss-btn primary' : 'ss-btn warn' },
+        isDisabled ? '启用此 provider' : '停用此 provider',
+      );
+      bToggle.addEventListener('click', () => callSlotAction({
+        op: isDisabled ? 'enable' : 'disable',
+        capability: slot.capability,
+        providerId: slot.providerId,
+      }));
+      btnRow.append(bToggle);
+    }
+    c.append(btnRow);
+    grid.append(c);
+  });
+  wrap.append(grid);
+  return wrap;
 }
 
 // ---- 投石问路 · 后日推演台: every result lives in this panel's DOM/closure; the server stays the only state owner. ----
