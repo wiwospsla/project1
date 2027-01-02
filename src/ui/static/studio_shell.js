@@ -32,8 +32,10 @@ import {
 import {
   createStoryMapVizState,
   loadStoryMapVizData,
+  loadFourAxisData,
   renderStoryFactorsPanel,
   renderModeMachinePanel,
+  renderFourAxisPanel,
   renderStandaloneNav,
 } from './story_map_viz.js';
 
@@ -4739,7 +4741,7 @@ function initStudioShell() {
           if (!keepSet.has(ps.id)) document.getElementById(ps.domId)?.remove();
         }
         if (pageScope.route === '/world') {
-          for (const wid of ['smv-factors-panel', 'smv-mode-machine-panel']) {
+          for (const wid of ['smv-factors-panel', 'smv-mode-machine-panel', 'smv-four-axis-panel']) {
             document.getElementById(wid)?.remove();
           }
         }
@@ -5690,18 +5692,6 @@ function initStudioShell() {
         });
       }
       ensureSmvCss();
-      if (!storyVizState.loaded && !storyVizState.loading) {
-        loadStoryMapVizData(storyVizState, stState.resolved?.view || null).then(() => {
-          const oldF = document.getElementById('smv-factors-panel');
-          if (oldF && oldF.parentNode) {
-            oldF.replaceWith(renderStoryFactorsPanel(storyVizState, rerenderViz, vizOpts));
-          }
-          const oldM = document.getElementById('smv-mode-machine-panel');
-          if (oldM && oldM.parentNode) {
-            oldM.replaceWith(renderModeMachinePanel(storyVizState, stState.resolved?.view || null, rerenderViz, modeOpts));
-          }
-        });
-      }
       const rerenderViz = () => {
         const oldF = document.getElementById('smv-factors-panel');
         if (oldF && oldF.parentNode) {
@@ -5710,6 +5700,10 @@ function initStudioShell() {
         const oldM = document.getElementById('smv-mode-machine-panel');
         if (oldM && oldM.parentNode) {
           oldM.replaceWith(renderModeMachinePanel(storyVizState, stState.resolved?.view || null, rerenderViz, modeOpts));
+        }
+        const oldA = document.getElementById('smv-four-axis-panel');
+        if (oldA && oldA.parentNode) {
+          oldA.replaceWith(renderFourAxisPanel(storyVizState, rerenderViz, axisOpts));
         }
       };
       const vizOpts = {
@@ -5723,10 +5717,24 @@ function initStudioShell() {
           store.setActivity('preview', `Mode 视图预演：${nextVal}`, 'mode_fsm_preview');
         },
       };
+      const axisOpts = {
+        onSelectAxis: (axisId, viewer) => {
+          if (!storyVizState.axisPayloads?.[axisId] || storyVizState.axisLoadedViewer !== viewer) {
+            loadFourAxisData(storyVizState, viewer).then(rerenderViz);
+          }
+        },
+        onSelectViewer: (_axisId, nextViewer) => {
+          loadFourAxisData(storyVizState, nextViewer).then(rerenderViz);
+        },
+      };
+      if (!storyVizState.loaded && !storyVizState.loading) {
+        loadStoryMapVizData(storyVizState, stState.resolved?.view || null).then(rerenderViz);
+      }
       renderStoryWorkbenchCard(panel, st);
       panel.append(
         renderStoryFactorsPanel(storyVizState, rerenderViz, vizOpts),
         renderModeMachinePanel(storyVizState, stState.resolved?.view || null, rerenderViz, modeOpts),
+        renderFourAxisPanel(storyVizState, rerenderViz, axisOpts),
       );
       if (!isStrippedStandalone) {
         renderPreferenceQualityCard(panel);

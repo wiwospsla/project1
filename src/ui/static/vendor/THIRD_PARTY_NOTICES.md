@@ -522,3 +522,41 @@ This project vendors the following unmodified upstream bundles locally so that e
 - **License:** MIT License
 - **Maintenance debt (维护债):** 上游 `boardgame.io@0.50.2` 自 **2022 年后未再更新**（停更状态）。
   仅用于纯函数式回合/move 校验与 reducer 状态演化，不暴露网络层/Koa/Socket.io 攻击面；后续如需长期演进可替换为活跃替代或内部精简实现。
+
+## 30. @casl/ability (MIT License)
+
+- **Repository:** https://github.com/stalniy/casl
+- **Source tarball:** `npm pack @casl/ability@7.1.4` (`55591` bytes,
+  SHA-256 `ff1ff96e6dce6587fd6530180cfa0a60760621cf2379db13dac148d92d95a8ce`)
+- **Version:** `7.1.4`
+- **Vendored directory:** `src/core/vendor/casl-ability/` (21 files total incl. runtime deps, `84382` bytes; CJS only so repo `.mjs` scans ignore vendor bundles)
+- **Entry file:** `src/core/vendor/casl-ability/dist/cjs/index.cjs` (CommonJS, imported directly via Node ESM default import)
+- **Vendored runtime dependencies (all Apache-2.0):**
+  - `@ucast/mongo2js@2.0.0` (tarball `8828` bytes,
+    SHA-256 `866d273b65916ad0f8e8dd6d3f984bb0335a7015e76d5724f9cbd17997b3b37a`, LICENSE `10173` bytes)
+  - `@ucast/core@2.0.0` (tarball `15855` bytes,
+    SHA-256 `ff17def9835b2925ed2f4ade6c512c6a0a4f57f224d779aab5cd6b7784016ab1`, LICENSE `10173` bytes)
+  - `@ucast/js@4.0.1` (tarball `14746` bytes,
+    SHA-256 `06825797b645856584b970d0d364f334f420a2435b8b64d9e80e7b1733e1eb4d`, LICENSE `10173` bytes)
+  - `@ucast/mongo@3.0.0` (tarball `12794` bytes,
+    SHA-256 `85ca0a550b7066c75fd69056a7e02e4bbb668fd12ee64341f2753fc0f7809784`, LICENSE `10173` bytes)
+- **License file:** `src/core/vendor/casl-ability/LICENSE` (`1077` bytes,
+  SHA-256 `e92eb46ba952063e2a1d404398fc5c5a1fe93d76e9df49ee538c66726fcf3162`)
+- **License:** MIT License (transitive `@ucast/*` dependencies: Apache License, Version 2.0)
+
+## 31. @dagrejs/dagre (MIT License)
+
+- **Repository:** https://github.com/dagrejs/dagre
+- **Source tarball:** `npm pack @dagrejs/dagre@3.1.5` (`367566` bytes,
+  SHA-256 `dc352ee4e09d57d057d1770426dde7a3e5a736cbf6b82dda228e8abf5929df89`)
+- **Version:** `3.1.5`
+- **Vendored directory:** `src/core/vendor/dagrejs-dagre/` (10 files total incl. runtime dep, `124660` bytes)
+- **Entry file:** `src/core/vendor/dagrejs-dagre/dist/dagre.esm.js` (ESM, also ships `dist/dagre.cjs`)
+- **Vendored runtime dependency (MIT):**
+  - `@dagrejs/graphlib@4.1.0` (tarball `114927` bytes,
+    SHA-256 `3a79ca58315bc3d2940cd402f1f618a91c747d880c14687f516de68538fb376f`,
+    LICENSE `1062` bytes, SHA-256 `6a349742a6cb219d5a2fc8d0844f6d89a6efc62e20c664450d884fc7ff2d6015`)
+- **License file:** `src/core/vendor/dagrejs-dagre/LICENSE` (`1062` bytes,
+  SHA-256 `6a349742a6cb219d5a2fc8d0844f6d89a6efc62e20c664450d884fc7ff2d6015`)
+- **License:** MIT License
+- **Note:** Replaces unmaintained `dagre` package with actively maintained `@dagrejs/dagre` fork.

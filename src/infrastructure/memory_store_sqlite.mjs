@@ -43,18 +43,98 @@ const VECTOR_TOP_K_CAP = 50;
 const VECTOR_SIMILARITY_FLOOR = 0.2;
 const VECTOR_SCAN_CAP = 2000;
 const DEFAULT_VECTOR_QUERY_BUDGET_MS = 25;
-const DEFAULT_VECTOR_DAEMON_INTERVAL_MS = 2000;
-const DEFAULT_VECTOR_DAEMON_BATCH_SIZE = 16;
+const DEFAULT_VECTOR_DAEMON_INTERVAL_MS = 3000;
+const DEFAULT_VECTOR_DAEMON_BATCH_SIZE = 8;
 const DEFAULT_VECTOR_DAEMON_MAX_BATCHES = 1;
 const DEFAULT_VECTOR_DAEMON_BACKOFF_MS = 10000;
+const DEFAULT_VECTOR_DAEMON_IDLE_WINDOW_MS = 1500;
+const DEFAULT_QUERY_VEC_CACHE_MAX = 64;
+const DEFAULT_QUERY_VEC_CACHE_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_QUERY_EMBED_IDLE_MS = 2000;
+const DEFAULT_QUERY_EMBED_COOLDOWN_MS = 5000;
+export const QUERY_EMBED_DISABLED_REASON = 'vector_query_embed_disabled';
+export const VECTOR_DAEMON_DISABLED_REASON = 'vector_daemon_disabled';
+
+function isEnvFlagEnabled(name) {
+  return String(process?.env?.[name] || '').trim() === '1';
+}
+
+export function isQueryEmbedEnabled(optValue) {
+  if (typeof optValue === 'boolean') return optValue;
+  return isEnvFlagEnabled('P1_MEMORY_QUERY_EMBED');
+}
+
+export function isVectorDaemonEnabled(optValue) {
+  if (typeof optValue === 'boolean') return optValue;
+  return isEnvFlagEnabled('P1_MEMORY_VECTOR_DAEMON');
+}
 
 const tokenizerCache = new WeakMap();
 const backfillStateByDb = new WeakMap();
 const preparedCache = new WeakMap();
 const likeWorkerCache = new WeakMap();
 const lastSyncStatsByDb = new WeakMap();
+const actorSyncCursorsByDb = new WeakMap();
+const syncCumulativeStatsByDb = new WeakMap();
 const vectorDaemonByDb = new WeakMap();
 const queryVecCacheByDb = new WeakMap();
+const queryEmbedInFlightByDb = new WeakMap();
+const queryEmbedMetaByDb = new WeakMap();
+let globalQueryEmbedInFlightCount = 0;
+let globalQueryEmbedLastStartedAt = 0;
+let lastRequestActivityAt = 0;
+
+function readPositiveEnvMs(name, fallback) {
+  const raw = process?.env?.[name];
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function resolveQueryEmbedIdleMs(value) {
+  if (value !== undefined && value !== null && value !== '') {
+    const n = Number(value);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  return readPositiveEnvMs('QUERY_EMBED_IDLE_MS', DEFAULT_QUERY_EMBED_IDLE_MS);
+}
+
+function resolveQueryEmbedCooldownMs(value) {
+  if (value !== undefined && value !== null && value !== '') {
+    const n = Number(value);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  return readPositiveEnvMs('QUERY_EMBED_COOLDOWN_MS', DEFAULT_QUERY_EMBED_COOLDOWN_MS);
+}
+
+export function getGlobalQueryEmbedState() {
+  return {
+    inFlight: globalQueryEmbedInFlightCount,
+    lastStartedAt: globalQueryEmbedLastStartedAt,
+  };
+}
+
+export function resetGlobalQueryEmbedState() {
+  globalQueryEmbedInFlightCount = 0;
+  globalQueryEmbedLastStartedAt = 0;
+}
+
+export function markRequestActivity(now = Date.now()) {
+  const ts = Number(now);
+  if (Number.isFinite(ts) && ts > lastRequestActivityAt) lastRequestActivityAt = ts;
+  else if (!Number.isFinite(ts)) lastRequestActivityAt = Date.now();
+  return lastRequestActivityAt;
+}
+
+export function getLastRequestActivityAt() {
+  return lastRequestActivityAt;
+}
+
+export function resetRequestActivityAt(value = 0) {
+  const ts = Number(value);
+  lastRequestActivityAt = Number.isFinite(ts) ? ts : 0;
+  return lastRequestActivityAt;
+}
 
 function getBackfillState(db) {
   let state = backfillStateByDb.get(db);
@@ -329,6 +409,7 @@ export function ensureMemoryStoreSchema(db) {
       DROP TABLE IF EXISTS ${MEMORY_META_TABLE};
     `);
     preparedCache.delete(db);
+    resetMemorySyncCursors(db);
   }
 
   if (needsVectorMigration) {
@@ -414,6 +495,37 @@ function getPrepared(db) {
       deleteEntryByKey: db.prepare(`DELETE FROM ${MEMORY_ENTRIES_TABLE} WHERE actor_id = ? AND kind = ? AND entry_id = ?`),
       selectAllKeys: db.prepare(`SELECT actor_id, kind, entry_id FROM ${MEMORY_ENTRIES_TABLE}`),
       countAll: db.prepare(`SELECT count(*) AS n FROM ${MEMORY_ENTRIES_TABLE}`),
+      countFtsUnfiltered: db.prepare(
+        `SELECT count(*) AS n FROM ${MEMORY_FTS_TABLE} WHERE ${MEMORY_FTS_TABLE} MATCH ?`,
+      ),
+      selectFtsTopKDesc: db.prepare([
+        `SELECT m.* FROM (`,
+        `SELECT f.rowid, f._bm25 FROM (`,
+        `SELECT rowid, bm25(${MEMORY_FTS_TABLE}) AS _bm25`,
+        `FROM ${MEMORY_FTS_TABLE}`,
+        `WHERE ${MEMORY_FTS_TABLE} MATCH ?`,
+        `) f`,
+        `JOIN ${MEMORY_ENTRIES_TABLE} m2 ON m2.rowid = f.rowid`,
+        `ORDER BY f._bm25, m2.tick DESC, m2.seq DESC`,
+        `LIMIT ? OFFSET ?`,
+        `) topk`,
+        `JOIN ${MEMORY_ENTRIES_TABLE} m ON m.rowid = topk.rowid`,
+        `ORDER BY topk._bm25, m.tick DESC, m.seq DESC`,
+      ].join(' ')),
+      selectFtsTopKAsc: db.prepare([
+        `SELECT m.* FROM (`,
+        `SELECT f.rowid, f._bm25 FROM (`,
+        `SELECT rowid, bm25(${MEMORY_FTS_TABLE}) AS _bm25`,
+        `FROM ${MEMORY_FTS_TABLE}`,
+        `WHERE ${MEMORY_FTS_TABLE} MATCH ?`,
+        `) f`,
+        `JOIN ${MEMORY_ENTRIES_TABLE} m2 ON m2.rowid = f.rowid`,
+        `ORDER BY f._bm25, m2.tick ASC, m2.seq ASC`,
+        `LIMIT ? OFFSET ?`,
+        `) topk`,
+        `JOIN ${MEMORY_ENTRIES_TABLE} m ON m.rowid = topk.rowid`,
+        `ORDER BY topk._bm25, m.tick ASC, m.seq ASC`,
+      ].join(' ')),
       countActor: db.prepare(`SELECT count(*) AS n FROM ${MEMORY_ENTRIES_TABLE} WHERE actor_id = ?`),
       countVectors: db.prepare(`SELECT count(*) AS n FROM ${MEMORY_VECTORS_TABLE}`),
       countMissingVectors: db.prepare(`
@@ -494,25 +606,166 @@ function upsertRowWithStmt(stmt, row) {
   return Number(result?.changes) || 0;
 }
 
+function getActorSyncCursorMap(db) {
+  let map = actorSyncCursorsByDb.get(db);
+  if (!map) {
+    map = new Map();
+    actorSyncCursorsByDb.set(db, map);
+  }
+  return map;
+}
+
+function getCumulativeSyncStats(db) {
+  let stats = syncCumulativeStatsByDb.get(db);
+  if (!stats) {
+    stats = {
+      calls: 0,
+      attempted: 0,
+      changed: 0,
+      skippedActors: 0,
+      incrementalActors: 0,
+      fullSyncActors: 0,
+      resets: 0,
+      lastScope: '',
+      lastAt: 0,
+    };
+    syncCumulativeStatsByDb.set(db, stats);
+  }
+  return stats;
+}
+
+/**
+ * Invalidate per-actor incremental sync cursors for `db` (or a single `actorId` when given).
+ * Call after schema migration, full index rebuild, or actor deletion.
+ */
+export function resetMemorySyncCursors(db, actorId = '') {
+  if (!db) return 0;
+  const map = actorSyncCursorsByDb.get(db);
+  const stats = getCumulativeSyncStats(db);
+  stats.resets += 1;
+  if (!map) return 0;
+  if (actorId) {
+    const safeId = String(actorId).trim();
+    const deleted = map.delete(safeId) ? 1 : 0;
+    return deleted;
+  }
+  const cleared = map.size;
+  map.clear();
+  return cleared;
+}
+
+/**
+ * Observe per-db sync cursor state and counters for diagnostics and testing.
+ */
+export function getMemorySyncStats(db) {
+  if (!db) {
+    return {
+      cursors: 0,
+      actorCursors: {},
+      calls: 0,
+      attempted: 0,
+      changed: 0,
+      skippedActors: 0,
+      incrementalActors: 0,
+      fullSyncActors: 0,
+      resets: 0,
+      last: { attempted: 0, changed: 0, skippedActors: 0, incrementalActors: 0, fullSyncActors: 0, scope: '', at: 0 },
+    };
+  }
+  const map = actorSyncCursorsByDb.get(db);
+  const actorCursors = {};
+  if (map) {
+    for (const [aid, cur] of map.entries()) {
+      actorCursors[aid] = { len: cur.len, lastEntryId: cur.lastEntryId };
+    }
+  }
+  const stats = getCumulativeSyncStats(db);
+  return {
+    cursors: map ? map.size : 0,
+    actorCursors,
+    calls: stats.calls,
+    attempted: stats.attempted,
+    changed: stats.changed,
+    skippedActors: stats.skippedActors,
+    incrementalActors: stats.incrementalActors,
+    fullSyncActors: stats.fullSyncActors,
+    resets: stats.resets,
+    last: getLastMemorySyncStats(db),
+  };
+}
+
+/**
+ * Compute lightweight entry id matching normalizeMemoryEntryRow without full row allocation.
+ */
+function entryCursorId(actorId, entry) {
+  if (!entry || typeof entry !== 'object') return '';
+  const text = String(entry.text || '').trim();
+  if (!text) return '';
+  const kind = String(entry.kind || 'life').trim();
+  const caption = String(entry.caption || entry.title || '').trim();
+  return normalizeEntryId(entry, actorId, kind, text, caption);
+}
+
+/**
+ * Fast tail-check signature for an actor's source arrays (avoids calling full
+ * mergeTimelineEntries when timeline/archive/log lengths and tail ids match).
+ */
+function computeActorSourceTail(card) {
+  const archive = Array.isArray(card?.life?.timelineArchive) ? card.life.timelineArchive : [];
+  const explicit = Array.isArray(card?.life?.timeline) ? card.life.timeline : [];
+  const legacyLog = Array.isArray(card?.life?.log) ? card.life.log : [];
+  const aLast = archive.length ? archive[archive.length - 1] : null;
+  const eLast = explicit.length ? explicit[explicit.length - 1] : null;
+  const lLast = legacyLog.length ? legacyLog[legacyLog.length - 1] : null;
+  return {
+    aLen: archive.length,
+    aId: aLast ? String(aLast.id || aLast.text || '') : '',
+    eLen: explicit.length,
+    eId: eLast ? String(eLast.id || eLast.text || '') : '',
+    lLen: legacyLog.length,
+    lId: lLast ? String(lLast.id || lLast.text || '') : '',
+    archive,
+    explicit,
+    legacyLog,
+  };
+}
+
+function sameSourceTail(prev, next) {
+  if (!prev || !next) return false;
+  return prev.aLen === next.aLen
+    && prev.aId === next.aId
+    && prev.eLen === next.eLen
+    && prev.eId === next.eId
+    && prev.lLen === next.lLen
+    && prev.lId === next.lId;
+}
+
 /**
  * Returns the stats from the most recent sync call on `db` without altering
  * numeric return contracts of syncActorMemoryEntries / syncStudioStateMemories / syncOcGraphMemories.
  */
 export function getLastMemorySyncStats(db) {
-  if (!db) return { attempted: 0, changed: 0, scope: '', at: 0 };
-  return lastSyncStatsByDb.get(db) || { attempted: 0, changed: 0, scope: '', at: 0 };
+  if (!db) {
+    return {
+      attempted: 0, changed: 0, skippedActors: 0, incrementalActors: 0, fullSyncActors: 0, scope: '', at: 0,
+    };
+  }
+  return lastSyncStatsByDb.get(db) || {
+    attempted: 0, changed: 0, skippedActors: 0, incrementalActors: 0, fullSyncActors: 0, scope: '', at: 0,
+  };
 }
 
 /**
  * Incrementally upsert memory rows for a single actor inside the caller's transaction
  * (or wraps in its own transaction when wrapTx=true). Triggers keep FTS5 synchronized.
  */
-export function syncActorMemoryEntries(db, actorId, entries, { replace = false, wrapTx = false } = {}) {
+export function syncActorMemoryEntries(db, actorId, entries, { replace = false, wrapTx = false, startIndex = 0 } = {}) {
   if (!db || !actorId) return 0;
   ensureMemoryStoreSchema(db);
   const stmts = getPrepared(db);
   const safeActorId = String(actorId).trim();
   const list = Array.isArray(entries) ? entries : [];
+  const start = Math.max(0, Math.min(list.length, Math.trunc(Number(startIndex) || 0)));
   const now = Date.now();
   let written = 0;
   let changed = 0;
@@ -520,8 +773,9 @@ export function syncActorMemoryEntries(db, actorId, entries, { replace = false, 
   const run = () => {
     if (replace) {
       stmts.deleteActorEntries.run(safeActorId);
+      resetMemorySyncCursors(db, safeActorId);
     }
-    for (let i = 0; i < list.length; i += 1) {
+    for (let i = start; i < list.length; i += 1) {
       const row = normalizeMemoryEntryRow(safeActorId, list[i], i, now);
       if (!row) continue;
       changed += upsertRowWithStmt(stmts.upsertEntry, row);
@@ -541,25 +795,52 @@ export function syncActorMemoryEntries(db, actorId, entries, { replace = false, 
   } else {
     run();
   }
-  lastSyncStatsByDb.set(db, { attempted: written, changed, scope: 'actor', at: now });
+  lastSyncStatsByDb.set(db, {
+    attempted: written,
+    changed,
+    skippedActors: 0,
+    incrementalActors: start > 0 ? 1 : 0,
+    fullSyncActors: start === 0 ? 1 : 0,
+    scope: 'actor',
+    at: now,
+  });
   return written;
 }
 
 /**
  * Incremental hook called when `unified_studio_state` is written inside an active transaction.
- * Extracts timeline entries from actors (only writes changed/new rows when previous state provided).
+ * Maintains a per-db, per-actor cursor `{ len, lastEntryId, sourceTail }` so:
+ * - unchanged actor (same length & last id) -> 0 SQL statements;
+ * - append-only actor (length grew & cursor entry id still matches) -> upsert from `len - 1`
+ *   (1 overlapping check row) to end;
+ * - shortened or mismatched timeline -> full sync fallback for that actor.
  */
 export function syncStudioStateMemories(db, nextState, { preset = 'windblume', prevState = null } = {}) {
   if (!db || !nextState || typeof nextState !== 'object') return 0;
+  ensureMemoryStoreSchema(db);
   const actors = nextState.actors && typeof nextState.actors === 'object' ? nextState.actors : {};
   const prevActors = prevState?.actors && typeof prevState.actors === 'object' ? prevState.actors : null;
+  const cursorMap = getActorSyncCursorMap(db);
+  const cum = getCumulativeSyncStats(db);
   let totalWritten = 0;
   let totalChanged = 0;
+  let skippedActors = 0;
+  let incrementalActors = 0;
+  let fullSyncActors = 0;
   const actorList = Object.values(actors);
+  const stmts = getPrepared(db);
+  const now = Date.now();
+
   for (let i = 0; i < actorList.length; i += 1) {
     const card = actorList[i];
     if (!card || !card.id) continue;
-    if (prevActors && prevActors[card.id] === card) continue;
+    const actorId = String(card.id).trim();
+    if (!actorId) continue;
+
+    if (prevActors && prevActors[card.id] === card) {
+      skippedActors += 1;
+      continue;
+    }
     const prevCard = prevActors ? prevActors[card.id] : null;
     const prevTimeline = prevCard?.life?.timeline;
     const nextTimeline = card?.life?.timeline;
@@ -568,14 +849,139 @@ export function syncStudioStateMemories(db, nextState, { preset = 'windblume', p
       && prevTimeline.length > 0
       && prevTimeline[prevTimeline.length - 1]?.id === nextTimeline[nextTimeline.length - 1]?.id
       && prevCard?.life?.log?.length === card?.life?.log?.length) {
+      skippedActors += 1;
       continue;
     }
+
+    const cursor = cursorMap.get(actorId);
+    const srcTail = computeActorSourceTail(card);
+    // Fast path: if source arrays have identical lengths/tail ids AND preset matches,
+    // skip calling mergeTimelineEntries (saves O(N) dedupe on unchanged actors).
+    if (cursor && cursor.preset === preset && sameSourceTail(cursor.srcTail, srcTail)) {
+      skippedActors += 1;
+      continue;
+    }
+
+    // Fast path for pure append-only growth on explicit timeline array when archive & log
+    // are empty (or unchanged) and cursor tracks the exact same source length/tail id.
+    let handledFastAppend = false;
+    if (cursor && cursor.preset === preset && cursor.srcTail && cursor.len > 0) {
+      const pSrc = cursor.srcTail;
+      const onlyExplicitGrew = srcTail.aLen === 0 && pSrc.aLen === 0
+        && srcTail.lLen === 0 && pSrc.lLen === 0
+        && srcTail.eLen > pSrc.eLen
+        && pSrc.eLen === cursor.len
+        && pSrc.eLen > 0
+        && String(srcTail.explicit[pSrc.eLen - 1]?.id || srcTail.explicit[pSrc.eLen - 1]?.text || '') === pSrc.eId;
+      if (onlyExplicitGrew) {
+        const prevIdx = pSrc.eLen - 1;
+        const anchorId = entryCursorId(actorId, srcTail.explicit[prevIdx]);
+        if (anchorId && anchorId === cursor.lastEntryId) {
+          let fastOk = true;
+          const tailRows = [];
+          const baseSeq = cursor.len - 1;
+          for (let j = prevIdx; j < srcTail.eLen; j += 1) {
+            const raw = srcTail.explicit[j];
+            const row = normalizeMemoryEntryRow(actorId, raw, baseSeq + (j - prevIdx), now);
+            if (!row) { fastOk = false; break; }
+            tailRows.push(row);
+          }
+          if (fastOk && tailRows.length > 0) {
+            for (let j = 0; j < tailRows.length; j += 1) {
+              totalChanged += upsertRowWithStmt(stmts.upsertEntry, tailRows[j]);
+              totalWritten += 1;
+            }
+            const newLastId = tailRows[tailRows.length - 1].entry_id;
+            cursorMap.set(actorId, {
+              len: srcTail.eLen,
+              lastEntryId: newLastId,
+              preset,
+              srcTail: {
+                aLen: srcTail.aLen,
+                aId: srcTail.aId,
+                eLen: srcTail.eLen,
+                eId: srcTail.eId,
+                lLen: srcTail.lLen,
+                lId: srcTail.lId,
+              },
+            });
+            incrementalActors += 1;
+            handledFastAppend = true;
+          }
+        }
+      }
+    }
+    if (handledFastAppend) continue;
+
     const merged = mergeTimelineEntries(card, preset);
-    if (!merged.length) continue;
-    totalWritten += syncActorMemoryEntries(db, card.id, merged, { replace: false, wrapTx: false });
+    if (!merged.length) {
+      if (cursor && cursor.len > 0) {
+        // Timeline emptied/shrunk: clear stale actor rows and reset cursor.
+        stmts.deleteActorEntries.run(actorId);
+        resetMemorySyncCursors(db, actorId);
+        fullSyncActors += 1;
+      } else {
+        skippedActors += 1;
+      }
+      continue;
+    }
+
+    const lastIdx = merged.length - 1;
+    const lastId = entryCursorId(actorId, merged[lastIdx]);
+    const compactTail = {
+      aLen: srcTail.aLen,
+      aId: srcTail.aId,
+      eLen: srcTail.eLen,
+      eId: srcTail.eId,
+      lLen: srcTail.lLen,
+      lId: srcTail.lId,
+    };
+
+    if (cursor && cursor.preset === preset) {
+      if (merged.length === cursor.len && lastId === cursor.lastEntryId) {
+        cursorMap.set(actorId, { len: merged.length, lastEntryId: lastId, preset, srcTail: compactTail });
+        skippedActors += 1;
+        continue;
+      }
+      if (merged.length > cursor.len && cursor.len > 0) {
+        const anchorId = entryCursorId(actorId, merged[cursor.len - 1]);
+        if (anchorId === cursor.lastEntryId) {
+          const startIdx = cursor.len - 1;
+          totalWritten += syncActorMemoryEntries(db, actorId, merged, { replace: false, wrapTx: false, startIndex: startIdx });
+          totalChanged += getLastMemorySyncStats(db).changed;
+          cursorMap.set(actorId, { len: merged.length, lastEntryId: lastId, preset, srcTail: compactTail });
+          incrementalActors += 1;
+          continue;
+        }
+      }
+    }
+
+    // No cursor, length shrunk, preset changed, or anchor/lastEntryId mismatch -> full sync fallback.
+    // Replace only when we had a cursor and length shrunk or anchor mismatched so stale rows are purged.
+    const mustReplace = Boolean(cursor && cursor.len > 0);
+    totalWritten += syncActorMemoryEntries(db, actorId, merged, { replace: mustReplace, wrapTx: false, startIndex: 0 });
     totalChanged += getLastMemorySyncStats(db).changed;
+    cursorMap.set(actorId, { len: merged.length, lastEntryId: lastId, preset, srcTail: compactTail });
+    fullSyncActors += 1;
   }
-  lastSyncStatsByDb.set(db, { attempted: totalWritten, changed: totalChanged, scope: 'studio', at: Date.now() });
+
+  cum.calls += 1;
+  cum.attempted += totalWritten;
+  cum.changed += totalChanged;
+  cum.skippedActors += skippedActors;
+  cum.incrementalActors += incrementalActors;
+  cum.fullSyncActors += fullSyncActors;
+  cum.lastScope = 'studio';
+  cum.lastAt = Date.now();
+  lastSyncStatsByDb.set(db, {
+    attempted: totalWritten,
+    changed: totalChanged,
+    skippedActors,
+    incrementalActors,
+    fullSyncActors,
+    scope: 'studio',
+    at: cum.lastAt,
+  });
   return totalWritten;
 }
 
@@ -815,6 +1221,7 @@ export function rebuildMemoryIndexFull(db, { dbPath = '' } = {}) {
   }
 
   const indexedTotal = Number(stmts.countAll.get()?.n) || 0;
+  resetMemorySyncCursors(db);
   const elapsedMs = Date.now() - t0;
   const state = getBackfillState(db);
   state.status = 'done';
@@ -1252,6 +1659,262 @@ function getQueryVecCache(db) {
   return cache;
 }
 
+function getQueryEmbedInFlight(db) {
+  let set = queryEmbedInFlightByDb.get(db);
+  if (!set) {
+    set = new Set();
+    queryEmbedInFlightByDb.set(db, set);
+  }
+  return set;
+}
+
+function getQueryEmbedMeta(db) {
+  let meta = queryEmbedMetaByDb.get(db);
+  if (!meta) {
+    meta = {
+      scheduled: 0,
+      completed: 0,
+      failed: 0,
+      skipped: 0,
+      lastSkipReason: '',
+      lastError: '',
+      degraded: false,
+      lastScheduledAt: 0,
+    };
+    queryEmbedMetaByDb.set(db, meta);
+  }
+  return meta;
+}
+
+function normalizeQueryCacheText(q) {
+  return String(q || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function makeQueryVecCacheKey(modelName, q) {
+  return `${String(modelName || '').trim()}|${normalizeQueryCacheText(q)}`;
+}
+
+function readQueryVecCacheEntry(db, key, nowMs, ttlMs) {
+  const cache = getQueryVecCache(db);
+  if (!cache.has(key)) return null;
+  const entry = cache.get(key);
+  const ts = Number(entry?.ts) || 0;
+  const safeTtl = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_QUERY_VEC_CACHE_TTL_MS;
+  if (!entry || !entry.vec || (nowMs - ts) >= safeTtl) {
+    cache.delete(key);
+    return null;
+  }
+  // LRU refresh: delete and re-insert to move to most-recently-used tail.
+  cache.delete(key);
+  cache.set(key, entry);
+  return entry.vec;
+}
+
+function writeQueryVecCacheEntry(db, key, vec, nowMs, maxEntries) {
+  if (!db || !key || (!Array.isArray(vec) && !(vec instanceof Float32Array)) || vec.length === 0) return false;
+  const cache = getQueryVecCache(db);
+  const safeMax = Number.isSafeInteger(maxEntries) && maxEntries > 0 ? maxEntries : DEFAULT_QUERY_VEC_CACHE_MAX;
+  if (cache.has(key)) cache.delete(key);
+  cache.set(key, { vec, ts: Number.isFinite(nowMs) ? nowMs : Date.now() });
+  while (cache.size > safeMax) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    cache.delete(oldestKey);
+  }
+  return true;
+}
+
+export function setQueryVectorCacheEntry(db, q, vec, {
+  model = '',
+  now = Date.now(),
+  maxEntries = DEFAULT_QUERY_VEC_CACHE_MAX,
+} = {}) {
+  if (!db) return false;
+  const active = model ? String(model).trim() : (getActiveVectorModel(db).model || LOCAL_EMBED_MODEL);
+  const norm = normalizeQueryCacheText(q);
+  if (!norm) return false;
+  const key = makeQueryVecCacheKey(active, q);
+  return writeQueryVecCacheEntry(db, key, vec, Number(now), maxEntries);
+}
+
+export function getQueryVectorCacheStats(db) {
+  if (!db) {
+    return {
+      entries: 0,
+      inFlight: 0,
+      globalInFlight: globalQueryEmbedInFlightCount,
+      scheduled: 0,
+      completed: 0,
+      failed: 0,
+      skipped: 0,
+      lastSkipReason: '',
+      degraded: false,
+      lastError: '',
+    };
+  }
+  const cache = getQueryVecCache(db);
+  const inFlight = getQueryEmbedInFlight(db);
+  const meta = getQueryEmbedMeta(db);
+  return {
+    entries: cache.size,
+    inFlight: inFlight.size,
+    globalInFlight: globalQueryEmbedInFlightCount,
+    scheduled: meta.scheduled,
+    completed: meta.completed,
+    failed: meta.failed,
+    skipped: meta.skipped,
+    lastSkipReason: meta.lastSkipReason,
+    degraded: meta.degraded,
+    lastError: meta.lastError,
+  };
+}
+
+export function clearQueryVectorCache(db) {
+  if (!db) return;
+  queryVecCacheByDb.delete(db);
+  const inFlight = queryEmbedInFlightByDb.get(db);
+  if (inFlight && inFlight.size > 0) {
+    globalQueryEmbedInFlightCount = Math.max(0, globalQueryEmbedInFlightCount - inFlight.size);
+  }
+  queryEmbedInFlightByDb.delete(db);
+  queryEmbedMetaByDb.delete(db);
+}
+
+// Keep a single shared background query embedder per cache target so repeated
+// cold queries reuse the same worker_threads ONNX instance instead of respawning.
+const sharedBgEmbedderByKey = new Map();
+
+async function acquireSharedBgEmbedder(vendorDir, modelDir, cacheDir) {
+  const key = `${vendorDir || ''}|${modelDir || ''}|${cacheDir || ''}`;
+  if (sharedBgEmbedderByKey.has(key)) return sharedBgEmbedderByKey.get(key);
+  const avail = isLocalEmbedderAvailable(vendorDir, modelDir);
+  if (!avail.available) {
+    const err = new Error(avail.reason || 'local_embedder_unavailable');
+    err.code = 'LOCAL_EMBED_UNAVAILABLE';
+    throw err;
+  }
+  const inst = await createLocalEmbedder({ vendorDir, modelDir, cacheDir });
+  sharedBgEmbedderByKey.set(key, inst);
+  return inst;
+}
+
+function scheduleBackgroundQueryEmbed(db, q, {
+  modelName,
+  cacheKey,
+  expectedDim,
+  nowFn,
+  lastActivityFn = getLastRequestActivityAt,
+  idleMs = resolveQueryEmbedIdleMs(),
+  cooldownMs = resolveQueryEmbedCooldownMs(),
+  maxEntries,
+  vendorDir = DEFAULT_VENDOR_DIR,
+  modelDir = DEFAULT_MODEL_DIR,
+  cacheDir,
+  bgEmbedder = null,
+  onScheduled = null,
+  onComplete = null,
+} = {}) {
+  if (!db || !q || !cacheKey) return { scheduled: false, reason: 'invalid_args' };
+  const inFlight = getQueryEmbedInFlight(db);
+  const meta = getQueryEmbedMeta(db);
+  const readNow = typeof nowFn === 'function' ? nowFn : Date.now;
+  const readLastActivity = typeof lastActivityFn === 'function' ? lastActivityFn : getLastRequestActivityAt;
+  const nowMs = Number(readNow()) || 0;
+  const lastActMs = Number(readLastActivity()) || 0;
+  const safeIdleMs = Math.max(0, Number.isFinite(Number(idleMs)) ? Number(idleMs) : DEFAULT_QUERY_EMBED_IDLE_MS);
+  const safeCooldownMs = Math.max(
+    0,
+    Number.isFinite(Number(cooldownMs)) ? Number(cooldownMs) : DEFAULT_QUERY_EMBED_COOLDOWN_MS,
+  );
+
+  // Strict global single-flight gate: at most 1 background query embed across all DBs/keys.
+  if (globalQueryEmbedInFlightCount >= 1 || inFlight.has(cacheKey)) {
+    meta.skipped += 1;
+    meta.lastSkipReason = 'global_in_flight';
+    return { scheduled: false, reason: 'global_in_flight' };
+  }
+  // Strict idle gate: only start when no request activity occurred within idleMs.
+  if (safeIdleMs > 0 && lastActMs > 0 && (nowMs - lastActMs) < safeIdleMs) {
+    meta.skipped += 1;
+    meta.lastSkipReason = 'request_active';
+    return { scheduled: false, reason: 'request_active' };
+  }
+  // Strict global cooldown gate: avoid repeated launches after a recent start.
+  if (safeCooldownMs > 0 && globalQueryEmbedLastStartedAt > 0
+    && (nowMs - globalQueryEmbedLastStartedAt) < safeCooldownMs) {
+    meta.skipped += 1;
+    meta.lastSkipReason = 'cooldown';
+    return { scheduled: false, reason: 'cooldown' };
+  }
+
+  inFlight.add(cacheKey);
+  globalQueryEmbedInFlightCount += 1;
+  globalQueryEmbedLastStartedAt = nowMs;
+  meta.scheduled += 1;
+  meta.lastScheduledAt = nowMs;
+  if (typeof onScheduled === 'function') {
+    try { onScheduled({ key: cacheKey, query: q, model: modelName }); } catch { /* ignore */ }
+  }
+
+  let settled = false;
+  const finishInFlight = () => {
+    if (settled) return;
+    settled = true;
+    inFlight.delete(cacheKey);
+    globalQueryEmbedInFlightCount = Math.max(0, globalQueryEmbedInFlightCount - 1);
+  };
+
+  const timer = setTimeout(async () => {
+    let settledOk = false;
+    try {
+      const activeEmbedder = bgEmbedder
+        || await acquireSharedBgEmbedder(vendorDir, modelDir, cacheDir);
+      const vecs = typeof activeEmbedder.embedMany === 'function'
+        ? await activeEmbedder.embedMany([q], { maxBatch: 1, timeoutMs: 8000 })
+        : [await activeEmbedder.embed(q, { timeoutMs: 8000 })];
+      const vec = Array.isArray(vecs) ? vecs[0] : null;
+      const validVec = (Array.isArray(vec) || vec instanceof Float32Array)
+        && vec.length > 0
+        && (!expectedDim || vec.length === expectedDim)
+        && hasNonZeroVector(vec);
+      if (!validVec) {
+        meta.failed += 1;
+        meta.degraded = true;
+        meta.lastError = 'vector_query_bg_invalid_vector';
+        if (typeof onComplete === 'function') {
+          try { onComplete({ ok: false, key: cacheKey, query: q, error: meta.lastError }); } catch { /* ignore */ }
+        }
+        return;
+      }
+      const ts = Number(readNow()) || Date.now();
+      writeQueryVecCacheEntry(db, cacheKey, vec, ts, maxEntries);
+      meta.completed += 1;
+      meta.degraded = false;
+      meta.lastError = '';
+      settledOk = true;
+      if (typeof onComplete === 'function') {
+        try { onComplete({ ok: true, key: cacheKey, query: q, model: modelName }); } catch { /* ignore */ }
+      }
+    } catch (err) {
+      meta.failed += 1;
+      meta.degraded = true;
+      meta.lastError = String(err?.message || err || 'vector_query_bg_embed_failed').slice(0, 120);
+      if (!bgEmbedder && err?.code === 'LOCAL_EMBED_DISPOSED') {
+        const key = `${vendorDir || ''}|${modelDir || ''}|${cacheDir || ''}`;
+        sharedBgEmbedderByKey.delete(key);
+      }
+      if (typeof onComplete === 'function') {
+        try { onComplete({ ok: false, key: cacheKey, query: q, error: meta.lastError }); } catch { /* ignore */ }
+      }
+    } finally {
+      finishInFlight();
+    }
+    return settledOk;
+  }, 0);
+  if (typeof timer.unref === 'function') timer.unref();
+  return { scheduled: true, reason: '' };
+}
+
 function decodeVectorBlob(blob, expectedDim) {
   if (!blob) return null;
   const bytes = blob instanceof Uint8Array
@@ -1397,9 +2060,28 @@ function resolveSyncQueryVector(db, q, {
   embedBudgetMs,
   deadlineMs,
   activeModel,
+  nowFn = Date.now,
+  lastActivityFn = getLastRequestActivityAt,
+  queryEmbedIdleMs = resolveQueryEmbedIdleMs(),
+  queryEmbedCooldownMs = resolveQueryEmbedCooldownMs(),
+  cacheMax = DEFAULT_QUERY_VEC_CACHE_MAX,
+  cacheTtlMs = DEFAULT_QUERY_VEC_CACHE_TTL_MS,
+  scheduleBgEmbed = true,
+  bgEmbedder = null,
+  onQueryEmbedScheduled = null,
+  onQueryEmbedComplete = null,
+  vendorDir = DEFAULT_VENDOR_DIR,
+  modelDir = DEFAULT_MODEL_DIR,
+  cacheDir,
 }) {
   if (vecCount <= 0 || !q) {
-    return { ok: false, vec: null, reason: 'vector_stage_not_ready', providerId: 'deferred' };
+    return {
+      ok: false,
+      vec: null,
+      reason: 'vector_stage_not_ready',
+      providerId: 'deferred',
+      cacheHit: false,
+    };
   }
   // Never spawn ONNX or perform async embedding on the synchronous request path.
   if (typeof queryEmbedder === 'function') {
@@ -1411,7 +2093,10 @@ function resolveSyncQueryVector(db, q, {
     try {
       const remaining = Math.max(0, Math.floor(deadlineMs - performance.now()));
       if (remaining <= 0) {
-        return { ok: false, vec: null, reason: 'vector_query_budget_exceeded', providerId: 'injected' };
+        return {
+          ok: false, vec: null, reason: 'vector_query_budget_exceeded',
+          providerId: 'injected', cacheHit: false,
+        };
       }
       const res = queryEmbedder(q, {
         budgetMs: remaining,
@@ -1420,32 +2105,82 @@ function resolveSyncQueryVector(db, q, {
       });
       if (res && typeof res.then === 'function') {
         res.catch(() => {});
-        return { ok: false, vec: null, reason: 'vector_query_budget_exceeded', providerId: 'injected' };
+        return {
+          ok: false, vec: null, reason: 'vector_query_budget_exceeded',
+          providerId: 'injected', cacheHit: false,
+        };
       }
       if (performance.now() > deadlineMs) {
-        return { ok: false, vec: null, reason: 'vector_query_budget_exceeded', providerId: 'injected' };
+        return {
+          ok: false, vec: null, reason: 'vector_query_budget_exceeded',
+          providerId: 'injected', cacheHit: false,
+        };
       }
       if (!Array.isArray(res) && !(res instanceof Float32Array)) {
-        return { ok: false, vec: null, reason: 'vector_query_invalid_vector', providerId: 'injected' };
+        return {
+          ok: false, vec: null, reason: 'vector_query_invalid_vector',
+          providerId: 'injected', cacheHit: false,
+        };
       }
-      return { ok: true, vec: res, reason: '', providerId: 'injected' };
+      return { ok: true, vec: res, reason: '', providerId: 'injected', cacheHit: false };
     } catch (err) {
       const reason = isTimeoutError(err) ? 'vector_query_budget_exceeded' : 'vector_query_embed_failed';
-      return { ok: false, vec: null, reason, providerId: 'injected' };
+      return { ok: false, vec: null, reason, providerId: 'injected', cacheHit: false };
     } finally {
       if (timer) clearTimeout(timer);
     }
   }
-  const cache = getQueryVecCache(db);
-  if (cache.has(q)) {
-    const cached = cache.get(q);
-    return { ok: true, vec: cached, reason: '', providerId: 'background_vector_cache' };
+  const nowMs = typeof nowFn === 'function' ? Number(nowFn()) : Date.now();
+  const modelName = activeModel.model || LOCAL_EMBED_MODEL;
+  const cacheKey = makeQueryVecCacheKey(modelName, q);
+  const cached = readQueryVecCacheEntry(db, cacheKey, nowMs, cacheTtlMs);
+  if (cached) {
+    return {
+      ok: true,
+      vec: cached,
+      reason: '',
+      providerId: 'background_vector_cache',
+      cacheHit: true,
+    };
   }
   if (activeModel.model === 'local_hash' && activeModel.dim === EMBED_DIM) {
     const vec = embedText(q);
-    return { ok: true, vec, reason: '', providerId: 'local_hash' };
+    return { ok: true, vec, reason: '', providerId: 'local_hash', cacheHit: false };
   }
-  return { ok: false, vec: null, reason: 'vector_query_embed_unavailable', providerId: 'background_vector_cache' };
+  const hasActiveBg = typeof bgEmbedder === 'object' && bgEmbedder !== null;
+  let skipped = false;
+  let skipReason = '';
+  if (scheduleBgEmbed && normalizeQueryCacheText(q)) {
+    const res = scheduleBackgroundQueryEmbed(db, q, {
+      modelName,
+      cacheKey,
+      expectedDim: activeModel.dim,
+      nowFn,
+      lastActivityFn,
+      idleMs: queryEmbedIdleMs,
+      cooldownMs: queryEmbedCooldownMs,
+      maxEntries: cacheMax,
+      vendorDir,
+      modelDir,
+      cacheDir,
+      bgEmbedder: hasActiveBg ? bgEmbedder : null,
+      onScheduled: onQueryEmbedScheduled,
+      onComplete: onQueryEmbedComplete,
+    });
+    if (!res.scheduled) {
+      skipped = true;
+      skipReason = res.reason || '';
+    }
+  }
+  return {
+    ok: false,
+    vec: null,
+    reason: 'vector_query_embed_unavailable',
+    providerId: 'background_vector_cache',
+    cacheHit: false,
+    skipped,
+    skipReason,
+  };
 }
 
 /**
@@ -1670,10 +2405,40 @@ export function queryMemoryStore(db, opts = {}) {
   const vectorTopK = Number.isSafeInteger(Number(opts.vectorTopK)) && Number(opts.vectorTopK) > 0
     ? Math.min(200, Number(opts.vectorTopK))
     : Math.max(limit + offset, VECTOR_TOP_K_CAP);
-  const vectorEnabled = opts.hybrid !== false && opts.disableVector !== true;
+  const queryEmbedEnabled = isQueryEmbedEnabled(opts.queryEmbedEnabled);
+  const vectorEnabled = queryEmbedEnabled && opts.hybrid !== false && opts.disableVector !== true;
   const queryEmbedder = typeof opts.queryEmbedder === 'function'
     ? opts.queryEmbedder
     : (typeof opts.embed === 'function' ? opts.embed : null);
+  const nowFn = typeof opts.nowFn === 'function' ? opts.nowFn : Date.now;
+  const lastActivityFn = typeof opts.lastActivityFn === 'function'
+    ? opts.lastActivityFn
+    : getLastRequestActivityAt;
+  const queryEmbedIdleMs = resolveQueryEmbedIdleMs(opts.queryEmbedIdleMs);
+  const queryEmbedCooldownMs = resolveQueryEmbedCooldownMs(opts.queryEmbedCooldownMs);
+  const cacheMax = Number.isSafeInteger(Number(opts.queryVecCacheMax)) && Number(opts.queryVecCacheMax) > 0
+    ? Number(opts.queryVecCacheMax)
+    : DEFAULT_QUERY_VEC_CACHE_MAX;
+  const cacheTtlMs = Number.isFinite(Number(opts.queryVecCacheTtlMs)) && Number(opts.queryVecCacheTtlMs) > 0
+    ? Number(opts.queryVecCacheTtlMs)
+    : DEFAULT_QUERY_VEC_CACHE_TTL_MS;
+  const scheduleBgEmbed = queryEmbedEnabled && opts.scheduleBgQueryEmbed !== false;
+  const bgEmbedder = opts.bgQueryEmbedder || null;
+  const onQueryEmbedScheduled = typeof opts.onQueryEmbedScheduled === 'function'
+    ? opts.onQueryEmbedScheduled
+    : null;
+  const onQueryEmbedComplete = typeof opts.onQueryEmbedComplete === 'function'
+    ? opts.onQueryEmbedComplete
+    : null;
+
+  // Snapshot activity BEFORE marking the current request so idle-gated background
+  // scheduling sees the true quiet period since the previous request.
+  const prevLastActivityAt = Number(lastActivityFn()) || 0;
+  const queryLastActivityFn = () => prevLastActivityAt;
+
+  if (opts.markActivity !== false) {
+    markRequestActivity(nowFn());
+  }
 
   const indexedTotal = Number(stmts.countAll.get()?.n) || 0;
   const vecCount = countVectors(db);
@@ -1702,7 +2467,17 @@ export function queryMemoryStore(db, opts = {}) {
   let vectorHits = [];
   let vectorReason = '';
   let vectorDegraded = false;
-  let vectorProviderId = vecCount > 0 ? 'background_vector_cache' : 'deferred';
+  const isDisabledVector = !queryEmbedEnabled && vecCount > 0
+    && opts.hybrid !== false && opts.disableVector !== true;
+  const vectorProviderIdInitial = isDisabledVector
+    ? 'disabled'
+    : (vecCount > 0 ? 'background_vector_cache' : 'deferred');
+  let vectorProviderId = vectorProviderIdInitial;
+  let vectorCacheHit = false;
+  if (isDisabledVector && !q) {
+    vectorDegraded = true;
+    vectorReason = QUERY_EMBED_DISABLED_REASON;
+  }
 
   // Guard against stale 'done' status after an external out-of-band KV write (e.g. direct
   // sqlite test seeding after server.start() completed backfill on an empty DB).
@@ -1735,22 +2510,47 @@ export function queryMemoryStore(db, opts = {}) {
     matchExpr = parsed.matchExpr;
     if (matchExpr) {
       try {
-        const countSql = [
-          `SELECT count(*) AS n FROM ${MEMORY_FTS_TABLE}`,
-          `JOIN ${MEMORY_ENTRIES_TABLE} m ON m.rowid = ${MEMORY_FTS_TABLE}.rowid`,
-          `WHERE ${MEMORY_FTS_TABLE} MATCH ? AND ${whereSql}`,
-        ].join(' ');
-        lexicalTotal = Number(db.prepare(countSql).get(matchExpr, ...whereParams)?.n) || 0;
+        const isUnfiltered = whereSql === '1=1';
+        lexicalTotal = Number(
+          (isUnfiltered
+            ? stmts.countFtsUnfiltered.get(matchExpr)
+            : db.prepare([
+              `SELECT count(*) AS n FROM ${MEMORY_FTS_TABLE}`,
+              `JOIN ${MEMORY_ENTRIES_TABLE} m ON m.rowid = ${MEMORY_FTS_TABLE}.rowid`,
+              `WHERE ${MEMORY_FTS_TABLE} MATCH ? AND ${whereSql}`,
+            ].join(' ')).get(matchExpr, ...whereParams))?.n,
+        ) || 0;
         total = lexicalTotal;
         if (lexicalTotal > 0) {
-          sqlUsed = [
-            `SELECT m.* FROM ${MEMORY_FTS_TABLE}`,
-            `JOIN ${MEMORY_ENTRIES_TABLE} m ON m.rowid = ${MEMORY_FTS_TABLE}.rowid`,
-            `WHERE ${MEMORY_FTS_TABLE} MATCH ? AND ${whereSql}`,
-            `ORDER BY bm25(${MEMORY_FTS_TABLE}), m.tick ${orderDir}, m.seq ${orderDir}`,
-            'LIMIT ? OFFSET ?',
-          ].join(' ');
-          lexicalRows = db.prepare(sqlUsed).all(matchExpr, ...whereParams, fetchLimit, fetchOffset);
+          if (isUnfiltered) {
+            // Unfiltered fast path: rank (rowid, _bm25, tick, seq) into top-k first
+            // before materializing full `m.*` rows, preserving exact bm25 + tick/seq order.
+            sqlUsed = [
+              `SELECT m.* FROM (`,
+              `SELECT f.rowid, f._bm25 FROM (`,
+              `SELECT rowid, bm25(${MEMORY_FTS_TABLE}) AS _bm25`,
+              `FROM ${MEMORY_FTS_TABLE}`,
+              `WHERE ${MEMORY_FTS_TABLE} MATCH ?`,
+              `) f`,
+              `JOIN ${MEMORY_ENTRIES_TABLE} m2 ON m2.rowid = f.rowid`,
+              `ORDER BY f._bm25, m2.tick ${orderDir}, m2.seq ${orderDir}`,
+              `LIMIT ? OFFSET ?`,
+              `) topk`,
+              `JOIN ${MEMORY_ENTRIES_TABLE} m ON m.rowid = topk.rowid`,
+              `ORDER BY topk._bm25, m.tick ${orderDir}, m.seq ${orderDir}`,
+            ].join(' ');
+            const topStmt = orderDir === 'ASC' ? stmts.selectFtsTopKAsc : stmts.selectFtsTopKDesc;
+            lexicalRows = topStmt.all(matchExpr, fetchLimit, fetchOffset);
+          } else {
+            sqlUsed = [
+              `SELECT m.* FROM ${MEMORY_FTS_TABLE}`,
+              `JOIN ${MEMORY_ENTRIES_TABLE} m ON m.rowid = ${MEMORY_FTS_TABLE}.rowid`,
+              `WHERE ${MEMORY_FTS_TABLE} MATCH ? AND ${whereSql}`,
+              `ORDER BY bm25(${MEMORY_FTS_TABLE}), m.tick ${orderDir}, m.seq ${orderDir}`,
+              'LIMIT ? OFFSET ?',
+            ].join(' ');
+            lexicalRows = db.prepare(sqlUsed).all(matchExpr, ...whereParams, fetchLimit, fetchOffset);
+          }
           rows = fetchOffset === 0 ? lexicalRows.slice(offset, offset + limit) : lexicalRows;
         } else {
           stage = 'fts';
@@ -1788,8 +2588,11 @@ export function queryMemoryStore(db, opts = {}) {
       });
     }
 
-    // Optional Stage-2 RRF fusion when vectors are present and request budget allows.
-    if (vectorEnabled && vecCount > 0) {
+    // Optional Stage-2 RRF fusion when query embedding is enabled and vectors are present.
+    if (isDisabledVector) {
+      vectorDegraded = true;
+      vectorReason = QUERY_EMBED_DISABLED_REASON;
+    } else if (vectorEnabled && vecCount > 0) {
       const activeModel = getActiveVectorModel(db);
       const qVecRes = resolveSyncQueryVector(db, q, {
         vecCount,
@@ -1797,7 +2600,21 @@ export function queryMemoryStore(db, opts = {}) {
         embedBudgetMs,
         deadlineMs,
         activeModel,
+        nowFn,
+        lastActivityFn: queryLastActivityFn,
+        queryEmbedIdleMs,
+        queryEmbedCooldownMs,
+        cacheMax,
+        cacheTtlMs,
+        scheduleBgEmbed,
+        bgEmbedder,
+        onQueryEmbedScheduled,
+        onQueryEmbedComplete,
+        vendorDir: opts.vendorDir || DEFAULT_VENDOR_DIR,
+        modelDir: opts.modelDir || DEFAULT_MODEL_DIR,
+        cacheDir: opts.cacheDir,
       });
+      vectorCacheHit = Boolean(qVecRes.cacheHit);
       vectorProviderId = qVecRes.providerId || vectorProviderId;
       if (qVecRes.ok && hasNonZeroVector(qVecRes.vec)) {
         try {
@@ -1896,6 +2713,14 @@ export function queryMemoryStore(db, opts = {}) {
     },
     embedCandidates: hybrid ? vectorHits.length : 0,
     embedBudgetMs,
+    vectorCache: {
+      hit: vectorCacheHit,
+      entries: getQueryVecCache(db).size,
+      inFlight: getQueryEmbedInFlight(db).size,
+      globalInFlight: globalQueryEmbedInFlightCount,
+      skipped: getQueryEmbedMeta(db).skipped,
+      lastSkipReason: getQueryEmbedMeta(db).lastSkipReason,
+    },
     degraded,
     reason,
     ...(opts.includeDebugSql ? { debugSql: sqlUsed } : {}),
@@ -1909,7 +2734,7 @@ export function scheduleMemoryBackfill(db, {
   delayMs = 20,
   dbPath = '',
   onComplete = null,
-  startVectorDaemon = true,
+  startVectorDaemon = undefined,
   vectorDaemonOpts = null,
 } = {}) {
   if (!db) return { cancel() {}, wait: () => Promise.resolve(null) };
@@ -1918,6 +2743,14 @@ export function scheduleMemoryBackfill(db, {
   if (dbPath && String(dbPath).trim()) {
     state.dbPath = String(dbPath).trim();
   }
+  const daemonOptEnabled = typeof vectorDaemonOpts?.enabled === 'boolean'
+    ? vectorDaemonOpts.enabled
+    : undefined;
+  const shouldStartVectorDaemon = startVectorDaemon === false
+    ? false
+    : (typeof startVectorDaemon === 'boolean'
+      ? (daemonOptEnabled !== undefined ? (startVectorDaemon && daemonOptEnabled) : startVectorDaemon)
+      : isVectorDaemonEnabled(daemonOptEnabled));
   let timer = null;
   let cancelled = false;
   let promise = null;
@@ -1927,10 +2760,11 @@ export function scheduleMemoryBackfill(db, {
     if (cancelled) return;
     promise = rebuildMemoryStoreAsync(db, { dbPath: state.dbPath, isCancelled })
       .then((res) => {
-        if (!cancelled && startVectorDaemon && res?.ok) {
+        if (!cancelled && shouldStartVectorDaemon && res?.ok) {
           startBackgroundVectorDaemon(db, {
             intervalMs: DEFAULT_VECTOR_DAEMON_INTERVAL_MS,
             ...(vectorDaemonOpts || {}),
+            enabled: true,
           });
         }
         if (typeof onComplete === 'function') onComplete(res);
@@ -2099,6 +2933,7 @@ function getVectorDaemonState(db) {
       lastError: '',
       lastWritten: 0,
       totalWritten: 0,
+      skippedTicks: 0,
       degraded: false,
       model: '',
       stopped: false,
@@ -2117,6 +2952,7 @@ export function getBackgroundVectorDaemonStatus(db) {
     lastRunAt: state.lastRunAt,
     lastWritten: state.lastWritten,
     totalWritten: state.totalWritten,
+    skippedTicks: state.skippedTicks,
     model: state.model,
     degraded: state.degraded,
     reason: state.lastError || '',
@@ -2145,10 +2981,15 @@ export function stopBackgroundVectorDaemon(db) {
  * Gracefully degrades to local_hash or pauses with degraded=true when ONNX weights are missing.
  */
 export function startBackgroundVectorDaemon(db, {
+  enabled = undefined,
   intervalMs = DEFAULT_VECTOR_DAEMON_INTERVAL_MS,
   backoffMs = DEFAULT_VECTOR_DAEMON_BACKOFF_MS,
   batchSize = DEFAULT_VECTOR_DAEMON_BATCH_SIZE,
   maxBatches = DEFAULT_VECTOR_DAEMON_MAX_BATCHES,
+  requestIdleWindowMs = DEFAULT_VECTOR_DAEMON_IDLE_WINDOW_MS,
+  nowFn = Date.now,
+  lastActivityFn = getLastRequestActivityAt,
+  runBatchFn = null,
   vendorDir = DEFAULT_VENDOR_DIR,
   modelDir = DEFAULT_MODEL_DIR,
   cacheDir,
@@ -2156,11 +2997,25 @@ export function startBackgroundVectorDaemon(db, {
   fallbackToHash = true,
   timeBudgetMs = 200,
   onTick = null,
+  onSkip = null,
 } = {}) {
   if (!db) {
     return { stop() {}, status: () => getBackgroundVectorDaemonStatus(db), runOnce: () => Promise.resolve(null) };
   }
   ensureMemoryStoreSchema(db);
+  if (!isVectorDaemonEnabled(enabled)) {
+    const state = getVectorDaemonState(db);
+    stopBackgroundVectorDaemon(db);
+    state.status = 'disabled';
+    state.lastError = VECTOR_DAEMON_DISABLED_REASON;
+    return {
+      stop: () => stopBackgroundVectorDaemon(db),
+      status: () => getBackgroundVectorDaemonStatus(db),
+      runOnce: () => Promise.resolve({
+        ok: false, skipped: true, written: 0, reason: VECTOR_DAEMON_DISABLED_REASON,
+      }),
+    };
+  }
   const state = getVectorDaemonState(db);
   if (state.timer) {
     clearTimeout(state.timer);
@@ -2169,8 +3024,29 @@ export function startBackgroundVectorDaemon(db, {
   state.stopped = false;
   state.status = 'running';
 
-  const safeInterval = Math.max(50, Number(intervalMs) || DEFAULT_VECTOR_DAEMON_INTERVAL_MS);
+  const safeInterval = Math.max(
+    DEFAULT_VECTOR_DAEMON_INTERVAL_MS,
+    Number(intervalMs) || DEFAULT_VECTOR_DAEMON_INTERVAL_MS,
+  );
   const safeBackoff = Math.max(safeInterval, Number(backoffMs) || DEFAULT_VECTOR_DAEMON_BACKOFF_MS);
+  const safeBatchSize = Math.max(
+    1,
+    Math.min(DEFAULT_VECTOR_DAEMON_BATCH_SIZE, Math.trunc(Number(batchSize) || DEFAULT_VECTOR_DAEMON_BATCH_SIZE)),
+  );
+  const safeMaxBatches = Math.max(
+    1,
+    Math.min(DEFAULT_VECTOR_DAEMON_MAX_BATCHES, Math.trunc(Number(maxBatches) || DEFAULT_VECTOR_DAEMON_MAX_BATCHES)),
+  );
+  const safeIdleWindow = Math.max(
+    0,
+    Number.isFinite(Number(requestIdleWindowMs))
+      ? Number(requestIdleWindowMs)
+      : DEFAULT_VECTOR_DAEMON_IDLE_WINDOW_MS,
+  );
+  const effectiveIdleWindow = Math.max(DEFAULT_VECTOR_DAEMON_IDLE_WINDOW_MS, safeIdleWindow);
+  const readNow = typeof nowFn === 'function' ? nowFn : Date.now;
+  const readLastActivity = typeof lastActivityFn === 'function' ? lastActivityFn : getLastRequestActivityAt;
+  const execBatch = typeof runBatchFn === 'function' ? runBatchFn : runBackgroundVectorBatch;
 
   const scheduleNext = (delay) => {
     if (state.stopped) return;
@@ -2185,11 +3061,29 @@ export function startBackgroundVectorDaemon(db, {
   const runTick = async () => {
     if (state.stopped) return null;
     if (state.inFlight) return state.inFlight;
+    const nowMs = Number(readNow()) || 0;
+    const lastActMs = Number(readLastActivity()) || 0;
+    if (effectiveIdleWindow > 0 && lastActMs > 0 && (nowMs - lastActMs) < effectiveIdleWindow) {
+      state.skippedTicks += 1;
+      state.status = 'paused';
+      const skipRes = {
+        ok: true,
+        skipped: true,
+        written: 0,
+        reason: 'request_active_throttle',
+        idleMs: Math.max(0, nowMs - lastActMs),
+      };
+      if (typeof onSkip === 'function') {
+        try { onSkip(skipRes); } catch { /* ignore */ }
+      }
+      if (!state.stopped) scheduleNext(safeInterval);
+      return skipRes;
+    }
     const controller = new AbortController();
     state.controller = controller;
-    const work = runBackgroundVectorBatch(db, {
-      batchSize,
-      maxBatches,
+    const work = execBatch(db, {
+      batchSize: safeBatchSize,
+      maxBatches: safeMaxBatches,
       vendorDir,
       modelDir,
       cacheDir,
@@ -2199,7 +3093,7 @@ export function startBackgroundVectorDaemon(db, {
       timeBudgetMs,
     })
       .then((res) => {
-        state.lastRunAt = Date.now();
+        state.lastRunAt = Number(readNow()) || Date.now();
         state.lastWritten = Number(res?.written) || 0;
         state.totalWritten += state.lastWritten;
         state.model = String(res?.model || state.model || '');
@@ -2220,7 +3114,7 @@ export function startBackgroundVectorDaemon(db, {
         return res;
       })
       .catch((err) => {
-        state.lastRunAt = Date.now();
+        state.lastRunAt = Number(readNow()) || Date.now();
         state.degraded = true;
         state.lastError = String(err?.message || err || 'vector_daemon_error').slice(0, 120);
         if (!state.stopped) {
@@ -2264,4 +3158,15 @@ export function syncKvWriteMemories(db, key, obj, { getPreset, onWarn } = {}) {
   return 0;
 }
 
-export { FALLBACK_LIKE_SCAN_LIMIT };
+export {
+  DEFAULT_VECTOR_DAEMON_INTERVAL_MS,
+  DEFAULT_VECTOR_DAEMON_BATCH_SIZE,
+  DEFAULT_VECTOR_DAEMON_MAX_BATCHES,
+  DEFAULT_VECTOR_DAEMON_BACKOFF_MS,
+  DEFAULT_VECTOR_DAEMON_IDLE_WINDOW_MS,
+  DEFAULT_QUERY_VEC_CACHE_MAX,
+  DEFAULT_QUERY_VEC_CACHE_TTL_MS,
+  DEFAULT_QUERY_EMBED_IDLE_MS,
+  DEFAULT_QUERY_EMBED_COOLDOWN_MS,
+  FALLBACK_LIKE_SCAN_LIMIT,
+};

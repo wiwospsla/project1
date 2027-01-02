@@ -542,7 +542,8 @@ test(
     assert.equal(addedHit.items[0].id, 'cond_e_new');
 
     // Verify syncStudioStateMemories with prevState=null (the exact live-server call path!)
-    // skips unchanged rows on repeated calls with 0 changed rows and 0 AFTER UPDATE trigger hits.
+    // skips unchanged actors via the per-actor cursor with 0 SQL statements, 0 changed rows,
+    // and 0 AFTER UPDATE trigger hits.
     const sFirst = syncStudioStateMemories(db, studioState, { preset: 'windblume', prevState: null });
     const sFirstChanged = getLastMemorySyncStats(db).changed;
     assert.ok(sFirst >= batchSize);
@@ -550,12 +551,14 @@ test(
     const auBeforeStudioRepeat = countAuHits();
     const tcBeforeStudioRepeat = Number(db.prepare('SELECT total_changes() AS n').get()?.n) || 0;
     const sRepeat1 = syncStudioStateMemories(db, studioState, { preset: 'windblume', prevState: null });
-    assert.equal(sRepeat1, sFirst);
+    assert.equal(sRepeat1, 0);
+    assert.equal(getLastMemorySyncStats(db).skippedActors, 1);
     assert.equal(getLastMemorySyncStats(db).changed, 0);
     assert.equal(countAuHits(), auBeforeStudioRepeat);
     assert.equal(Number(db.prepare('SELECT total_changes() AS n').get()?.n) || 0, tcBeforeStudioRepeat);
     const sRepeat2 = syncStudioStateMemories(db, studioState, { preset: 'windblume', prevState: null });
-    assert.equal(sRepeat2, sFirst);
+    assert.equal(sRepeat2, 0);
+    assert.equal(getLastMemorySyncStats(db).skippedActors, 1);
     assert.equal(getLastMemorySyncStats(db).changed, 0);
     assert.equal(countAuHits(), auBeforeStudioRepeat);
     assert.equal(Number(db.prepare('SELECT total_changes() AS n').get()?.n) || 0, tcBeforeStudioRepeat);
@@ -587,6 +590,79 @@ test(
     assert.equal(rb2.changed, 0);
     assert.equal(rb2.deleted, 0);
     assert.equal(rb2.stale, 0);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('FTS unfiltered fast path matches legacy JOIN count and ranking order exactly', () => {
+  const { dir, db } = makeTempDb('p1-fts-parity-');
+  try {
+    ensureMemoryStoreSchema(db);
+    const actors = {};
+    for (let a = 0; a < 4; a += 1) {
+      const id = `actor_${a}`;
+      const timeline = [];
+      for (let i = 0; i < 60; i += 1) {
+        const text = i % 2 === 0
+          ? (i % 6 === 0
+            ? '在风花广场散步并回忆风花广场的往事，风花广场很热闹'
+            : '在风花广场散步并回忆起风花节的故事')
+          : '在天使的馈赠休息并整理笔记';
+        timeline.push({
+          id: `${id}_e_${i}`,
+          tick: i,
+          lifeTick: i,
+          worldTick: i,
+          kind: 'life',
+          text,
+          sceneName: i % 2 === 0 ? '风花广场' : '天使的馈赠',
+          branch: 'main',
+          witness: 'self',
+          visibility: 'public',
+          tags: ['daily'],
+        });
+      }
+      actors[id] = { id, name: `Actor ${a}`, life: { timeline, log: [], timelineArchive: [] } };
+    }
+    syncStudioStateMemories(db, { preset: 'windblume', actors });
+
+    for (const q of ['风花广场', '风花广场 回忆', '天使的馈赠 休息']) {
+      const parsed = buildFtsMatchTerms(q, 'trigram');
+      assert.ok(parsed.matchExpr, `expected FTS matchExpr for ${q}`);
+      const legacyTotal = Number(db.prepare([
+        `SELECT count(*) AS n FROM ${MEMORY_FTS_TABLE}`,
+        `JOIN ${MEMORY_ENTRIES_TABLE} m ON m.rowid = ${MEMORY_FTS_TABLE}.rowid`,
+        `WHERE ${MEMORY_FTS_TABLE} MATCH ?`,
+      ].join(' ')).get(parsed.matchExpr)?.n) || 0;
+
+      for (const order of ['desc', 'asc']) {
+        const orderDir = order === 'asc' ? 'ASC' : 'DESC';
+        for (const [offset, limit] of [[0, 20], [15, 25]]) {
+          const legacyRows = db.prepare([
+            `SELECT m.entry_id FROM ${MEMORY_FTS_TABLE}`,
+            `JOIN ${MEMORY_ENTRIES_TABLE} m ON m.rowid = ${MEMORY_FTS_TABLE}.rowid`,
+            `WHERE ${MEMORY_FTS_TABLE} MATCH ?`,
+            `ORDER BY bm25(${MEMORY_FTS_TABLE}), m.tick ${orderDir}, m.seq ${orderDir}`,
+            'LIMIT ? OFFSET ?',
+          ].join(' ')).all(parsed.matchExpr, limit, offset);
+          const actual = queryMemoryStore(db, {
+            q, limit, offset, order, hybrid: false, includeDebugSql: true,
+          });
+          assert.equal(actual.total, legacyTotal, `total mismatch for q=${q} order=${order}`);
+          assert.deepEqual(
+            actual.items.map((it) => it.id),
+            legacyRows.map((r) => r.entry_id),
+            `ranking mismatch for q=${q} order=${order} offset=${offset} limit=${limit}`,
+          );
+          assert.ok(
+            !actual.debugSql.includes('ORDER BY _bm25, rowid'),
+            'must not approximate tie-breaks with rowid ordering',
+          );
+        }
+      }
+    }
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });

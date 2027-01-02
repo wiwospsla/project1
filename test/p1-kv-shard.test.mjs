@@ -123,6 +123,45 @@ test('pure kv_shard: 3MB JSON with CJK/emoji shards cleanly and detects tamperin
   assert.equal(missing.code, 'KV_SHARD_CORRUPT');
 });
 
+test('pure kv_shard: surrogate pairs across chunk boundaries and tiny chunkBytes terminate', () => {
+  const cases = [
+    { name: 'emoji exact chunk=4', raw: '😀'.repeat(100), thresholdBytes: 10, chunkBytes: 4 },
+    { name: 'emoji tiny chunk=1', raw: '😀abc😀', thresholdBytes: 1, chunkBytes: 1 },
+    { name: 'emoji tiny chunk=2', raw: 'a😀b🌸c', thresholdBytes: 1, chunkBytes: 2 },
+    { name: 'emoji tiny chunk=3', raw: '🌸✨🎭𝄞𐐷'.repeat(20), thresholdBytes: 1, chunkBytes: 3 },
+    { name: 'emoji odd chunk=5', raw: '😀'.repeat(100), thresholdBytes: 10, chunkBytes: 5 },
+    { name: 'emoji odd chunk=7', raw: 'a' + '🌸'.repeat(100), thresholdBytes: 10, chunkBytes: 7 },
+    { name: 'long CJK+emoji chunk=100', raw: '风花节🌸'.repeat(500), thresholdBytes: 100, chunkBytes: 100 },
+  ];
+
+  for (const tc of cases) {
+    const plan = shardValue(tc.raw, {
+      key: 'edge_key',
+      thresholdBytes: tc.thresholdBytes,
+      chunkBytes: tc.chunkBytes,
+    });
+    assert.equal(plan.sharded, true, `${tc.name}: expected sharded`);
+    assert.equal(plan.rows.length, plan.header.count + 1, `${tc.name}: rows count`);
+    const chunks = [];
+    for (let i = 1; i < plan.rows.length; i += 1) {
+      const value = plan.rows[i].value;
+      assert.ok(value.length > 0, `${tc.name}: empty chunk ${i - 1}`);
+      const first = value.charCodeAt(0);
+      const last = value.charCodeAt(value.length - 1);
+      assert.equal(first >= 0xdc00 && first <= 0xdfff, false, `${tc.name}: lone low surrogate`);
+      assert.equal(last >= 0xd800 && last <= 0xdbff, false, `${tc.name}: lone high surrogate`);
+      if (tc.chunkBytes >= 4) {
+        const b = Buffer.byteLength(value, 'utf8');
+        assert.ok(b <= tc.chunkBytes, `${tc.name}: chunk ${i - 1} bytes ${b} > ${tc.chunkBytes}`);
+      }
+      chunks.push(value);
+    }
+    const joined = joinShards(plan.header, chunks);
+    assert.equal(joined.ok, true, `${tc.name}: joinShards ok`);
+    assert.equal(joined.rawJson, tc.raw, `${tc.name}: lossless roundtrip`);
+  }
+});
+
 test('server integration: sharded write, legacy read fallback, orphan cleanup, and kvOversized clear', async () => {
   const dir = makeTempDir();
   const dbPath = join(dir, 'rp.sqlite');

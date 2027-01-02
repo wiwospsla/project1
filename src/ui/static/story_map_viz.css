@@ -477,3 +477,80 @@
     overflow-x: hidden;
   }
 }
+
+/* R15 Phase 2: 4-axis independent tab views & Dagre SVG */
+.smv-axis-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.smv-axis-tab {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid #455164;
+  background: #262d38;
+  color: #e8edf2;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.smv-axis-tab.is-active {
+  border-color: #9fd6c2;
+  background: #1f332c;
+  color: #9fd6c2;
+}
+.smv-axis-viewer-select {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid #455164;
+  background: #14171c;
+  color: #e8edf2;
+  font-size: 0.76rem;
+}
+.smv-axis-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.smv-axis-view[hidden] {
+  display: none;
+}
+.smv-axis-svg-box {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 8px;
+}
+.smv-axis-svg {
+  width: 100%;
+  height: auto;
+  max-height: 260px;
+  background: #14171c;
+  border: 1px solid #343d4b;
+  border-radius: 8px;
+  display: block;
+}
+.smv-axis-tab:focus-visible,
+.smv-axis-viewer-select:focus-visible {
+  outline: 2px solid #9fd6c2;
+  outline-offset: 2px;
+}
+@media (max-width: 520px) {
+  .smv-axis-svg-box {
+    overflow-x: hidden;
+  }
+}
+.smv-axis-edge {
+  fill: none;
+  stroke: #7eb0ea;
+  stroke-width: 1.5;
+}
+.smv-axis-node-rect {
+  fill: #262d38;
+  stroke: #455164;
+  stroke-width: 1.2;
+}
+.smv-axis-node-label {
+  fill: #e8edf2;
+  font-size: 11px;
+  font-family: inherit;
+}

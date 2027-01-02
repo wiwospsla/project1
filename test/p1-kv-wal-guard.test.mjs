@@ -21,22 +21,51 @@ function makeFakeKvStore() {
   const rows = new Map();
   let upserts = 0;
   let deletes = 0;
+  let selectGets = 0;
+  let selectAlls = 0;
+  let selectKeyAlls = 0;
   const upsertLog = [];
   const deleteLog = [];
   return {
     rows,
     get upserts() { return upserts; },
     get deletes() { return deletes; },
+    get selectGets() { return selectGets; },
+    get selectAlls() { return selectAlls; },
+    get selectKeyAlls() { return selectKeyAlls; },
+    resetCounters() {
+      upserts = 0;
+      deletes = 0;
+      selectGets = 0;
+      selectAlls = 0;
+      selectKeyAlls = 0;
+      upsertLog.length = 0;
+      deleteLog.length = 0;
+    },
     upsertLog,
     deleteLog,
     selectKv: {
-      get: (k) => (rows.has(k) ? { value: rows.get(k) } : undefined),
+      get: (k) => {
+        selectGets += 1;
+        return rows.has(k) ? { value: rows.get(k) } : undefined;
+      },
     },
     selectKvShardRows: {
       all: (prefix, rangeEnd) => {
+        selectAlls += 1;
         const out = [];
         for (const [key, value] of rows.entries()) {
           if (key >= prefix && key < rangeEnd) out.push({ key, value });
+        }
+        return out;
+      },
+    },
+    selectKvShardKeys: {
+      all: (prefix, rangeEnd) => {
+        selectKeyAlls += 1;
+        const out = [];
+        for (const key of rows.keys()) {
+          if (key >= prefix && key < rangeEnd) out.push({ key });
         }
         return out;
       },
@@ -299,4 +328,220 @@ test('kv_wal_guard post-backfill scheduler: stops immediately when checkpoint su
   assert.deepEqual(reasons, ['post_backfill']);
   assert.equal(timers.scheduled.length, 0);
   assert.equal(timers.active.size, 0);
+});
+
+test('kv_wal_guard shard SHA-1 short-circuit: zero reread on hit, partial write on change, shrink deletes', () => {
+  const store = makeFakeKvStore();
+  const cache = createKvRawCache();
+  const common = {
+    selectKv: store.selectKv,
+    selectKvShardRows: store.selectKvShardRows,
+    upsertKv: store.upsertKv,
+    deleteKv: store.deleteKv,
+    shardKeyPrefix,
+    shardValue,
+    thresholdBytes: 64,
+    chunkBytes: 64,
+    cache,
+  };
+
+  // Build a multi-shard payload (>= 4 shards).
+  const baseArr = Array.from({ length: 12 }, (_, i) => `item_${String(i).padStart(2, '0')}_payload_aaaa`);
+  const raw1 = JSON.stringify({ items: baseArr });
+
+  // 1) First write (no cached hashes): performs full baseline reread once and persists all shards.
+  const w1 = writeKvWithGuard({ ...common, key: 'big', raw: raw1 });
+  assert.equal(w1.isSharded, true);
+  assert.ok(w1.shardCount >= 4, `expected >=4 shards, got ${w1.shardCount}`);
+  assert.equal(w1.wrote, true);
+  assert.equal(store.selectAlls, 1);
+  assert.equal(store.upserts, w1.shardCount + 1);
+
+  // 2) Identical repeat write: raw short-circuit -> 0 SELECT, 0 UPSERT, 0 DELETE.
+  store.resetCounters();
+  const w2 = writeKvWithGuard({ ...common, key: 'big', raw: raw1 });
+  assert.equal(w2.wrote, false);
+  assert.equal(store.selectGets, 0);
+  assert.equal(store.selectAlls, 0);
+  assert.equal(store.upserts, 0);
+  assert.equal(store.deletes, 0);
+
+  // 3) Modify only the last element: raw differs, shard SHA-1 cache skips unchanged shards!
+  const arr2 = baseArr.slice();
+  arr2[arr2.length - 1] = `item_11_payload_bbbb`;
+  const raw2 = JSON.stringify({ items: arr2 });
+  store.resetCounters();
+  const w3 = writeKvWithGuard({ ...common, key: 'big', raw: raw2 });
+  assert.equal(w3.wrote, true);
+  assert.equal(store.selectAlls, 0, 'must NOT scan all shard rows when shard hash cache is warm');
+  assert.ok(
+    store.selectGets < w3.shardCount + 1,
+    `expected partial shard reads (<${w3.shardCount + 1}), got ${store.selectGets}`,
+  );
+  assert.ok(
+    store.upserts < w3.shardCount + 1,
+    `expected partial shard writes (<${w3.shardCount + 1}), got ${store.upserts}`,
+  );
+
+  // Read back and verify latest content persisted intact.
+  const r2 = readKvWithCache({
+    key: 'big',
+    fallback: null,
+    selectKv: store.selectKv,
+    isShardHeader,
+    shardKeyFor,
+    joinShards,
+    cache,
+    onWarn: () => {},
+  });
+  assert.deepEqual(r2, { items: arr2 });
+
+  // 4) Force raw-cache bypass (keep shard hashes? invalidate clears both; test direct hash reuse via new object).
+  // Re-populate with an equivalent shard-hash cache state and write same raw2 with changed header only avoided.
+  const savedHashes = cache.getShardHashes('big');
+  cache.invalidate('big');
+  cache.setShardHashes('big', savedHashes);
+  store.resetCounters();
+  const w4 = writeKvWithGuard({ ...common, key: 'big', raw: raw2 });
+  assert.equal(w4.wrote, false);
+  assert.equal(store.selectGets, 0, 'SHA-1 hit must skip SELECT completely');
+  assert.equal(store.selectAlls, 0);
+  assert.equal(store.upserts, 0);
+
+  // 5) Shrink payload -> obsolete shards deleted.
+  const raw3 = JSON.stringify({ items: ['tiny'] });
+  store.resetCounters();
+  const w5 = writeKvWithGuard({ ...common, key: 'big', raw: raw3 });
+  assert.equal(w5.wrote, true);
+  assert.equal(w5.isSharded, false);
+  assert.equal(store.deletes, w1.shardCount);
+  const r3 = readKvWithCache({
+    key: 'big',
+    fallback: null,
+    selectKv: store.selectKv,
+    isShardHeader,
+    shardKeyFor,
+    joinShards,
+    cache,
+    onWarn: () => {},
+  });
+  assert.deepEqual(r3, { items: ['tiny'] });
+
+  // 6) Invalidation clears shard hashes too.
+  cache.invalidate('big');
+  assert.equal(cache.getShardHashes('big'), undefined);
+});
+
+test('kv_wal_guard orphan cleanup: external unsharded overwrite and unknown #shard:* rows', () => {
+  const store = makeFakeKvStore();
+  const cache = createKvRawCache();
+  const common = {
+    selectKv: store.selectKv,
+    selectKvShardRows: store.selectKvShardRows,
+    selectKvShardKeys: store.selectKvShardKeys,
+    upsertKv: store.upsertKv,
+    deleteKv: store.deleteKv,
+    shardKeyPrefix,
+    shardValue,
+    thresholdBytes: 64,
+    chunkBytes: 64,
+    cache,
+  };
+
+  // Case A: external unsharded overwrite leaves old #shard:* rows behind;
+  // readKvWithCache overwrites cachedHashes with only the main key; next write must clean orphans.
+  const arrA = Array.from({ length: 10 }, (_, i) => `row_${String(i).padStart(2, '0')}_payload_xxxx`);
+  const rawA = JSON.stringify({ items: arrA });
+  const wa1 = writeKvWithGuard({ ...common, key: 'ext', raw: rawA });
+  assert.equal(wa1.isSharded, true);
+  assert.ok(wa1.shardCount >= 3);
+
+  // External DB overwrite: main row becomes small unsharded JSON, old #shard:* stay in DB.
+  store.rows.set('ext', JSON.stringify({ items: ['small'] }));
+  const readSmall = readKvWithCache({
+    key: 'ext',
+    fallback: null,
+    selectKv: store.selectKv,
+    isShardHeader,
+    shardKeyFor,
+    joinShards,
+    cache,
+    onWarn: () => {},
+  });
+  assert.deepEqual(readSmall, { items: ['small'] });
+  assert.deepEqual([...cache.getShardHashes('ext').keys()], ['ext']);
+
+  // Write a different small value through guard -> all orphan shards deleted via key-only scan.
+  store.resetCounters();
+  const wa2 = writeKvWithGuard({ ...common, key: 'ext', raw: JSON.stringify({ items: ['small2'] }) });
+  assert.equal(wa2.wrote, true);
+  assert.equal(wa2.isSharded, false);
+  assert.equal(store.selectAlls, 0, 'must use lightweight key-only scan instead of full value scan');
+  assert.equal(store.selectKeyAlls, 1);
+  assert.equal(store.deletes, wa1.shardCount);
+  const leftoversA = [...store.rows.keys()].filter((k) => k.startsWith(shardKeyPrefix('ext')));
+  assert.deepEqual(leftoversA, []);
+
+  // Case B: fallback without selectKvShardKeys still cleans orphans when cache only holds main key.
+  const arrB = Array.from({ length: 8 }, (_, i) => `b_${String(i).padStart(2, '0')}_payload_yyyy`);
+  const wb1 = writeKvWithGuard({ ...common, key: 'ext_fb', raw: JSON.stringify({ items: arrB }) });
+  assert.equal(wb1.isSharded, true);
+  store.rows.set('ext_fb', JSON.stringify({ items: ['tiny'] }));
+  readKvWithCache({
+    key: 'ext_fb',
+    fallback: null,
+    selectKv: store.selectKv,
+    isShardHeader,
+    shardKeyFor,
+    joinShards,
+    cache,
+    onWarn: () => {},
+  });
+  store.resetCounters();
+  const wb2 = writeKvWithGuard({
+    ...common,
+    selectKvShardKeys: undefined,
+    key: 'ext_fb',
+    raw: JSON.stringify({ items: ['tiny2'] }),
+  });
+  assert.equal(wb2.wrote, true);
+  assert.equal(store.selectAlls, 1);
+  assert.equal(store.deletes, wb1.shardCount);
+  const leftoversB = [...store.rows.keys()].filter((k) => k.startsWith(shardKeyPrefix('ext_fb')));
+  assert.deepEqual(leftoversB, []);
+
+  // Case C: warm shard cache, DB unexpectedly gains unknown #shard:* rows;
+  // next sharded write must clean unknown shards without full value scan.
+  const arrC = Array.from({ length: 10 }, (_, i) => `c_${String(i).padStart(2, '0')}_payload_zzzz`);
+  const wc1 = writeKvWithGuard({ ...common, key: 'unk', raw: JSON.stringify({ items: arrC }) });
+  assert.equal(wc1.isSharded, true);
+  const unknownKey1 = shardKeyFor('unk', 99);
+  const unknownKey2 = `${shardKeyPrefix('unk')}ghost`;
+  store.rows.set(unknownKey1, 'stale-orphan-99');
+  store.rows.set(unknownKey2, 'stale-orphan-ghost');
+
+  const arrC2 = arrC.slice();
+  arrC2[arrC2.length - 1] = 'c_09_payload_wwww';
+  store.resetCounters();
+  const wc2 = writeKvWithGuard({ ...common, key: 'unk', raw: JSON.stringify({ items: arrC2 }) });
+  assert.equal(wc2.wrote, true);
+  assert.equal(store.selectAlls, 0, 'warm shard write must never run full shard value scan');
+  assert.equal(store.selectKeyAlls, 1);
+  assert.ok(store.deleteLog.includes(unknownKey1));
+  assert.ok(store.deleteLog.includes(unknownKey2));
+  assert.equal(store.rows.has(unknownKey1), false);
+  assert.equal(store.rows.has(unknownKey2), false);
+
+  // Content readback remains intact after unknown shard cleanup.
+  const readC = readKvWithCache({
+    key: 'unk',
+    fallback: null,
+    selectKv: store.selectKv,
+    isShardHeader,
+    shardKeyFor,
+    joinShards,
+    cache,
+    onWarn: () => {},
+  });
+  assert.deepEqual(readC, { items: arrC2 });
 });

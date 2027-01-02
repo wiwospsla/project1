@@ -9,6 +9,7 @@ import {
 import {
   ensureMemoryStoreSchema,
   getIndexedMemoryTotal,
+  markRequestActivity,
   queryMemoryStore,
   syncActorMemoryEntries,
 } from '../../infrastructure/memory_store_sqlite.mjs';
@@ -67,6 +68,7 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
   const send = (status, data) => ctx.sendJson(response, status, data);
   const fail = (code, message, status = 400) => send(status, { ok: false, code, message });
   if (method !== 'GET') return fail('METHOD', '只支持 GET 查询', 405);
+  markRequestActivity();
 
   let actorId = '';
   let viewer = 'self';

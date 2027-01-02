@@ -14,6 +14,7 @@ const require = createRequire(import.meta.url);
 const PW_PATH = 'D:/DeepSeekHarness/tools/playwright/node_modules/playwright-core';
 const EDGE_PATH = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const EXPECTED_KINDS = ['structure', 'role', 'event', 'conflict', 'motif', 'arc'];
+const EXPECTED_AXES = ['shot_order', 'world_causality', 'character_knowledge', 'audience_view'];
 
 const WORLD_FORBIDDEN_SELECTORS = [
   '#ss-left',
@@ -27,6 +28,7 @@ const WORLD_FORBIDDEN_SELECTORS = [
   '#story-process-panel',
   '#smv-factors-panel',
   '#smv-mode-machine-panel',
+  '#smv-four-axis-panel',
   '#constellation-section',
   '#governor-hud',
 ];
@@ -318,6 +320,300 @@ async function run() {
       logFail('xstate Mode transition interactive', `unchanged: ${beforeState}`);
     }
 
+    // ---------- R15 Phase 2: 4-axis independent tab views, Dagre coords, ABAC viewer filter ----------
+    await page.waitForSelector('#smv-four-axis-panel', { timeout: 10000 });
+    await page.waitForSelector('#smv-axis-json-shot_order', { timeout: 10000 });
+
+    // Switch to author for cross-axis graph layout comparison so ABAC-protected character_knowledge
+    // exposes its full actor/knowledge graph (under player, private ActorKnowledge is intentionally hidden).
+    await page.selectOption('#smv-axis-viewer-select', 'author');
+    await page.waitForFunction(
+      () => document.getElementById('smv-four-axis-panel')?.getAttribute('data-active-viewer') === 'author',
+      null,
+      { timeout: 10000 },
+    );
+    await page.waitForFunction(
+      () => {
+        const el = document.getElementById('smv-axis-json-shot_order');
+        return Boolean(el && el.textContent.trim().length > 10);
+      },
+      null,
+      { timeout: 10000 },
+    );
+
+    const axisGraphSignatures = {};
+    let axisTabIsolationOk = true;
+    let axisLabelFitOk = true;
+    const axisLabelDetails = [];
+    const axisTabDetails = [];
+    for (const axisId of EXPECTED_AXES) {
+      await page.click(`#smv-axis-tab-${axisId}`);
+      await page.waitForSelector(`#smv-axis-json-${axisId}`, { timeout: 10000 });
+      await page.waitForFunction(
+        (curAxis) => {
+          const svg = document.getElementById(`smv-axis-svg-${curAxis}`);
+          return Boolean(svg && svg.querySelectorAll('.smv-axis-node').length > 0);
+        },
+        axisId,
+        { timeout: 10000 },
+      );
+      const snap = await page.evaluate(({ allAxes, current }) => {
+        const estimateWidthPx = (text, fontSize = 11) => {
+          let emUnits = 0;
+          for (const ch of String(text ?? '')) {
+            const cp = ch.codePointAt(0) || 0;
+            const isWide = cp === 0x2026
+              || (cp >= 0x1100 && cp <= 0x115f)
+              || (cp >= 0x2e80 && cp <= 0x303e)
+              || (cp >= 0x3040 && cp <= 0xa4cf)
+              || (cp >= 0xac00 && cp <= 0xd7a3)
+              || (cp >= 0xf900 && cp <= 0xfaff)
+              || (cp >= 0xfe10 && cp <= 0xfe6f)
+              || (cp >= 0xff00 && cp <= 0xff60)
+              || (cp >= 0xffe0 && cp <= 0xffe6)
+              || (cp >= 0x20000 && cp <= 0x3fffd);
+            emUnits += isWide ? 1.0 : 0.6;
+          }
+          return Math.ceil(emUnits * fontSize);
+        };
+        const panel = document.getElementById('smv-four-axis-panel');
+        const vis = allAxes.map((a) => {
+          const el = document.getElementById(`smv-axis-view-${a}`);
+          const tab = document.getElementById(`smv-axis-tab-${a}`);
+          const cs = el ? getComputedStyle(el) : null;
+          return {
+            axis: a,
+            exists: Boolean(el),
+            hidden: Boolean(el?.hidden),
+            display: cs?.display || '',
+            ariaSelected: tab?.getAttribute('aria-selected') || '',
+          };
+        });
+        const svg = document.getElementById(`smv-axis-svg-${current}`);
+        const nodes = svg
+          ? Array.from(svg.querySelectorAll('.smv-axis-node')).map((g) => {
+            const rectEl = g.querySelector('.smv-axis-node-rect');
+            const textEl = g.querySelector('.smv-axis-node-label');
+            const titleEl = g.querySelector('title');
+            const label = textEl?.textContent || '';
+            const fullTitle = titleEl?.textContent || '';
+            const rectW = Number(rectEl?.getAttribute('width')) || 0;
+            const rectX = Number(rectEl?.getAttribute('x')) || 0;
+            const rectY = Number(rectEl?.getAttribute('y')) || 0;
+            const rectH = Number(rectEl?.getAttribute('height')) || 0;
+            const padX = Number(g.getAttribute('data-pad-x')) || 12;
+            const truncated = g.getAttribute('data-truncated') === 'true';
+            const fontSize = parseFloat(textEl ? getComputedStyle(textEl).fontSize : '11') || 11;
+            const estW = estimateWidthPx(label, fontSize);
+            let actualW = estW;
+            try {
+              if (textEl && typeof textEl.getComputedTextLength === 'function') {
+                actualW = textEl.getComputedTextLength();
+              }
+            } catch {}
+            return {
+              id: g.getAttribute('data-axis-node') || '',
+              x: Number(g.getAttribute('data-x')),
+              y: Number(g.getAttribute('data-y')),
+              rectX,
+              rectY,
+              rectW,
+              rectH,
+              padX,
+              label,
+              fullTitle,
+              truncated,
+              fontSize,
+              estW,
+              actualW,
+            };
+          })
+          : [];
+        return {
+          activeAttr: panel?.getAttribute('data-active-axis') || '',
+          vis,
+          nodeCount: nodes.length,
+          nodes,
+          jsonLen: (document.getElementById(`smv-axis-json-${current}`)?.textContent || '').trim().length,
+        };
+      }, { allAxes: EXPECTED_AXES, current: axisId });
+
+      const visiblePanels = snap.vis.filter((v) => v.exists && !v.hidden && v.display !== 'none');
+      const hiddenOthers = snap.vis.filter((v) => v.axis !== axisId && v.hidden && v.display === 'none');
+      const coordsValid = snap.nodeCount > 0 && snap.nodes.every((n) => Number.isFinite(n.x) && Number.isFinite(n.y));
+      if (
+        snap.activeAttr !== axisId ||
+        visiblePanels.length !== 1 ||
+        visiblePanels[0].axis !== axisId ||
+        hiddenOthers.length !== EXPECTED_AXES.length - 1 ||
+        !coordsValid ||
+        snap.jsonLen < 10
+      ) {
+        axisTabIsolationOk = false;
+        logFail(`four-axis tab isolation [${axisId}]`, JSON.stringify(snap));
+      } else {
+        const sig = snap.nodes.map((n) => `${n.id}@${n.x},${n.y}`).join(';');
+        axisGraphSignatures[axisId] = { count: snap.nodeCount, sig };
+        axisTabDetails.push(`${axisId}(n=${snap.nodeCount},first=${snap.nodes[0].x},${snap.nodes[0].y})`);
+      }
+
+      for (const n of snap.nodes) {
+        const neededEst = n.estW + n.padX * 2;
+        const estFits = neededEst <= n.rectW;
+        const actualFits = n.actualW + n.padX * 2 <= n.rectW + 1;
+        const titleOk = n.fullTitle.length > 0;
+        const ellipsisOk = (!n.truncated && n.label === n.fullTitle) || (n.truncated && n.label.endsWith('…'));
+        if (!estFits || !actualFits || !titleOk || !ellipsisOk) {
+          axisLabelFitOk = false;
+          logFail(
+            `four-axis SVG label fit [${axisId}:${n.id}]`,
+            JSON.stringify({
+              rectW: n.rectW,
+              padX: n.padX,
+              estW: n.estW,
+              actualW: Math.round(n.actualW * 100) / 100,
+              truncated: n.truncated,
+              ellipsisOk,
+              titleOk,
+              label: n.label,
+            }),
+          );
+        }
+      }
+      if (snap.nodes.length > 0) {
+        let maxRatio = 0;
+        for (const n of snap.nodes) {
+          if (n.rectW > 0) maxRatio = Math.max(maxRatio, (n.estW + n.padX * 2) / n.rectW);
+        }
+        axisLabelDetails.push(`${axisId}:maxFill=${maxRatio.toFixed(2)}`);
+      }
+      // Check pairwise rect overlap on the same axis SVG
+      for (let i = 0; i < snap.nodes.length; i += 1) {
+        for (let j = i + 1; j < snap.nodes.length; j += 1) {
+          const a = snap.nodes[i];
+          const b = snap.nodes[j];
+          const overlapX = a.rectX < b.rectX + b.rectW && a.rectX + a.rectW > b.rectX;
+          const overlapY = a.rectY < b.rectY + b.rectH && a.rectY + a.rectH > b.rectY;
+          if (overlapX && overlapY) {
+            axisLabelFitOk = false;
+            logFail(`four-axis SVG node overlap [${axisId}]`, `${a.id} overlaps ${b.id}`);
+          }
+        }
+      }
+    }
+    if (axisLabelFitOk) {
+      logPass(
+        'four-axis Dagre SVG node labels fit with padding, ellipsis & zero overlap',
+        axisLabelDetails.join(' | '),
+      );
+    }
+    if (axisTabIsolationOk) {
+      logPass('four-axis 4 independent tabs/panels mutually exclusive', axisTabDetails.join(' | '));
+      const uniqueSigs = new Set(Object.values(axisGraphSignatures).map((x) => x.sig));
+      const uniqueCounts = new Set(Object.values(axisGraphSignatures).map((x) => x.count));
+      if (uniqueSigs.size >= 3 && uniqueCounts.size >= 2) {
+        logPass(
+          'four-axis Dagre SVG real coordinates vary across axes',
+          `uniqueLayouts=${uniqueSigs.size}/${EXPECTED_AXES.length}, uniqueCounts=${[...uniqueCounts].join(',')}`,
+        );
+      } else {
+        logFail('four-axis Dagre SVG real coordinates vary across axes', JSON.stringify(axisGraphSignatures));
+      }
+    }
+
+    // Fetch real private fact ids dynamically from world_causality as author (no hardcoded ids).
+    const privateFactIds = await page.evaluate(async () => {
+      const r = await fetch('/api/story/axis/world_causality?viewer=author', { cache: 'no-store' });
+      const d = await r.json();
+      const facts = Array.isArray(d?.world_causality?.facts) ? d.world_causality.facts : [];
+      return facts.filter((f) => f.visibility === 'private').map((f) => String(f.id));
+    });
+    if (privateFactIds.length === 0) {
+      logFail('four-axis ABAC source private facts discovered', 'no private facts in author world_causality');
+    } else {
+      await page.click('#smv-axis-tab-audience_view');
+      await page.waitForSelector('#smv-axis-json-audience_view', { timeout: 10000 });
+
+      // Ensure player viewer first
+      await page.selectOption('#smv-axis-viewer-select', 'player');
+      await page.waitForFunction(
+        () => {
+          const el = document.getElementById('smv-axis-json-audience_view');
+          const p = document.getElementById('smv-four-axis-panel');
+          return Boolean(el && p?.getAttribute('data-active-viewer') === 'player' && el.textContent.includes('"viewer": "player"'));
+        },
+        null,
+        { timeout: 10000 },
+      );
+      const playerAudience = await page.evaluate(() => JSON.parse(document.getElementById('smv-axis-json-audience_view').textContent));
+      const leakedToPlayer = privateFactIds.filter((id) => (playerAudience.visibleFactIds || []).includes(id));
+
+      // Switch to author viewer -> private facts must appear
+      await page.selectOption('#smv-axis-viewer-select', 'author');
+      await page.waitForFunction(
+        () => {
+          const el = document.getElementById('smv-axis-json-audience_view');
+          const p = document.getElementById('smv-four-axis-panel');
+          return Boolean(el && p?.getAttribute('data-active-viewer') === 'author' && el.textContent.includes('"viewer": "author"'));
+        },
+        null,
+        { timeout: 10000 },
+      );
+      const authorAudience = await page.evaluate(() => JSON.parse(document.getElementById('smv-axis-json-audience_view').textContent));
+      const visibleToAuthor = privateFactIds.filter((id) => (authorAudience.visibleFactIds || []).includes(id));
+
+      // Switch to gm viewer -> private facts must also appear
+      await page.selectOption('#smv-axis-viewer-select', 'gm');
+      await page.waitForFunction(
+        () => {
+          const el = document.getElementById('smv-axis-json-audience_view');
+          const p = document.getElementById('smv-four-axis-panel');
+          return Boolean(el && p?.getAttribute('data-active-viewer') === 'gm' && el.textContent.includes('"viewer": "gm"'));
+        },
+        null,
+        { timeout: 10000 },
+      );
+      const gmAudience = await page.evaluate(() => JSON.parse(document.getElementById('smv-axis-json-audience_view').textContent));
+      const visibleToGm = privateFactIds.filter((id) => (gmAudience.visibleFactIds || []).includes(id));
+
+      // Restore player viewer -> private facts hidden again
+      await page.selectOption('#smv-axis-viewer-select', 'player');
+      await page.waitForFunction(
+        () => {
+          const el = document.getElementById('smv-axis-json-audience_view');
+          return Boolean(el && el.textContent.includes('"viewer": "player"'));
+        },
+        null,
+        { timeout: 10000 },
+      );
+      const playerAgain = await page.evaluate(() => JSON.parse(document.getElementById('smv-axis-json-audience_view').textContent));
+      const leakedAgain = privateFactIds.filter((id) => (playerAgain.visibleFactIds || []).includes(id));
+
+      if (
+        leakedToPlayer.length === 0 &&
+        leakedAgain.length === 0 &&
+        visibleToAuthor.length === privateFactIds.length &&
+        visibleToGm.length === privateFactIds.length &&
+        JSON.stringify(playerAudience.visibleFactIds) !== JSON.stringify(authorAudience.visibleFactIds)
+      ) {
+        const detail = [
+          `private=${privateFactIds.join(',')}`,
+          `player=[${playerAudience.visibleFactIds.join(',')}]`,
+          `author=[${authorAudience.visibleFactIds.join(',')}]`,
+          `gm=[${gmAudience.visibleFactIds.join(',')}]`,
+        ].join(' | ');
+        logPass(
+          'four-axis ABAC viewer switch hides private facts from player and shows to author/gm',
+          detail,
+        );
+      } else {
+        logFail(
+          'four-axis ABAC viewer switch hides private facts from player and shows to author/gm',
+          JSON.stringify({ privateFactIds, leakedToPlayer, leakedAgain, visibleToAuthor, visibleToGm }),
+        );
+      }
+    }
+
     // DOM isolation on /story-map
     const smForbidden = await page.evaluate((sels) =>
       sels.filter((sel) => document.querySelector(sel) !== null),
@@ -340,6 +636,12 @@ async function run() {
       '.smv-fsm-btn',
       '.smv-standalone-link',
       '.smv-standalone-link.is-current',
+      '#smv-four-axis-panel .smv-title',
+      '#smv-four-axis-panel .smv-sub',
+      '.smv-axis-tab',
+      '.smv-axis-tab.is-active',
+      '#smv-axis-viewer-select',
+      '#smv-axis-json-audience_view',
     ]);
     console.log('\n--- Contrast Table (/story-map) ---');
     console.log('selector | fg | bg | ratio');

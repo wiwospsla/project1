@@ -29,6 +29,7 @@ import {
 import { applyPackImport, planPackImport } from '../../core/pack_import.mjs';
 import { applyBigRowRewriteToDb, planBigRowRewrite, readRowValue } from '../../core/kv_compact.mjs';
 import { evaluateModuleGate } from '../../core/module_runtime.mjs';
+import { markRequestActivity } from '../../infrastructure/memory_store_sqlite.mjs';
 
 const MAX_PORTABLE_UPLOAD_BYTES = 34 * 1024 * 1024;
 const DEFAULT_PACK_IMPORTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../../artifacts/pack-imports');
@@ -234,6 +235,7 @@ export async function handleOpsRoute({ method, pathname, request, response, ctx 
   const { db, backupDir, fullBackupStore, diag, healthReport, sendJson, readBody, getKv } = ctx;
 
   if (method === 'GET' && pathname === '/api/health') {
+    markRequestActivity();
     sendJson(response, 200, healthReport());
     return true;
   }

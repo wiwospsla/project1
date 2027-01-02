@@ -95,7 +95,13 @@ test('2) concurrent three-stream execution obeys whitelist and rejects cross-str
   const cross2 = writeStreamKv(ctx, 'story', 'unified_studio_state', { evil: true });
   assert.equal(cross2.ok, false);
   assert.equal(cross2.code, 'CROSS_STREAM_WRITE_DENIED');
-  assert.deepEqual(cross2.allowed, ['story_process_state']);
+  assert.deepEqual(cross2.allowed, [
+    'story_process_state',
+    'story_axis_shot_order_v1',
+    'story_axis_world_causality_v1',
+    'story_axis_character_knowledge_v1',
+    'story_axis_audience_view_v1',
+  ]);
 
   const cross3 = writeStreamKv(ctx, 'gamelet', 'world_sim_plus_state', { evil: true });
   assert.equal(cross3.ok, false);

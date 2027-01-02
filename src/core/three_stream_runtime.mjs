@@ -35,7 +35,13 @@ export const THREE_STREAM_SCHEMA = 'p1.three_stream_state.v1';
 // Strict per-stream KV write whitelist (no cross-stream writes allowed).
 export const STREAM_WRITE_WHITELIST = Object.freeze({
   world: Object.freeze(['world_sim_plus_state']),
-  story: Object.freeze(['story_process_state']),
+  story: Object.freeze([
+    'story_process_state',
+    'story_axis_shot_order_v1',
+    'story_axis_world_causality_v1',
+    'story_axis_character_knowledge_v1',
+    'story_axis_audience_view_v1',
+  ]),
   gamelet: Object.freeze(['unified_studio_state']),
 });
 

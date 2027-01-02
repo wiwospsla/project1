@@ -10,6 +10,8 @@ import {
   MEMORY_ENTRIES_TABLE,
   ensureMemoryStoreSchema,
   getLastMemorySyncStats,
+  getLastRequestActivityAt,
+  resetRequestActivityAt,
   syncActorMemoryEntries,
 } from '../src/infrastructure/memory_store_sqlite.mjs';
 
@@ -215,6 +217,8 @@ test('p1 wal stability: /api/health contract stays intact', async () => {
   const dbPath = join(dir, 'rp.sqlite');
   const { server, base } = await createTestServer(dir, dbPath);
   try {
+    resetRequestActivityAt(0);
+    const before = getLastRequestActivityAt();
     const res = await fetch(`${base}/api/health`);
     assert.equal(res.status, 200);
     const health = await res.json();
@@ -223,7 +227,9 @@ test('p1 wal stability: /api/health contract stays intact', async () => {
     assert.equal(typeof health.db.walOverLimit, 'boolean');
     assert.equal(health.db.walAutocheckpoint, 200);
     assert.equal(typeof health.db.autoCheckpointRan, 'boolean');
+    assert.ok(getLastRequestActivityAt() > before, '/api/health must mark request activity for daemon throttling');
   } finally {
+    resetRequestActivityAt(0);
     await server.stop();
     rmSync(dir, { recursive: true, force: true });
   }

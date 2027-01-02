@@ -14,12 +14,31 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import {
+  DEFAULT_QUERY_EMBED_COOLDOWN_MS,
+  DEFAULT_QUERY_EMBED_IDLE_MS,
+  DEFAULT_QUERY_VEC_CACHE_MAX,
+  DEFAULT_QUERY_VEC_CACHE_TTL_MS,
+  DEFAULT_VECTOR_DAEMON_BATCH_SIZE,
+  DEFAULT_VECTOR_DAEMON_IDLE_WINDOW_MS,
+  DEFAULT_VECTOR_DAEMON_INTERVAL_MS,
   MEMORY_ENTRIES_TABLE,
   MEMORY_VECTORS_TABLE,
+  QUERY_EMBED_DISABLED_REASON,
+  VECTOR_DAEMON_DISABLED_REASON,
+  clearQueryVectorCache,
   ensureMemoryStoreSchema,
   getBackgroundVectorDaemonStatus,
+  getGlobalQueryEmbedState,
+  getQueryVectorCacheStats,
+  isQueryEmbedEnabled,
+  isVectorDaemonEnabled,
+  markRequestActivity,
   queryMemoryStore,
+  resetGlobalQueryEmbedState,
+  resetRequestActivityAt,
   runBackgroundVectorBatch,
+  scheduleMemoryBackfill,
+  setQueryVectorCacheEntry,
   startBackgroundVectorDaemon,
   stopBackgroundVectorDaemon,
   syncActorMemoryEntries,
@@ -191,12 +210,13 @@ test('2. ready vector stage fuses lexical + vector with RRF (k=60) and outperfor
     assert.equal(lexOnly.hybrid, false);
     assert.equal(lexOnly.routes.vector.hits, 0);
 
-    // Hybrid RRF route
+    // Hybrid RRF route (explicit opt-in)
     const hybridRes = queryMemoryStore(db, {
       actorId: 'diluc',
       q: query,
       viewer: 'self',
       limit: 5,
+      queryEmbedEnabled: true,
       queryEmbedder: (q) => fakeEmbedder.encode(q),
       vectorSimilarity: 0.4,
     });
@@ -223,6 +243,7 @@ test('2. ready vector stage fuses lexical + vector with RRF (k=60) and outperfor
       q: '黄昏密约',
       viewer: 'self',
       limit: 5,
+      queryEmbedEnabled: true,
       queryEmbedder: (q) => fakeEmbedder.encode(q),
       vectorSimilarity: 0.4,
     });
@@ -245,6 +266,7 @@ test('2. ready vector stage fuses lexical + vector with RRF (k=60) and outperfor
       q: zeroLexQ,
       viewer: 'self',
       limit: 5,
+      queryEmbedEnabled: true,
       queryEmbedder: (q) => fakeEmbedder.encode(q),
       vectorSimilarity: 0.4,
     });
@@ -296,6 +318,7 @@ test('3. timeout/throwing/async query embedder degrades to FTS hits with budget/
         viewer: 'self',
         limit: 10,
         embedBudgetMs: 15,
+        queryEmbedEnabled: true,
         queryEmbedder: c.fn,
       });
       assert.equal(res.hybrid, false, `${c.name}: must fall back from hybrid`);
@@ -377,9 +400,11 @@ test('5. background vector daemon gracefully falls back to local_hash when ONNX 
   const { dir, db } = makeTempDb('p1-vec-daemon-');
   const missingModelDir = join(dir, 'nonexistent_model');
   try {
+    resetRequestActivityAt(0);
     seedBenchCorpus(db);
 
     const daemon = startBackgroundVectorDaemon(db, {
+      enabled: true,
       intervalMs: 120,
       backoffMs: 500,
       batchSize: 8,
@@ -400,12 +425,13 @@ test('5. background vector daemon gracefully falls back to local_hash when ONNX 
     assert.equal(statusBeforeStop.degraded, true);
     assert.equal(statusAfterStop.status, 'stopped');
 
-    // Query side can reuse local_hash vectors without injecting any embedder and without blocking.
+    // Query side can reuse local_hash vectors without injecting any embedder and without blocking (opt-in).
     const res = queryMemoryStore(db, {
       actorId: 'diluc',
       q: '晨曦酒庄',
       viewer: 'self',
       limit: 5,
+      queryEmbedEnabled: true,
     });
     assert.equal(res.vectorStage, 'ready');
     assert.ok(res.total > 0);
@@ -413,6 +439,572 @@ test('5. background vector daemon gracefully falls back to local_hash when ONNX 
     assert.equal(embedText('晨曦酒庄').length, EMBED_DIM);
     assert.ok(res.queryMs < 500);
   } finally {
+    stopBackgroundVectorDaemon(db);
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('6. daemon request-aware idle throttle skips ticks while active, resumes when idle, stops cleanly', async () => {
+  const { dir, db } = makeTempDb('p1-vec-throttle-');
+  try {
+    seedBenchCorpus(db);
+    assert.equal(DEFAULT_VECTOR_DAEMON_INTERVAL_MS, 3000);
+    assert.equal(DEFAULT_VECTOR_DAEMON_BATCH_SIZE, 8);
+    assert.equal(DEFAULT_VECTOR_DAEMON_IDLE_WINDOW_MS, 1500);
+
+    let fakeNow = 10000;
+    let lastAct = 9500;
+    let batchCalls = 0;
+    let skippedEvents = 0;
+    const fakeBatch = async () => {
+      batchCalls += 1;
+      return { ok: true, written: 4, remaining: 11, model: 'fake_semantic_v1', degraded: false };
+    };
+
+    const daemon = startBackgroundVectorDaemon(db, {
+      enabled: true,
+      intervalMs: 3000,
+      backoffMs: 10000,
+      batchSize: 8,
+      requestIdleWindowMs: 1500,
+      nowFn: () => fakeNow,
+      lastActivityFn: () => lastAct,
+      runBatchFn: fakeBatch,
+      onSkip: () => { skippedEvents += 1; },
+    });
+
+    // Only 500ms idle (< 1500ms window): tick must skip and write zero vectors.
+    const skipRes = await daemon.runOnce();
+    assert.equal(skipRes.skipped, true);
+    assert.equal(skipRes.written, 0);
+    assert.equal(skipRes.reason, 'request_active_throttle');
+    assert.equal(batchCalls, 0);
+    assert.equal(skippedEvents, 1);
+    assert.equal(getBackgroundVectorDaemonStatus(db).skippedTicks, 1);
+    assert.equal(getBackgroundVectorDaemonStatus(db).vectorCount, 0);
+
+    // Advance fake clock past idle window (2000ms idle >= 1500ms): tick runs.
+    fakeNow = 11500;
+    const runRes = await daemon.runOnce();
+    assert.equal(runRes.ok, true);
+    assert.equal(Boolean(runRes.skipped), false);
+    assert.equal(runRes.written, 4);
+    assert.equal(batchCalls, 1);
+
+    // Mark fresh activity and verify daemon skips again without invoking batch.
+    lastAct = 11400;
+    fakeNow = 12000;
+    const skipAgain = await daemon.runOnce();
+    assert.equal(skipAgain.skipped, true);
+    assert.equal(batchCalls, 1);
+    assert.equal(skippedEvents, 2);
+
+    // Stop daemon and verify no further ticks run even when idle.
+    stopBackgroundVectorDaemon(db);
+    fakeNow = 20000;
+    const afterStop = await daemon.runOnce();
+    assert.equal(afterStop, null);
+    assert.equal(batchCalls, 1);
+    assert.equal(getBackgroundVectorDaemonStatus(db).status, 'stopped');
+
+    // Verify module-level activity clock helper tracks monotonically.
+    resetRequestActivityAt(0);
+    assert.equal(markRequestActivity(5000), 5000);
+    assert.equal(markRequestActivity(4000), 5000);
+    assert.equal(markRequestActivity(7500), 7500);
+  } finally {
+    stopBackgroundVectorDaemon(db);
+    resetRequestActivityAt(0);
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('7. LRU query vector cache serves hybrid RRF on hit, schedules async bg embed on miss, honors TTL & errors', async () => {
+  const { dir, db } = makeTempDb('p1-vec-qcache-');
+  try {
+    resetGlobalQueryEmbedState();
+    resetRequestActivityAt(0);
+    seedBenchCorpus(db);
+    clearQueryVectorCache(db);
+    assert.equal(DEFAULT_QUERY_VEC_CACHE_MAX, 64);
+    assert.equal(DEFAULT_QUERY_VEC_CACHE_TTL_MS, 10 * 60 * 1000);
+    assert.equal(DEFAULT_QUERY_EMBED_IDLE_MS, 2000);
+    assert.equal(DEFAULT_QUERY_EMBED_COOLDOWN_MS, 5000);
+
+    const fakeEmbedder = makeSemanticFakeEmbedder(16, 'fake_semantic_v1');
+    await runBackgroundVectorBatch(db, {
+      batchSize: 16,
+      maxBatches: 4,
+      embedder: fakeEmbedder,
+    });
+
+    let fakeNow = 100000;
+    const scheduled = [];
+    let bgCalls = 0;
+    let resolveBg = null;
+    const bgDone = new Promise((r) => { resolveBg = r; });
+
+    const bgEmbedder = {
+      model: 'fake_semantic_v1',
+      dim: 16,
+      async embedMany(texts) {
+        bgCalls += 1;
+        return texts.map((t) => fakeEmbedder.encode(t));
+      },
+    };
+
+    // (1) Cold cache miss while idle (no prior activity): returns FTS, degraded:true, schedules bg embed once.
+    const cold = queryMemoryStore(db, {
+      actorId: 'diluc',
+      q: '晨曦酒庄 月光银杯 约定重逢',
+      viewer: 'self',
+      limit: 5,
+      queryEmbedEnabled: true,
+      nowFn: () => fakeNow,
+      queryVecCacheTtlMs: 1000,
+      vectorSimilarity: 0.4,
+      bgQueryEmbedder: bgEmbedder,
+      onQueryEmbedScheduled: (info) => scheduled.push(info),
+      onQueryEmbedComplete: (info) => resolveBg(info),
+    });
+    assert.equal(cold.hybrid, false);
+    assert.equal(cold.degraded, true);
+    assert.equal(cold.reason, 'vector_query_embed_unavailable');
+    assert.ok(cold.total > 0, `expected FTS total > 0 on cold miss, got ${cold.total}`);
+    assert.ok(cold.queryMs < 500, `expected cold queryMs < 500ms, got ${cold.queryMs}`);
+    assert.equal(cold.vectorCache.hit, false);
+    assert.equal(scheduled.length, 1, 'cold miss must schedule one background embed job');
+    assert.equal(bgCalls, 0, 'request path must not execute bg embed synchronously');
+
+    // Await background embed completion -> cache populated automatically.
+    const bgRes = await bgDone;
+    assert.equal(bgRes.ok, true);
+    assert.equal(bgCalls, 1);
+    assert.equal(getQueryVectorCacheStats(db).entries, 1);
+
+    // (2) Warm cache hit (with different casing/whitespace normalization): hybrid:true + vector hits > 0.
+    const warm = queryMemoryStore(db, {
+      actorId: 'diluc',
+      q: '  晨曦酒庄   月光银杯 约定重逢  ',
+      viewer: 'self',
+      limit: 5,
+      queryEmbedEnabled: true,
+      nowFn: () => fakeNow + 200,
+      queryVecCacheTtlMs: 1000,
+      vectorSimilarity: 0.4,
+      bgQueryEmbedder: bgEmbedder,
+    });
+    assert.equal(warm.hybrid, true);
+    assert.equal(warm.stage, 'hybrid_rrf');
+    assert.equal(warm.degraded, false);
+    assert.equal(warm.vectorCache.hit, true);
+    assert.ok(warm.routes.vector.hits > 0);
+    assert.equal(warm.items[0].id, 'bench_both');
+    assert.equal(bgCalls, 1, 'cache hit must not re-schedule background embed');
+
+    // (3) TTL expired: advance clock past both idle (2000ms) and cooldown (5000ms), then re-schedule.
+    let resolveExpired = null;
+    const expiredDone = new Promise((r) => { resolveExpired = r; });
+    const expired = queryMemoryStore(db, {
+      actorId: 'diluc',
+      q: '晨曦酒庄 月光银杯 约定重逢',
+      viewer: 'self',
+      limit: 5,
+      queryEmbedEnabled: true,
+      nowFn: () => fakeNow + 6000,
+      queryVecCacheTtlMs: 1000,
+      vectorSimilarity: 0.4,
+      bgQueryEmbedder: bgEmbedder,
+      onQueryEmbedComplete: (info) => resolveExpired(info),
+    });
+    assert.equal(expired.hybrid, false);
+    assert.equal(expired.degraded, true);
+    assert.equal(expired.vectorCache.hit, false);
+    assert.ok(expired.total > 0);
+    await expiredDone;
+    assert.equal(bgCalls, 2);
+
+    // (4) Background embed throws (after idle + cooldown): request still succeeds with FTS hits & degraded meta.
+    let resolveFail = null;
+    const failDone = new Promise((r) => { resolveFail = r; });
+    const throwingBg = {
+      model: 'fake_semantic_v1',
+      dim: 16,
+      async embedMany() {
+        throw new Error('bg_onnx_boom');
+      },
+    };
+    const failReq = queryMemoryStore(db, {
+      actorId: 'diluc',
+      q: '晨曦酒庄 仓库清点',
+      viewer: 'self',
+      limit: 5,
+      queryEmbedEnabled: true,
+      nowFn: () => fakeNow + 12000,
+      bgQueryEmbedder: throwingBg,
+      onQueryEmbedComplete: (info) => resolveFail(info),
+    });
+    assert.equal(failReq.hybrid, false);
+    assert.equal(failReq.degraded, true);
+    assert.ok(failReq.total > 0);
+    const failOutcome = await failDone;
+    assert.equal(failOutcome.ok, false);
+    const statsAfterFail = getQueryVectorCacheStats(db);
+    assert.ok(statsAfterFail.failed >= 1);
+    assert.equal(statsAfterFail.degraded, true);
+    assert.match(statsAfterFail.lastError, /bg_onnx_boom/);
+
+    // (5) Explicit LRU eviction with maxEntries=2 and pre-seeded cache entry.
+    clearQueryVectorCache(db);
+    setQueryVectorCacheEntry(db, 'q1', fakeEmbedder.encode('晨曦酒庄'), { model: 'fake_semantic_v1', now: fakeNow, maxEntries: 2 });
+    setQueryVectorCacheEntry(db, 'q2', fakeEmbedder.encode('铁匠铺'), { model: 'fake_semantic_v1', now: fakeNow, maxEntries: 2 });
+    setQueryVectorCacheEntry(db, 'q3', fakeEmbedder.encode('图书馆'), { model: 'fake_semantic_v1', now: fakeNow, maxEntries: 2 });
+    assert.equal(getQueryVectorCacheStats(db).entries, 2);
+    const evicted = queryMemoryStore(db, {
+      actorId: 'diluc',
+      q: 'q1',
+      viewer: 'self',
+      limit: 5,
+      queryEmbedEnabled: true,
+      nowFn: () => fakeNow,
+      scheduleBgQueryEmbed: false,
+    });
+    assert.equal(evicted.vectorCache.hit, false);
+  } finally {
+    clearQueryVectorCache(db);
+    resetGlobalQueryEmbedState();
+    resetRequestActivityAt(0);
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('8. background query embed enforces idle gate, cooldown, and global single-flight', async () => {
+  const { dir, db } = makeTempDb('p1-vec-qgate-');
+  try {
+    resetGlobalQueryEmbedState();
+    resetRequestActivityAt(0);
+    seedBenchCorpus(db);
+    clearQueryVectorCache(db);
+
+    const fakeEmbedder = makeSemanticFakeEmbedder(16, 'fake_semantic_v1');
+    await runBackgroundVectorBatch(db, { batchSize: 16, maxBatches: 4, embedder: fakeEmbedder });
+
+    let fakeNow = 50000;
+    let fakeLastAct = 49500; // 500ms ago (< 2000ms idle)
+    let scheduledCount = 0;
+    let releaseBg = null;
+    let startedCount = 0;
+    const controlledBg = {
+      model: 'fake_semantic_v1',
+      dim: 16,
+      async embedMany(texts) {
+        startedCount += 1;
+        await new Promise((r) => { releaseBg = r; });
+        return texts.map((t) => fakeEmbedder.encode(t));
+      },
+    };
+
+    // (1) Active request within 500ms -> must NOT schedule; global in-flight stays 0; skipped increments.
+    const activeRes = queryMemoryStore(db, {
+      actorId: 'diluc',
+      q: '晨曦酒庄 月光银杯',
+      viewer: 'self',
+      limit: 5,
+      queryEmbedEnabled: true,
+      nowFn: () => fakeNow,
+      lastActivityFn: () => fakeLastAct,
+      queryEmbedIdleMs: 2000,
+      queryEmbedCooldownMs: 5000,
+      bgQueryEmbedder: controlledBg,
+      onQueryEmbedScheduled: () => { scheduledCount += 1; },
+      markActivity: false,
+    });
+    assert.equal(activeRes.hybrid, false);
+    assert.equal(activeRes.degraded, true);
+    assert.equal(activeRes.reason, 'vector_query_embed_unavailable');
+    assert.ok(activeRes.total > 0);
+    assert.equal(scheduledCount, 0);
+    assert.equal(getGlobalQueryEmbedState().inFlight, 0);
+    assert.equal(activeRes.vectorCache.skipped, 1);
+    assert.equal(activeRes.vectorCache.lastSkipReason, 'request_active');
+
+    // (2) Idle 3000ms -> allowed to schedule; global in-flight becomes 1.
+    fakeNow = 52500; // 3000ms after fakeLastAct (49500)
+    const idleRes = queryMemoryStore(db, {
+      actorId: 'diluc',
+      q: '晨曦酒庄 月光银杯',
+      viewer: 'self',
+      limit: 5,
+      queryEmbedEnabled: true,
+      nowFn: () => fakeNow,
+      lastActivityFn: () => fakeLastAct,
+      queryEmbedIdleMs: 2000,
+      queryEmbedCooldownMs: 5000,
+      bgQueryEmbedder: controlledBg,
+      onQueryEmbedScheduled: () => { scheduledCount += 1; },
+      markActivity: false,
+    });
+    assert.equal(scheduledCount, 1);
+    assert.equal(getGlobalQueryEmbedState().inFlight, 1);
+    assert.equal(idleRes.vectorCache.globalInFlight, 1);
+
+    // (4) A second distinct cold query while first is in-flight -> global single-flight keeps max 1.
+    const concurrentRes = queryMemoryStore(db, {
+      actorId: 'diluc',
+      q: '晨曦酒庄 仓库清点',
+      viewer: 'self',
+      limit: 5,
+      queryEmbedEnabled: true,
+      nowFn: () => fakeNow,
+      lastActivityFn: () => fakeLastAct,
+      queryEmbedIdleMs: 2000,
+      queryEmbedCooldownMs: 5000,
+      bgQueryEmbedder: controlledBg,
+      onQueryEmbedScheduled: () => { scheduledCount += 1; },
+      markActivity: false,
+    });
+    assert.equal(scheduledCount, 1);
+    assert.equal(getGlobalQueryEmbedState().inFlight, 1);
+    assert.equal(concurrentRes.vectorCache.skipped, 2);
+    assert.equal(concurrentRes.vectorCache.lastSkipReason, 'global_in_flight');
+
+    // Allow the single background job to run and settle.
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(startedCount, 1);
+    assert.equal(getGlobalQueryEmbedState().inFlight, 1);
+    releaseBg();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(getGlobalQueryEmbedState().inFlight, 0);
+
+    // (3) Cooldown period (2000ms after start < 5000ms cooldown) -> cold query must NOT schedule.
+    fakeNow = 54500;
+    const coolRes = queryMemoryStore(db, {
+      actorId: 'diluc',
+      q: '晨曦酒庄 木桶登记',
+      viewer: 'self',
+      limit: 5,
+      queryEmbedEnabled: true,
+      nowFn: () => fakeNow,
+      lastActivityFn: () => fakeLastAct,
+      queryEmbedIdleMs: 2000,
+      queryEmbedCooldownMs: 5000,
+      bgQueryEmbedder: controlledBg,
+      onQueryEmbedScheduled: () => { scheduledCount += 1; },
+      markActivity: false,
+    });
+    assert.equal(scheduledCount, 1);
+    assert.equal(getGlobalQueryEmbedState().inFlight, 0);
+    assert.equal(coolRes.vectorCache.skipped, 3);
+    assert.equal(coolRes.vectorCache.lastSkipReason, 'cooldown');
+  } finally {
+    clearQueryVectorCache(db);
+    resetGlobalQueryEmbedState();
+    resetRequestActivityAt(0);
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('9. loadtest regression: continuous request activity triggers zero background query embeds', async () => {
+  const { dir, db } = makeTempDb('p1-vec-loadreg-');
+  try {
+    resetGlobalQueryEmbedState();
+    resetRequestActivityAt(0);
+    seedBenchCorpus(db);
+    clearQueryVectorCache(db);
+
+    const fakeEmbedder = makeSemanticFakeEmbedder(16, 'fake_semantic_v1');
+    await runBackgroundVectorBatch(db, { batchSize: 16, maxBatches: 4, embedder: fakeEmbedder });
+
+    let bgStarted = 0;
+    let scheduledCount = 0;
+    const spyBg = {
+      model: 'fake_semantic_v1',
+      dim: 16,
+      async embedMany(texts) {
+        bgStarted += 1;
+        return texts.map((t) => fakeEmbedder.encode(t));
+      },
+    };
+
+    markRequestActivity();
+    const queries = [
+      '晨曦酒庄 仓库清点',
+      '晨曦酒庄 月光银杯',
+      '晨曦酒庄 木桶登记',
+    ];
+    for (let i = 0; i < 20; i += 1) {
+      markRequestActivity();
+      const res = queryMemoryStore(db, {
+        actorId: 'diluc',
+        q: `${queries[i % queries.length]}`,
+        viewer: 'self',
+        limit: 5,
+        queryEmbedEnabled: true,
+        queryEmbedIdleMs: 2000,
+        queryEmbedCooldownMs: 5000,
+        bgQueryEmbedder: spyBg,
+        onQueryEmbedScheduled: () => { scheduledCount += 1; },
+      });
+      assert.equal(res.hybrid, false, `iter ${i}: must not run hybrid on cold cache under load`);
+      assert.equal(res.degraded, true, `iter ${i}: must mark degraded:true`);
+      assert.ok(res.total > 0, `iter ${i}: must preserve FTS hits (total > 0)`);
+      assert.ok(res.queryMs < 500, `iter ${i}: expected queryMs < 500ms, got ${res.queryMs}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    assert.equal(scheduledCount, 0, 'zero background query embeds may be scheduled during active load');
+    assert.equal(bgStarted, 0, 'zero background query embeds may start during active load');
+    assert.equal(getGlobalQueryEmbedState().inFlight, 0);
+    assert.equal(getQueryVectorCacheStats(db).skipped, 20);
+  } finally {
+    clearQueryVectorCache(db);
+    resetGlobalQueryEmbedState();
+    resetRequestActivityAt(0);
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10. default-off query embed returns pure FTS with disabled reason and schedules zero workers', async () => {
+  const { dir, db } = makeTempDb('p1-vec-default-off-');
+  const prevQueryEnv = process.env.P1_MEMORY_QUERY_EMBED;
+  delete process.env.P1_MEMORY_QUERY_EMBED;
+  try {
+    resetGlobalQueryEmbedState();
+    resetRequestActivityAt(0);
+    seedBenchCorpus(db);
+    clearQueryVectorCache(db);
+    const fakeEmbedder = makeSemanticFakeEmbedder(16, 'fake_semantic_v1');
+    await runBackgroundVectorBatch(db, { batchSize: 16, maxBatches: 4, embedder: fakeEmbedder });
+
+    assert.equal(isQueryEmbedEnabled(), false);
+    assert.equal(isQueryEmbedEnabled(true), true);
+    assert.equal(isQueryEmbedEnabled(false), false);
+
+    let scheduledCount = 0;
+    let syncEmbedCalls = 0;
+    const pureFts = queryMemoryStore(db, {
+      actorId: 'diluc',
+      q: '晨曦酒庄 月光银杯 约定重逢',
+      viewer: 'self',
+      limit: 10,
+      disableVector: true,
+    });
+    const defaultRes = queryMemoryStore(db, {
+      actorId: 'diluc',
+      q: '晨曦酒庄 月光银杯 约定重逢',
+      viewer: 'self',
+      limit: 10,
+      queryEmbedder: () => {
+        syncEmbedCalls += 1;
+        return fakeEmbedder.encode('晨曦酒庄 月光银杯 约定重逢');
+      },
+      onQueryEmbedScheduled: () => { scheduledCount += 1; },
+    });
+
+    assert.equal(defaultRes.vectorStage, 'ready');
+    assert.equal(defaultRes.hybrid, false);
+    assert.equal(defaultRes.degraded, true);
+    assert.equal(defaultRes.reason, QUERY_EMBED_DISABLED_REASON);
+    assert.equal(defaultRes.total, pureFts.total);
+    assert.deepEqual(
+      defaultRes.items.map((e) => e.id),
+      pureFts.items.map((e) => e.id),
+    );
+    assert.equal(defaultRes.routes.vector.hits, 0);
+    assert.equal(syncEmbedCalls, 0);
+    assert.equal(scheduledCount, 0);
+    assert.equal(getGlobalQueryEmbedState().inFlight, 0);
+    assert.equal(getQueryVectorCacheStats(db).scheduled, 0);
+
+    // Env flag P1_MEMORY_QUERY_EMBED=1 opts back in without passing queryEmbedEnabled option.
+    process.env.P1_MEMORY_QUERY_EMBED = '1';
+    assert.equal(isQueryEmbedEnabled(), true);
+    const envOptIn = queryMemoryStore(db, {
+      actorId: 'diluc',
+      q: '晨曦酒庄 月光银杯 约定重逢',
+      viewer: 'self',
+      limit: 5,
+      queryEmbedder: (q) => fakeEmbedder.encode(q),
+      vectorSimilarity: 0.4,
+    });
+    assert.equal(envOptIn.hybrid, true);
+    assert.equal(envOptIn.degraded, false);
+  } finally {
+    if (prevQueryEnv === undefined) delete process.env.P1_MEMORY_QUERY_EMBED;
+    else process.env.P1_MEMORY_QUERY_EMBED = prevQueryEnv;
+    clearQueryVectorCache(db);
+    resetGlobalQueryEmbedState();
+    resetRequestActivityAt(0);
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('11. daemon and scheduleMemoryBackfill are disabled by default and honor explicit enabled:true', async () => {
+  const { dir, dbPath, db } = makeTempDb('p1-vec-daemon-off-');
+  const prevDaemonEnv = process.env.P1_MEMORY_VECTOR_DAEMON;
+  delete process.env.P1_MEMORY_VECTOR_DAEMON;
+  try {
+    resetRequestActivityAt(0);
+    seedBenchCorpus(db);
+    assert.equal(isVectorDaemonEnabled(), false);
+
+    let tickCount = 0;
+    const disabledDaemon = startBackgroundVectorDaemon(db, {
+      intervalMs: 3000,
+      runBatchFn: async () => {
+        tickCount += 1;
+        return { ok: true, written: 1, remaining: 0, model: 'fake_v1', degraded: false };
+      },
+    });
+    const runOnceRes = await disabledDaemon.runOnce();
+    assert.equal(runOnceRes.ok, false);
+    assert.equal(runOnceRes.skipped, true);
+    assert.equal(runOnceRes.reason, VECTOR_DAEMON_DISABLED_REASON);
+    assert.equal(getBackgroundVectorDaemonStatus(db).status, 'disabled');
+    assert.equal(tickCount, 0);
+
+    // Default scheduleMemoryBackfill must NOT start vector daemon.
+    const bfDefault = scheduleMemoryBackfill(db, {
+      delayMs: 5,
+      dbPath,
+      vectorDaemonOpts: {
+        intervalMs: 3000,
+        runBatchFn: async () => {
+          tickCount += 1;
+          return { ok: true, written: 1, remaining: 0, model: 'fake_v1', degraded: false };
+        },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    await bfDefault.wait();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(tickCount, 0, 'default scheduleMemoryBackfill must not start daemon');
+    assert.equal(getBackgroundVectorDaemonStatus(db).status, 'disabled');
+    bfDefault.cancel();
+
+    // Explicit enabled:true starts daemon and executes ticks.
+    let explicitTicks = 0;
+    const enabledDaemon = startBackgroundVectorDaemon(db, {
+      enabled: true,
+      intervalMs: 3000,
+      runBatchFn: async () => {
+        explicitTicks += 1;
+        return { ok: true, written: 2, remaining: 0, model: 'fake_v1', degraded: false };
+      },
+    });
+    const enabledRes = await enabledDaemon.runOnce();
+    assert.equal(enabledRes.ok, true);
+    assert.equal(explicitTicks, 1);
+    enabledDaemon.stop();
+  } finally {
+    if (prevDaemonEnv === undefined) delete process.env.P1_MEMORY_VECTOR_DAEMON;
+    else process.env.P1_MEMORY_VECTOR_DAEMON = prevDaemonEnv;
     stopBackgroundVectorDaemon(db);
     db.close();
     rmSync(dir, { recursive: true, force: true });

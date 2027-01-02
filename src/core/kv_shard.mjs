@@ -72,27 +72,57 @@ export function shardValue(rawJson, opts = {}) {
 
   const shardRows = [];
   let start = 0;
-  let i = 0;
-  let curBytes = 0;
-
-  while (i < rawJson.length) {
-    const { bytes, step } = utf8ByteLengthOfCodePoint(rawJson, i);
-    if (curBytes > 0 && curBytes + bytes > chunkBytes) {
-      shardRows.push({
-        key: shardKeyFor(key, shardRows.length),
-        value: rawJson.slice(start, i),
-      });
-      start = i;
-      curBytes = 0;
+  while (start < rawJson.length) {
+    // Fast jump: at most chunkBytes code units fit in chunkBytes UTF-8 bytes
+    // (every UTF-16 code unit encodes to >= 1 UTF-8 byte; surrogate pairs 2 units -> 4 bytes).
+    let end = Math.min(rawJson.length, start + chunkBytes);
+    if (end < rawJson.length && isHighSurrogate(rawJson.charCodeAt(end - 1))
+      && isLowSurrogate(rawJson.charCodeAt(end))) {
+      end -= 1;
     }
-    curBytes += bytes;
-    i += step;
-  }
-  if (start < rawJson.length || shardRows.length === 0) {
+    if (end <= start) {
+      end = start + (isHighSurrogate(rawJson.charCodeAt(start))
+        && start + 1 < rawJson.length
+        && isLowSurrogate(rawJson.charCodeAt(start + 1)) ? 2 : 1);
+    } else if (Buffer.byteLength(rawJson.slice(start, end), 'utf8') > chunkBytes) {
+      // Binary search maximal UTF-8-bounded boundary avoiding split surrogate pairs.
+      let lo = start + 1;
+      let hi = end;
+      let best = start;
+      while (lo <= hi) {
+        const rawMid = Math.floor((lo + hi) / 2);
+        let mid = rawMid;
+        if (mid < rawJson.length && isHighSurrogate(rawJson.charCodeAt(mid - 1))
+          && isLowSurrogate(rawJson.charCodeAt(mid))) {
+          mid -= 1;
+        }
+        if (mid <= start) {
+          lo = rawMid + 1;
+          continue;
+        }
+        if (Buffer.byteLength(rawJson.slice(start, mid), 'utf8') <= chunkBytes) {
+          if (mid > best) best = mid;
+          lo = rawMid + 1;
+        } else {
+          hi = rawMid - 1;
+        }
+      }
+      if (best === start) {
+        // Ensure forward progress if chunkBytes < single code point byte length.
+        best = start + (isHighSurrogate(rawJson.charCodeAt(start))
+          && start + 1 < rawJson.length
+          && isLowSurrogate(rawJson.charCodeAt(start + 1)) ? 2 : 1);
+      }
+      end = best;
+    }
     shardRows.push({
       key: shardKeyFor(key, shardRows.length),
-      value: rawJson.slice(start),
+      value: rawJson.slice(start, end),
     });
+    start = end;
+  }
+  if (shardRows.length === 0) {
+    shardRows.push({ key: shardKeyFor(key, 0), value: '' });
   }
 
   const header = {

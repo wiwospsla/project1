@@ -114,6 +114,47 @@ async function main() {
             file: closedFile,
             metrics: { ...metrics, ...closedMetrics },
           });
+
+          // R15 Phase 2: 4-axis panel screenshots (desktop captures every axis; mobile captures active axis).
+          const hasFourAxis = await page.evaluate(() => Boolean(document.getElementById('smv-four-axis-panel')));
+          if (hasFourAxis) {
+            const axesToShot = size.name === 'desktop'
+              ? ['shot_order', 'world_causality', 'character_knowledge', 'audience_view']
+              : ['audience_view'];
+            for (const axisId of axesToShot) {
+              await page.click(`#smv-axis-tab-${axisId}`);
+              await page.waitForSelector(`#smv-axis-json-${axisId}`, { timeout: 10000 }).catch(() => {});
+              await page.waitForTimeout(200);
+              const axisPanel = await page.$('#smv-four-axis-panel');
+              const axisFile = size.name === 'desktop'
+                ? join(outDir, `${slug}-${size.name}-four-axis-${axisId}.png`)
+                : join(outDir, `${slug}-${size.name}-four-axis.png`);
+              if (axisPanel) {
+                await axisPanel.scrollIntoViewIfNeeded().catch(() => {});
+                await page.waitForTimeout(150);
+                await axisPanel.screenshot({ path: axisFile });
+              } else {
+                await page.screenshot({ path: axisFile, fullPage: true });
+              }
+              const axisMetrics = await page.evaluate((curAxis) => {
+                const p = document.getElementById('smv-four-axis-panel');
+                const svg = document.getElementById(`smv-axis-svg-${curAxis}`);
+                return {
+                  activeAxis: p?.getAttribute('data-active-axis') || '',
+                  activeViewer: p?.getAttribute('data-active-viewer') || '',
+                  nodeCount: svg ? svg.querySelectorAll('.smv-axis-node').length : 0,
+                  overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+                };
+              }, axisId);
+              manifest.push({
+                route,
+                url,
+                size: size.name === 'desktop' ? `${size.name}-four-axis-${axisId}` : `${size.name}-four-axis`,
+                file: axisFile,
+                metrics: axisMetrics,
+              });
+            }
+          }
         }
         await ctx.close();
       }

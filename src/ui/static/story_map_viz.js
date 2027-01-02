@@ -259,7 +259,48 @@ export function createStoryMapVizState() {
     activeModeState: '',
     modeGraph: null,
     modeLastEvent: '',
+    // R15 Phase 2: 4-axis independent tab state
+    activeAxis: 'shot_order',
+    axisViewer: 'player',
+    axisPayloads: {},
+    axisErrors: {},
+    axisLoading: false,
+    axisLoadedViewer: '',
   };
+}
+
+export async function loadFourAxisData(state, viewer = null, fetchFn = fetch) {
+  const targetViewer = String(viewer || state.axisViewer || 'player').trim().toLowerCase() || 'player';
+  state.axisViewer = targetViewer;
+  state.axisLoading = true;
+  if (!state.axisPayloads || typeof state.axisPayloads !== 'object') state.axisPayloads = {};
+  if (!state.axisErrors || typeof state.axisErrors !== 'object') state.axisErrors = {};
+  try {
+    const results = await Promise.all(
+      STORY_FOUR_AXIS_IDS.map(async (axisId) => {
+        try {
+          const url = `/api/story/axis/${encodeURIComponent(axisId)}?viewer=${encodeURIComponent(targetViewer)}`;
+          const r = await fetchFn(url, { cache: 'no-store' });
+          const data = await r.json().catch(() => null);
+          return { axisId, ok: Boolean(r.ok && data?.ok), status: r.status, data };
+        } catch (err) {
+          return { axisId, ok: false, status: 0, error: err?.message || 'FETCH_FAILED' };
+        }
+      }),
+    );
+    for (const res of results) {
+      if (res.ok && res.data) {
+        state.axisPayloads[res.axisId] = res.data;
+        delete state.axisErrors[res.axisId];
+      } else {
+        state.axisErrors[res.axisId] = res.data?.code || res.error || `HTTP_${res.status}`;
+      }
+    }
+    state.axisLoadedViewer = targetViewer;
+  } finally {
+    state.axisLoading = false;
+  }
+  return state.axisPayloads;
 }
 
 export function getActiveFactor(state) {
@@ -310,6 +351,7 @@ export async function loadStoryMapVizData(state, storyView = null, fetchFn = fet
         .then(async (r) => ({ ok: r.ok, status: r.status, data: await r.json().catch(() => null) }))
         .catch((err) => ({ ok: false, status: 0, error: err?.message || 'FETCH_FAILED' })),
       loadVendoredXstate(),
+      loadFourAxisData(state, state.axisViewer || 'player', fetchFn),
     ]);
 
     state.xstateMod = xs;
@@ -702,4 +744,308 @@ export function renderStandaloneNav(activeRoute) {
     }, label));
   }
   return nav;
+}
+
+// ---------- R15 Phase 2: 4-axis independent viewer tabs (zero mixed fields) ----------
+
+export const STORY_FOUR_AXIS_IDS = Object.freeze([
+  'shot_order',
+  'world_causality',
+  'character_knowledge',
+  'audience_view',
+]);
+
+export const STORY_FOUR_AXIS_LABELS = Object.freeze({
+  shot_order: '镜头顺序',
+  world_causality: '世界因果',
+  character_knowledge: '角色知情',
+  audience_view: '观众视角',
+});
+
+export const STORY_FOUR_AXIS_KEYS = Object.freeze({
+  shot_order: 'story_axis_shot_order_v1',
+  world_causality: 'story_axis_world_causality_v1',
+  character_knowledge: 'story_axis_character_knowledge_v1',
+  audience_view: 'story_axis_audience_view_v1',
+});
+
+function estimateLabelVisualWidthPx(text, fontSize = 11) {
+  const s = String(text ?? '');
+  let emUnits = 0;
+  for (const ch of s) {
+    const cp = ch.codePointAt(0) || 0;
+    const isWide = cp === 0x2026
+      || (cp >= 0x1100 && cp <= 0x115f)
+      || (cp >= 0x2e80 && cp <= 0x303e)
+      || (cp >= 0x3040 && cp <= 0xa4cf)
+      || (cp >= 0xac00 && cp <= 0xd7a3)
+      || (cp >= 0xf900 && cp <= 0xfaff)
+      || (cp >= 0xfe10 && cp <= 0xfe6f)
+      || (cp >= 0xff00 && cp <= 0xff60)
+      || (cp >= 0xffe0 && cp <= 0xffe6)
+      || (cp >= 0x20000 && cp <= 0x3fffd);
+    emUnits += isWide ? 1.0 : 0.6;
+  }
+  return Math.ceil(emUnits * fontSize);
+}
+
+function fitLabelToBox(text, maxWidthPx, fontSize = 11) {
+  const full = String(text ?? '');
+  const avail = Math.max(0, maxWidthPx);
+  if (estimateLabelVisualWidthPx(full, fontSize) <= avail) {
+    return { display: full, truncated: false };
+  }
+  const ellipsis = '…';
+  let out = '';
+  for (const ch of full) {
+    const candidate = `${out}${ch}`;
+    if (estimateLabelVisualWidthPx(`${candidate}${ellipsis}`, fontSize) > avail) break;
+    out = candidate;
+  }
+  return { display: `${out}${ellipsis}`, truncated: true };
+}
+
+function resolveAxisBoxWidths(rawNodes, { nodePadX, maxBoxW, minGapX, minGapY, labelFontSize }) {
+  const items = rawNodes.map((n) => {
+    const rawLabel = String(n.label || n.id);
+    const baseW = Number(n.width) || 120;
+    const h = Number(n.height) || 44;
+    const neededW = estimateLabelVisualWidthPx(rawLabel, labelFontSize) + nodePadX * 2;
+    return {
+      n,
+      rawLabel,
+      baseW,
+      w: Math.min(maxBoxW, Math.max(baseW, neededW)),
+      h,
+      cx: Number(n.x) || 0,
+      cy: Number(n.y) || 0,
+    };
+  });
+
+  // Prevent widened boxes from overlapping same-row Dagre neighbors without altering layout coords.
+  // Each slot uses half the center-to-center distance minus minGapX/2 so symmetric rows keep equal width.
+  for (let i = 0; i < items.length; i += 1) {
+    for (let j = i + 1; j < items.length; j += 1) {
+      const a = items[i];
+      const b = items[j];
+      if (Math.abs(a.cy - b.cy) >= (a.h + b.h) / 2 + minGapY) continue;
+      const dx = Math.abs(a.cx - b.cx);
+      const maxCombined = Math.floor((dx - minGapX) * 2);
+      if (maxCombined <= 0 || a.w + b.w <= maxCombined) continue;
+      const halfMax = Math.floor(maxCombined / 2);
+      if (a.w <= halfMax) {
+        b.w = Math.min(b.w, maxCombined - a.w);
+      } else if (b.w <= halfMax) {
+        a.w = Math.min(a.w, maxCombined - b.w);
+      } else {
+        a.w = halfMax;
+        b.w = halfMax;
+      }
+    }
+  }
+  return items;
+}
+
+export function renderAxisLayoutSvg(layout, axisId) {
+  const nodes = Array.isArray(layout?.nodes) ? layout.nodes : [];
+  const edges = Array.isArray(layout?.edges) ? layout.edges : [];
+  const padX = 24;
+  const padY = 20;
+  const nodePadX = 12;
+  const maxBoxW = 320;
+  const minGapX = 16;
+  const minGapY = 6;
+  const labelFontSize = 11;
+
+  // Use pure JS truncation (instead of clipPath) so truncated labels always end with "…".
+  const sizedNodes = resolveAxisBoxWidths(nodes, {
+    nodePadX,
+    maxBoxW,
+    minGapX,
+    minGapY,
+    labelFontSize,
+  }).map((item) => {
+    const availW = Math.max(0, item.w - nodePadX * 2);
+    const fitted = fitLabelToBox(item.rawLabel, availW, labelFontSize);
+    return {
+      ...item,
+      displayLabel: fitted.display,
+      truncated: fitted.truncated,
+    };
+  });
+
+  // Compute safe viewBox bounds covering widened boxes so mobile 390px never clips edges.
+  let maxX = (layout?.width || 400);
+  let maxY = (layout?.height || 120);
+  let minLeft = 0;
+  for (const s of sizedNodes) {
+    minLeft = Math.min(minLeft, s.cx - s.w / 2);
+    maxX = Math.max(maxX, s.cx + s.w / 2);
+    maxY = Math.max(maxY, s.cy + s.h / 2);
+  }
+  const shiftX = padX - minLeft;
+  const vbW = Math.max(360, Math.ceil(maxX + shiftX + padX));
+  const vbH = Math.max(120, Math.ceil(maxY + padY * 2));
+
+  const svg = mkSvg('svg', {
+    id: `smv-axis-svg-${axisId}`,
+    class: 'smv-axis-svg',
+    viewBox: `0 0 ${vbW} ${vbH}`,
+    preserveAspectRatio: 'xMidYMid meet',
+    role: 'img',
+    'aria-label': `${STORY_FOUR_AXIS_LABELS[axisId] || axisId} Dagre 布局图`,
+  });
+  for (const e of edges) {
+    const pts = Array.isArray(e.points) ? e.points : [];
+    if (pts.length >= 2) {
+      const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x + shiftX} ${p.y + padY}`).join(' ');
+      svg.append(mkSvg('path', {
+        d,
+        class: 'smv-axis-edge',
+        'data-edge-from': e.from,
+        'data-edge-to': e.to,
+      }));
+    }
+  }
+  for (const s of sizedNodes) {
+    const { n, rawLabel, displayLabel, w, h, cx, cy } = s;
+    const gx = cx - w / 2 + shiftX;
+    const gy = cy - h / 2 + padY;
+    const g = mkSvg('g', {
+      class: 'smv-axis-node',
+      'data-axis-node': n.id,
+      'data-x': String(n.x ?? 0),
+      'data-y': String(n.y ?? 0),
+      'data-box-width': String(w),
+      'data-pad-x': String(nodePadX),
+      'data-truncated': s.truncated ? 'true' : 'false',
+    });
+    g.append(
+      mkSvg('title', {}, rawLabel),
+      mkSvg('rect', { x: gx, y: gy, width: w, height: h, rx: 6, class: 'smv-axis-node-rect' }),
+      mkSvg('text', {
+        x: gx + w / 2,
+        y: gy + h / 2 + 4,
+        'text-anchor': 'middle',
+        class: 'smv-axis-node-label',
+      }, displayLabel),
+    );
+    svg.append(g);
+  }
+  return svg;
+}
+
+export function renderFourAxisPanel(state = {}, rerender = null, opts = {}) {
+  const activeAxis = STORY_FOUR_AXIS_IDS.includes(state.activeAxis)
+    ? state.activeAxis
+    : 'shot_order';
+  const activeViewer = String(state.axisViewer || 'player');
+  const payloads = state.axisPayloads && typeof state.axisPayloads === 'object'
+    ? state.axisPayloads
+    : {};
+  const activeData = payloads[activeAxis] || null;
+
+  const wrap = mkEl('section', {
+    id: 'smv-four-axis-panel',
+    class: 'smv-panel smv-axis-wrap',
+    'data-active-axis': activeAxis,
+    'data-active-viewer': activeViewer,
+    'aria-label': '故事四维独立视图',
+  });
+
+  const tabs = mkEl('div', {
+    class: 'smv-axis-tabs',
+    role: 'tablist',
+    'aria-label': '四维切换',
+  });
+  for (const axisId of STORY_FOUR_AXIS_IDS) {
+    const isSel = axisId === activeAxis;
+    const btn = mkEl('button', {
+      type: 'button',
+      id: `smv-axis-tab-${axisId}`,
+      class: `smv-axis-tab${isSel ? ' is-active' : ''}`,
+      role: 'tab',
+      'aria-selected': isSel ? 'true' : 'false',
+      'aria-controls': `smv-axis-view-${axisId}`,
+      'data-axis-tab': axisId,
+    }, STORY_FOUR_AXIS_LABELS[axisId]);
+    btn.addEventListener('click', () => {
+      state.activeAxis = axisId;
+      if (typeof opts.onSelectAxis === 'function') opts.onSelectAxis(axisId, activeViewer);
+      if (typeof rerender === 'function') rerender();
+    });
+    tabs.append(btn);
+  }
+
+  const viewerSel = mkEl('select', {
+    id: 'smv-axis-viewer-select',
+    class: 'smv-axis-viewer-select',
+    'aria-label': '视角切换',
+  });
+  for (const v of ['player', 'author', 'gm', 'jean', 'diluc', 'venti', 'flora']) {
+    const opt = mkEl('option', { value: v, ...(v === activeViewer ? { selected: 'selected' } : {}) }, v);
+    viewerSel.append(opt);
+  }
+  viewerSel.value = activeViewer;
+  viewerSel.addEventListener('change', () => {
+    state.axisViewer = viewerSel.value;
+    if (typeof opts.onSelectViewer === 'function') opts.onSelectViewer(activeAxis, viewerSel.value);
+    if (typeof rerender === 'function') rerender();
+  });
+
+  wrap.append(
+    mkEl('div', { class: 'smv-head' },
+      mkEl('div', { class: 'smv-title-wrap' },
+        mkEl('h3', { class: 'smv-title' }, '故事四维分离视图（独立 KV · ABAC · Dagre）'),
+        mkEl('span', { class: 'smv-sub' },
+          `当前维度：${STORY_FOUR_AXIS_LABELS[activeAxis]} · KV=${STORY_FOUR_AXIS_KEYS[activeAxis]}`),
+      ),
+      mkEl('div', { class: 'smv-meta-row' },
+        mkEl('label', { for: 'smv-axis-viewer-select', class: 'smv-sub' }, '视角：'),
+        viewerSel,
+      ),
+    ),
+    tabs,
+  );
+
+  for (const axisId of STORY_FOUR_AXIS_IDS) {
+    const isSel = axisId === activeAxis;
+    const panel = mkEl('div', {
+      id: `smv-axis-view-${axisId}`,
+      class: `smv-axis-view${isSel ? ' is-active' : ''}`,
+      role: 'tabpanel',
+      'aria-labelledby': `smv-axis-tab-${axisId}`,
+      'data-axis-view': axisId,
+      'data-axis-kv-key': STORY_FOUR_AXIS_KEYS[axisId],
+      hidden: !isSel,
+    });
+    if (isSel) {
+      const axisPayload = payloads[axisId];
+      const axisErr = state.axisErrors && state.axisErrors[axisId];
+      if (axisErr) {
+        panel.append(mkEl('div', { class: 'smv-inspector', role: 'alert', id: `smv-axis-error-${axisId}` },
+          `读取 /api/story/axis/${axisId}?viewer=${activeViewer} 失败：${axisErr}`));
+      } else if (!axisPayload) {
+        panel.append(mkEl('div', { class: 'smv-sub' },
+          `等待加载 /api/story/axis/${axisId}?viewer=${activeViewer}`));
+      } else {
+        panel.append(
+          mkEl('div', { class: 'smv-meta-row' },
+            mkEl('span', { class: 'smv-badge is-ok' }, `v${axisPayload.version ?? 0}`),
+            mkEl('span', { class: 'smv-badge' }, axisPayload.abacEngine || '@casl/ability'),
+            mkEl('span', { class: 'smv-badge' }, axisPayload.layout?.engine || '@dagrejs/dagre'),
+          ),
+          mkEl('div', { class: 'smv-axis-svg-box' },
+            renderAxisLayoutSvg(axisPayload.layout, axisId),
+          ),
+          mkEl('pre', {
+            id: `smv-axis-json-${axisId}`,
+            class: 'smv-inspector-pre',
+          }, JSON.stringify(axisPayload[axisId] ?? null, null, 2)),
+        );
+      }
+    }
+    wrap.append(panel);
+  }
+  return wrap;
 }

@@ -26,9 +26,8 @@ import { handleBoard } from './routes/board_routes.mjs';
 import { createProjectRuntime } from '../infrastructure/project_runtime.mjs';
 import { activateRuntime } from './routes/project_activation.mjs';
 import { handleGallery, handleMemoryRecall, handlePersona } from './routes/gallery_routes.mjs';
-import {
-  ensureMemoryStoreSchema, rebuildMemoryStoreAsync, scheduleMemoryBackfill, syncKvWriteMemories,
-} from '../infrastructure/memory_store_sqlite.mjs';
+import { ensureMemoryStoreSchema, rebuildMemoryStoreAsync, scheduleMemoryBackfill, syncKvWriteMemories,
+  resetMemorySyncCursors, markRequestActivity } from '../infrastructure/memory_store_sqlite.mjs';
 import { mediaAt, mediaKey } from '../core/subject_index.mjs';
 import { handleStyle, handlePreferences } from './routes/story_style.mjs';
 import { handleStyleRoute } from './routes/style_routes.mjs';
@@ -41,6 +40,7 @@ import { createLifeController } from './routes/life_routes.mjs';
 import { handleRpRoute } from './routes/rp_routes.mjs';
 import { handleOcStoryRoute } from './routes/oc_story_routes.mjs';
 import { handleStreamRoute } from './routes/stream_routes.mjs';
+import { handleStoryAxisRoute } from './routes/story_axis_routes.mjs';
 import { handleSystemRoute } from './routes/system_routes.mjs';
 import { safeResolveAssetPath } from '../infrastructure/security_guards.mjs';
 import {
@@ -52,8 +52,10 @@ import { createGearState } from '../core/gear_bus.mjs';
 import { createDefaultOcGraph } from '../core/oc_mind_engine.mjs';
 import { createDiagnostics } from '../infrastructure/diagnostics.mjs';
 import { checkpointSqlite, listSqliteBackups, maybeAutoCheckpoint } from '../infrastructure/sqlite_ops.mjs';
+import { createIntegrityCheckScheduler } from '../infrastructure/sqlite_integrity_worker.mjs';
 import { createKvRawCache, readKvWithCache, writeKvWithGuard,
   createPostBackfillCheckpointScheduler } from '../infrastructure/kv_wal_guard.mjs';
+import { createKvWriteScheduler } from '../infrastructure/kv_write_scheduler.mjs';
 import { createFullBackupStore } from '../infrastructure/full_backup_store.mjs';
 import {
   KV_SHARD_THRESHOLD_BYTES, KV_SHARD_CHUNK_BYTES,
@@ -158,7 +160,7 @@ export function createMondstadtRpgServer({
   dbPath = resolve(ROOT, 'data', 'rp_store.sqlite'),
   assetsDir = resolve(ROOT, 'assets'),
   lifeTestInterval, imageGenerator, sessionOptions = {},
-  walOptions = {}
+  walOptions = {}, healthCheckOptions = {}
 } = {}) {
   const generateArt = artHandler(process.env.P1_IMAGE_ADAPTER,imageGenerator);
   const session = createMondstadtSession(sessionOptions);
@@ -299,6 +301,7 @@ export function createMondstadtRpgServer({
 
   const selectKv = db.prepare('SELECT value FROM rp_kv WHERE key = ?');
   const selectKvShardRows = db.prepare("SELECT key, value FROM rp_kv WHERE key >= ? AND key < ?");
+  const selectKvShardKeys = db.prepare("SELECT key FROM rp_kv WHERE key >= ? AND key < ?");
   const deleteKv = db.prepare('DELETE FROM rp_kv WHERE key = ?');
   const upsertKv = db.prepare(`
     INSERT INTO rp_kv (key, value) VALUES (?, ?)
@@ -319,6 +322,8 @@ export function createMondstadtRpgServer({
   `);
 
   function getKv(key, fallback) {
+    const p = kvWriteScheduler.getPending(key);
+    if (p.hit) return p.value;
     return readKvWithCache({ key, fallback, selectKv, isShardHeader, shardKeyFor, joinShards,
       cache: kvRawCache, onWarn: walLogWarn });
   }
@@ -327,24 +332,21 @@ export function createMondstadtRpgServer({
     'rp_mainline_state', 'world_sim_plus_state', 'oc_mind_graph_state', 'story_process_state',
     'unified_studio_state', 'emergence_state', 'director_state', 'director_trust', 'gear_bus_state',
     'author_preferences_v1', 'rp_projects_index']);
-  let runtimeVersion = 0, memorySyncSuppressed = false, lastHealthQcAt = 0, lastHealthOk = 'unknown', lastHealthTbl = 0;
-  function setKv(key, obj) {
+  let runtimeVersion = 0, memorySyncSuppressed = false;
+  const integrityQc = createIntegrityCheckScheduler({ db, dbPath, options: healthCheckOptions });
+  function persistKvNow(key, obj, rawJson) {
     const safeKey = String(key);
     const { bytes, isSharded, shardCount, maxRowBytes, wrote } = writeKvWithGuard({
-      key, raw: JSON.stringify(obj), selectKv, selectKvShardRows, upsertKv, deleteKv,
+      key, raw: rawJson ?? JSON.stringify(obj), selectKv, selectKvShardRows, selectKvShardKeys, upsertKv, deleteKv,
       shardKeyPrefix, shardValue, thresholdBytes: KV_SHARD_THRESHOLD_BYTES,
       chunkBytes: KV_SHARD_CHUNK_BYTES, cache: kvRawCache,
     });
     if (wrote) walWritesSinceCheckpoint += 1;
-    if (isSharded) {
-      walLogWarn(`[KV_SIZE_SHARDED] key=${safeKey} bytes=${bytes} shards=${shardCount}`);
-    }
+    if (isSharded) walLogWarn(`[KV_SIZE_SHARDED] key=${safeKey} bytes=${bytes} shards=${shardCount}`);
     if (maxRowBytes > kvWarnBytes) {
       kvOversizedMap.set(key, maxRowBytes);
       walLogWarn(`[KV_SIZE_ALERT] key=${safeKey} bytes=${maxRowBytes} limitBytes=${kvWarnBytes}`);
-    } else {
-      kvOversizedMap.delete(key);
-    }
+    } else kvOversizedMap.delete(key);
     if (rpDomains.has(key)) {
       runtimeVersion++;
       invalidateKvCache('rp_undo_revision');
@@ -358,19 +360,35 @@ export function createMondstadtRpgServer({
       runAutoCheckpoint('writes');
     }
   }
-
+  const kvWriteScheduler = createKvWriteScheduler({
+    writeFn: persistKvNow,
+    idleWindowMs: walOptions.kvDeferIdleWindowMs,
+    deferThresholdBytes: walOptions.kvDeferThresholdBytes,
+    onError: (err, info) => walLogWarn(`[KV_DEFER_ERR] key=${info?.key} phase=${info?.phase}: ${err?.message ?? err}`),
+  });
+  function setKv(key, obj) {
+    if (inTxDepth > 0) {
+      if (kvWriteScheduler.hasPending(key)) kvWriteScheduler.clearPending(key);
+      persistKvNow(key, obj);
+      return;
+    }
+    kvWriteScheduler.scheduleWrite(key, obj);
+  }
+  let inTxDepth = 0;
   function transaction(callback) {
-    db.exec('BEGIN IMMEDIATE;');
+    const isOuter = inTxDepth === 0;
+    inTxDepth += 1;
+    if (isOuter) db.exec('BEGIN IMMEDIATE;');
     try {
       callback();
-      db.exec('COMMIT;');
+      if (isOuter) db.exec('COMMIT;');
     } catch (error) {
-      try {
-        db.exec('ROLLBACK;');
-      } catch {
-        // SQLite may have already rolled back the transaction.
+      if (isOuter) {
+        try { db.exec('ROLLBACK;'); } catch { /* already rolled back */ }
       }
       throw error;
+    } finally {
+      inTxDepth -= 1;
     }
   }
 
@@ -563,19 +581,12 @@ export function createMondstadtRpgServer({
   };
   const fullBackupStore = createFullBackupStore({ db, backupDir, assetRoot, getAppVersion });
   const startedAt = Date.now();
+  integrityQc.runStartupCheck();
+  integrityQc.start();
 
   function healthReport() {
-    let integrity = lastHealthOk, tables = lastHealthTbl;
-    const nowQc = Date.now();
-    if (nowQc - lastHealthQcAt >= 5000 || lastHealthOk !== 'ok') {
-      try {
-        integrity = String(Object.values(db.prepare('PRAGMA quick_check').get())[0]);
-        tables = Number(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table'").get().n);
-        lastHealthQcAt = nowQc; lastHealthOk = integrity; lastHealthTbl = tables;
-      } catch (error) {
-        integrity = lastHealthOk = `error: ${String(error?.message ?? error).slice(0, 120)}`;
-      }
-    }
+    const tables = integrityQc.readTables();
+    const { integrity } = integrityQc.getCached();
     let walBytes = readWalBytes();
     if (walBytes > walLimitBytes && !walStopped && dbPath !== ':memory:') {
       const now = Date.now();
@@ -657,14 +668,16 @@ export function createMondstadtRpgServer({
   });
   production.recoverOnBoot();
   function activateProject(idx, id, projects, seed) {
+    kvWriteScheduler.flush('activate_project');
     const result=activateRuntime(routeCtx,projectRuntime,idx,id,projects,seed);
-    invalidateKvCache();
+    invalidateKvCache(); resetMemorySyncCursors(db);
     runtimeVersion++;
     life.start();
     return result;
   }
   const server = http.createServer(async (request, response) => {
     try {
+      markRequestActivity();
       const { method } = request;
       const rawPath = request.url.split(/[?#]/, 1)[0];
 
@@ -1054,6 +1067,7 @@ export function createMondstadtRpgServer({
       const ocStoryHandled = await handleOcStoryRoute({ method, pathname, request, response, ctx: routeCtx });
       if (ocStoryHandled) return;
       if (await handleStreamRoute({ method, pathname, request, response, ctx: routeCtx })) return;
+      if (await handleStoryAxisRoute({ method, pathname, request, response, ctx: routeCtx })) return;
 
       const sysHandled = await handleSystemRoute({ method, pathname, request, response, ctx: systemCtx });
       if (sysHandled) return;
@@ -1120,11 +1134,13 @@ export function createMondstadtRpgServer({
       memoryBackfill?.cancel();
       const cleanupPromise = memoryBackfill?.wait() || null;
       stopWalTimer();
+      integrityQc.stop();
       life.stop();
       stopPromise = new Promise((resolveStop, reject) => {
         function finish(error) {
           const closeDb = () => {
             try {
+              kvWriteScheduler.stop();
               try {
                 checkpointSqlite(db, 'TRUNCATE');
               } catch {
