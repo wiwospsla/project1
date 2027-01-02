@@ -46,6 +46,9 @@ const RENDERER_META = Object.freeze([
 ]);
 
 const META_BY_ID = new Map(RENDERER_META.map((m) => [m.id, m]));
+const REGISTERED_META = [];
+const REGISTERED_STRATEGIES = new Map();
+const RENDERER_ID_RE = /^[a-z0-9_-]{1,32}$/;
 
 const clone = (v) => (v === undefined ? undefined : structuredClone(v));
 const isPlain = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -134,7 +137,8 @@ function makeFilename(title, suffix, ext = 'html') {
 }
 
 export function listOutputRenderers() {
-  return RENDERER_META.map((m) => ({
+  const all = [...RENDERER_META, ...REGISTERED_META];
+  return all.map((m) => ({
     id: m.id,
     label: m.label,
     artifact: m.artifact,
@@ -142,6 +146,37 @@ export function listOutputRenderers() {
     legacy: m.legacy,
     license: m.license,
   }));
+}
+
+export function listRegisteredRenderers() {
+  return [...OUTPUT_RENDERER_IDS, ...REGISTERED_META.map((m) => m.id)];
+}
+
+export function registerOutputRenderer(id, meta, fn) {
+  if (typeof id !== 'string' || !RENDERER_ID_RE.test(id)) {
+    throw new Error(`INVALID_RENDERER_ID:${String(id)}`);
+  }
+  if (META_BY_ID.has(id) || REGISTERED_STRATEGIES.has(id)) {
+    throw new Error(`RENDERER_ALREADY_REGISTERED:${id}`);
+  }
+  if (typeof fn !== 'function') {
+    throw new Error(`INVALID_RENDERER_FN:${id}`);
+  }
+  const safeMeta = isPlain(meta) ? meta : {};
+  const needs = Array.isArray(safeMeta.needs) && safeMeta.needs.length
+    ? safeMeta.needs.filter((k) => typeof k === 'string' && k.length > 0)
+    : ['manifest'];
+  const entry = Object.freeze({
+    id,
+    label: String(safeMeta.label || id),
+    artifact: String(safeMeta.artifact || 'html_offline'),
+    needs: Object.freeze(needs),
+    legacy: Boolean(safeMeta.legacy),
+    license: String(safeMeta.license || LEGACY_LICENSE),
+  });
+  REGISTERED_META.push(entry);
+  REGISTERED_STRATEGIES.set(id, fn);
+  return entry;
 }
 
 export function composeSceneData({ manifest = null, puppet = null, studioRev = 0 } = {}) {
@@ -553,13 +588,13 @@ export function renderOutput(
     options = {},
   } = {},
 ) {
-  if (!META_BY_ID.has(rendererId)) {
+  const meta = META_BY_ID.get(rendererId) || REGISTERED_META.find((m) => m.id === rendererId);
+  if (!meta) {
     return { ok: false, code: 'UNKNOWN_RENDERER', rendererId };
   }
   if (!isPlain(sceneData)) {
     return { ok: false, code: 'INVALID_SCENE_DATA' };
   }
-  const meta = META_BY_ID.get(rendererId);
   const missing = meta.needs.filter((key) => !isPlain(sceneData[key]));
   if (missing.length) {
     return { ok: false, code: 'RENDERER_INPUT_MISSING', rendererId, missing };
@@ -572,7 +607,8 @@ export function renderOutput(
     const safeEmbedded = Array.isArray(embedded) ? clone(embedded) : [];
     const safeBundles = isPlain(vendorBundles) ? clone(vendorBundles) : {};
     const safeRigby = isPlain(rigby2dSources) ? clone(rigby2dSources) : null;
-    const out = STRATEGIES[rendererId](safeScene, {
+    const strategy = STRATEGIES[rendererId] || REGISTERED_STRATEGIES.get(rendererId);
+    const out = strategy(safeScene, {
       embedded: safeEmbedded,
       vendorBundles: safeBundles,
       rigby2dSources: safeRigby,

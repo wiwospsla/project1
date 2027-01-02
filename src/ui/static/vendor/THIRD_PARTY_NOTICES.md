@@ -190,3 +190,26 @@ This project vendors the following unmodified upstream bundles locally so that e
 - **License summary:** Dual-licensed under MIT OR Apache-2.0 — Copyright (c) Rigby2D contributors.
   You may choose either license; see `LICENSE-MIT` and `LICENSE-APACHE` for full terms.
   Provided "AS IS" without warranty.
+
+## 11. @theatre/core + @theatre/dataverse (Apache License 2.0)
+
+- **Repository:** https://github.com/theatre-js/theatre
+- **Versions:** `@theatre/core` `0.7.2`, `@theatre/dataverse` `0.7.2`
+- **Vendored directory:** `src/core/vendor/theatre/` (unmodified byte-identical upstream CJS bundles + `package.json` + `LICENSE` + `NOTICE`)
+- **Excluded:** `@theatre/studio (AGPL-3.0-only) 未引入`；仓库不包含其任何字节或路径。`lodash-es` 未单独 vendor（已内联于 `@theatre/dataverse/dist/index.js`）。
+- **Files (size / SHA-256):**
+  - `node_modules/@theatre/core/package.json` — `783` bytes —
+    `54d3aff1f53272a664e99d42c8b69c0ee531eaa8734243a641267bff5b27990d`
+  - `node_modules/@theatre/core/dist/index.js` — `225030` bytes —
+    `a5845d876d8fa1123b4e89c06fe7ba7bdd281962adb86baf8a814e7cb115e851`
+  - `node_modules/@theatre/core/LICENSE` — `11359` bytes —
+    `8c6db340475136df3c1201d458fa5755698eace76e510471ecc9d857d6083dac`
+  - `node_modules/@theatre/dataverse/package.json` — `1443` bytes —
+    `525e6482469157ced5f1aeb0afbb772a23dcff4dbcac87b59136ad6b1db4e134`
+  - `node_modules/@theatre/dataverse/dist/index.js` — `45211` bytes —
+    `92efddf2a7baa06c538f9d32db3c6a0da981e065ebbde56f8bd34591fcc5c859`
+  - `node_modules/@theatre/dataverse/LICENSE` — `11359` bytes —
+    `8c6db340475136df3c1201d458fa5755698eace76e510471ecc9d857d6083dac`
+- **License summary:** Apache License, Version 2.0 — Copyright (c) TheaterJS Oy / Aria Minaei and Theatre.js contributors.
+  Licensed under the Apache License, Version 2.0 (see `LICENSE` in each package directory for full terms and conditions).
+  Provided on an "AS IS" basis without warranties or conditions of any kind.
