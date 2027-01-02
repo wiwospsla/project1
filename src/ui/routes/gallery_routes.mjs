@@ -22,6 +22,11 @@ import {
   buildLifeProviderStatus,
 } from '../../core/module_runtime.mjs';
 import { readOcGraphReadOnly, readLifeOcProviderInfo } from './life_routes.mjs';
+import {
+  resolvePersona,
+  planPersonaGrowth,
+  applyPersonaGrowth,
+} from '../../core/persona_growth.mjs';
 
 const WORLD_DEFAULT_PROVIDER = { enabled: true, version: WORLD_MODULE_VERSION, providerId: 'studio.world', label: '内置世界沙盘引擎' };
 const STORY_DEFAULT_PROVIDER = {
@@ -119,6 +124,63 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
       vector: { engine: null, hits: 0 },
     },
   });
+}
+
+export async function handlePersona({ method, pathname = '', request, response, ctx }) {
+  const send = (status, data) => ctx.sendJson(response, status, data);
+  const fail = (code, message, status = 400) => send(status, { ok: false, code, message });
+  const rp = ctx.getKv('rp_mainline_state') || createRpWorldState();
+  const preset = rp.preset || 'windblume';
+  const graph = readOcGraphReadOnly(ctx.getKv, preset);
+  if (!graph) return fail('OC_GRAPH_UNAVAILABLE', 'oc_mind_graph_state 不可用', 500);
+
+  if (pathname === '/api/oc/persona') {
+    if (method !== 'GET') return fail('METHOD', '只支持 GET 查询', 405);
+    const url = new URL(String(request?.url || '/api/oc/persona'), 'http://127.0.0.1');
+    const actorId = text(url.searchParams.get('actorId') || '', 128);
+    const res = resolvePersona(graph, { actorId });
+    return send(res.ok ? 200 : 400, res);
+  }
+
+  if (pathname === '/api/oc/persona/plan') {
+    if (method !== 'POST') return fail('METHOD', '只支持 POST', 405);
+    const body = await ctx.readBody(request);
+    const res = planPersonaGrowth(graph, {
+      actorId: text(body?.actorId || '', 128),
+      event: body?.event,
+      dtTicks: body?.dtTicks,
+      situation: body?.situation,
+      reason: text(body?.reason || '', 140),
+    });
+    return send(res.ok ? 200 : 400, res);
+  }
+
+  if (pathname === '/api/oc/persona/apply') {
+    if (method !== 'POST') return fail('METHOD', '只支持 POST', 405);
+    const body = await ctx.readBody(request);
+    const planOrOpts = body?.plan
+      ? { ok: true, planId: body?.planId || body.plan?.planId, plan: body.plan }
+      : {
+        actorId: text(body?.actorId || '', 128),
+        event: body?.event,
+        dtTicks: body?.dtTicks,
+        situation: body?.situation,
+        reason: text(body?.reason || '', 140),
+      };
+    const res = applyPersonaGrowth(graph, planOrOpts, {
+      commandId: text(body?.commandId || '', 96),
+    });
+    if (!res.ok) return send(400, res);
+    if (!res.replayed) ctx.setKv('oc_mind_graph_state', res.graph);
+    return send(200, {
+      ok: true,
+      replayed: res.replayed,
+      receipt: res.receipt,
+      persona: resolvePersona(res.graph, { actorId: res.receipt?.actorId || '' }),
+    });
+  }
+
+  return fail('NOT_FOUND', '未知 persona 路由', 404);
 }
 
 function parseTimelineLimit(request) {

@@ -25,7 +25,7 @@ import { createProductionController } from './routes/production_routes.mjs';
 import { handleBoard } from './routes/board_routes.mjs';
 import { createProjectRuntime } from '../infrastructure/project_runtime.mjs';
 import { activateRuntime } from './routes/project_activation.mjs';
-import { handleGallery, handleMemoryRecall } from './routes/gallery_routes.mjs';
+import { handleGallery, handleMemoryRecall, handlePersona } from './routes/gallery_routes.mjs';
 import { mediaAt, mediaKey } from '../core/subject_index.mjs';
 import { handleStyle, handlePreferences } from './routes/story_style.mjs';
 import { handleStyleRoute } from './routes/style_routes.mjs';
@@ -1042,6 +1042,9 @@ export function createMondstadtRpgServer({
       }
       if (pathname === '/api/gallery') return await handleGallery({method,request,response,ctx:routeCtx});
       if (pathname === '/api/oc/memory-recall') return await handleMemoryRecall({method,request,response,ctx:routeCtx});
+      if (pathname === '/api/oc/persona' || pathname === '/api/oc/persona/plan' || pathname === '/api/oc/persona/apply') {
+        return await handlePersona({method,pathname,request,response,ctx:routeCtx});
+      }
       if (pathname === '/api/story/style') return await handleStyle({method,request,response,ctx:routeCtx});
       const styleHandled = await handleStyleRoute({ method, pathname, request, response, ctx: routeCtx });
       if (styleHandled) return;

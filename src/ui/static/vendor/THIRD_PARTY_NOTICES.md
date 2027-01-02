@@ -283,3 +283,82 @@ This project vendors the following unmodified upstream bundles locally so that e
   Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
   and/or sell copies, subject to retaining the copyright and permission notice.
   Provided "AS IS" without warranty.
+
+## 16. ajv (MIT License)
+
+- **Repository:** https://github.com/ajv-validator/ajv
+- **Source tarball:** `https://registry.npmjs.org/ajv/-/ajv-8.21.0.tgz` (`219687` bytes,
+  SHA-256 `9d8382d7cf0622f58e95650a20b39ed4c28b6bdc45adf5301d4d15f34e25475e`)
+- **Version:** `8.21.0`
+- **Vendored directory:** `src/core/vendor/ajv/` (127 files excluding nested `node_modules/`, total `328219` bytes:
+  `dist/*.js`, `dist/*.json`, `package.json` with `"type": "commonjs"`, `LICENSE`)
+- **License file:** `src/core/vendor/ajv/LICENSE` (`1090` bytes,
+  SHA-256 `a05350a88e318e4f5f2c2a1ff1e2e88daa4dd38e6e78b71cccae422bdc762cc3`)
+- **License:** MIT License
+- **License summary:** MIT License — Copyright (c) 2015-2021 Evgeny Poberezkin.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.
+
+## 17. fast-uri (MIT in package.json; BSD-3-Clause LICENSE text)
+
+- **Repository:** https://github.com/fastify/fast-uri
+- **Source tarball:** `https://registry.npmjs.org/fast-uri/-/fast-uri-3.0.2.tgz` (`20514` bytes,
+  SHA-256 `c687bf6762570de6ebb5c528585eb993d3a57e4a30ad4e439c8cfdb57faa4c31`)
+- **Version:** `3.0.2`
+- **Vendored directory:** `src/core/vendor/ajv/node_modules/fast-uri/` (6 files, total `23432` bytes:
+  `index.js`, `lib/schemes.js`, `lib/scopedChars.js`, `lib/utils.js`, `package.json`, `LICENSE`)
+- **License file:** `src/core/vendor/ajv/node_modules/fast-uri/LICENSE` (`1763` bytes,
+  SHA-256 `bf13d2149c7784aeabc5575262251fde5a26bec741a9fd05558a4afe72326ae8`)
+- **License:** `package.json` declares `MIT`; bundled `LICENSE` file text is BSD 3-Clause License (permissive).
+- **License summary:** Copyright (c) 2021 The Fastify Team; Copyright (c) 2011-2021 Gary Court.
+  Redistribution and use in source and binary forms permitted with copyright notice, conditions, and disclaimer.
+  Note: upstream switched `package.json` license field from `MIT` to `BSD-3-Clause` in `3.0.3`.
+
+## 18. fast-deep-equal (MIT License)
+
+- **Repository:** https://github.com/epoberezkin/fast-deep-equal
+- **Source tarball:** `https://registry.npmjs.org/fast-deep-equal/-/fast-deep-equal-3.1.5.tgz` (`3545` bytes,
+  SHA-256 `5fdbf421ff43044594c3760aec11d09a9d255da5a815097aa842109b2418dbf9`)
+- **Version:** `3.1.5`
+- **Vendored directory:** `src/core/vendor/ajv/node_modules/fast-deep-equal/` (3 files, total `3960` bytes:
+  `index.js`, `package.json`, `LICENSE`)
+- **License file:** `src/core/vendor/ajv/node_modules/fast-deep-equal/LICENSE` (`1074` bytes,
+  SHA-256 `7bf9b2de73a6b356761c948d0e9eeb4be6c1270bd04c79cd489c1e400ffdfc1a`)
+- **License:** MIT License
+- **License summary:** MIT License — Copyright (c) 2017 Evgeny Poberezkin.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.
+
+## 19. require-from-string (MIT License)
+
+- **Repository:** https://github.com/floatdrop/require-from-string
+- **Source tarball:** `https://registry.npmjs.org/require-from-string/-/require-from-string-2.0.2.tgz` (`1816` bytes,
+  SHA-256 `cb694a4965908f7775a0c757f00cf4e624d193cd71d77988fbcca0f597b88d82`)
+- **Version:** `2.0.2`
+- **Vendored directory:** `src/core/vendor/ajv/node_modules/require-from-string/` (3 files, total `2505` bytes:
+  `index.js`, `package.json`, `license`)
+- **License file:** `src/core/vendor/ajv/node_modules/require-from-string/license` (`1128` bytes,
+  SHA-256 `6ee0feb1f6ef996ff5a68600f8cf98909cf412d39ef3cdceaefd87d636fa1b7f`)
+- **License:** MIT License
+- **License summary:** MIT License — Copyright (c) Vsevolod Strukchinsky.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.
+
+## 20. json-schema-traverse (MIT License)
+
+- **Repository:** https://github.com/epoberezkin/json-schema-traverse
+- **Source tarball:** `https://registry.npmjs.org/json-schema-traverse/-/json-schema-traverse-1.1.0.tgz` (`3416` bytes,
+  SHA-256 `204dfb9ac181923145ca929758cb5160bec3020ee9ac4cefd38b97dc21221a21`)
+- **Version:** `1.1.0`
+- **Vendored directory:** `src/core/vendor/ajv/node_modules/json-schema-traverse/` (3 files, total `4667` bytes:
+  `index.js`, `package.json`, `LICENSE`)
+- **License file:** `src/core/vendor/ajv/node_modules/json-schema-traverse/LICENSE` (`1074` bytes,
+  SHA-256 `7bf9b2de73a6b356761c948d0e9eeb4be6c1270bd04c79cd489c1e400ffdfc1a`)
+- **License:** MIT License
+- **License summary:** MIT License — Copyright (c) 2017 Evgeny Poberezkin.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.

@@ -6,6 +6,7 @@
 //     nonbinary_gamelets, txt_dispatcher, guardrails_pacing).
 //   - Custom user plugins registered dynamically with typed parameters, commands & hook listeners.
 //   - Strict hook execution order & per-plugin enable/disable without breaking other plugins.
+import { validateWithSchema } from './schema_validate.mjs';
 
 export const PLUGIN_HOOKS = Object.freeze([
   'onTick', 'onTurnBefore', 'onTurnAfter', 'onIcebergEmerge', 'onBundleExecute', 'onRenderFrame', 'onAudioEvent',
@@ -123,6 +124,15 @@ export function ensurePluginRegistry(state) {
 export function registerCustomPlugin(registry, def = {}) {
   const id = String(def.id || '').trim().replace(/[^a-z0-9_]/gi, '_');
   if (!id) return { ok: false, code: 'EMPTY_PLUGIN_ID' };
+  const schemaRes = validateWithSchema('plugin_manifest', def);
+  if (!schemaRes.ok) {
+    return {
+      ok: false,
+      code: schemaRes.code,
+      errors: schemaRes.errors,
+      summary: schemaRes.summary,
+    };
+  }
   const name = String(def.name || id).trim().slice(0, 48);
   const category = String(def.category || '自定义扩展').trim().slice(0, 24);
   const hooks = Array.isArray(def.hooks) ? def.hooks.filter((h) => PLUGIN_HOOKS.includes(h)) : [];

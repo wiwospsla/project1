@@ -10,6 +10,7 @@ import {
   validateArchiveRelPath,
   findSecretKeysInObject,
 } from './full_backup.mjs';
+import { validateWithSchema } from './schema_validate.mjs';
 
 export const PACK_MANIFEST_SCHEMA = 'p1.pack_manifest.v1';
 export const PACK_VERSION = 1;
@@ -557,6 +558,17 @@ export function validatePackManifest(manifest, { expectedKind } = {}) {
       code: 'SECRET_DETECTED',
       error: `manifest 检测到疑似凭证 (${secretHits.map((h) => h.path).slice(0, 3).join(', ')})。`,
       secretHits,
+    };
+  }
+  const schemaRes = validateWithSchema('pack', manifest);
+  if (!schemaRes.ok) {
+    return {
+      ok: false,
+      code: 'INVALID_MANIFEST',
+      schemaCode: schemaRes.code,
+      errors: schemaRes.errors,
+      summary: schemaRes.summary,
+      error: schemaRes.summary || 'manifest schema 校验失败。',
     };
   }
   return { ok: true };
