@@ -5,7 +5,7 @@ import { recordHistoryStep, normalizeHistory } from '../../core/sharded_history.
 import { createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { createRpWorldState } from '../../core/rp_engine.mjs';
 import { lifeAction, lifeWorld, lifeSnapshot, waitingFor, searchLifeTimeline } from '../../core/life.mjs';
-import { syncStudioStateMemories } from '../../infrastructure/memory_store_sqlite.mjs';
+import { getLastRequestActivityAt, syncStudioStateMemories } from '../../infrastructure/memory_store_sqlite.mjs';
 import { createDefaultOcGraph, OC_MIND_MODULE_VERSION } from '../../core/oc_mind_engine.mjs';
 import { STORY_PROCESS_MODULE_VERSION, STORY_PROVIDER_ID } from '../../core/story_process.mjs';
 import { ensurePluginRegistry, togglePluginEnabled } from '../../core/plugin_host.mjs';
@@ -98,9 +98,35 @@ export function simulateLife(ctx,studio,player,body) {
   return lifeAction(lifeWorld(studio,effectivePlayer),body,{rp:effectivePlayer,sim,ocGraph,ocProviderState:ocState});
 }
 
-export function createLifeController(ctx, testInterval) {
+export const DEFAULT_LIFE_IDLE_WINDOW_MS = 0;
+
+export function createLifeController(ctx, testInterval, options = {}) {
   const { getKv, setKv, sendJson, readBody } = ctx;
-  let timer, stopped = false, busy = 0, fault = '';
+  const nowFn = typeof options.nowFn === 'function' ? options.nowFn : Date.now;
+  const lastActivityFn = typeof options.lastActivityFn === 'function'
+    ? options.lastActivityFn
+    : getLastRequestActivityAt;
+  const idleWindowMs = Number.isFinite(options.idleWindowMs) && options.idleWindowMs >= 0
+    ? Math.trunc(options.idleWindowMs)
+    : DEFAULT_LIFE_IDLE_WINDOW_MS;
+  const setTimeoutFn = typeof options.setTimeoutFn === 'function' ? options.setTimeoutFn : setTimeout;
+  const clearTimeoutFn = typeof options.clearTimeoutFn === 'function' ? options.clearTimeoutFn : clearTimeout;
+  let timer, stopped = false, busy = 0, fault = '', skippedForActivity = 0;
+  function isRequestActive() {
+    if (idleWindowMs <= 0) return false;
+    const last = Number(lastActivityFn() ?? 0);
+    if (!Number.isFinite(last) || last <= 0) return false;
+    return nowFn() - last < idleWindowMs;
+  }
+  function getStats() {
+    return {
+      skippedForActivity,
+      idleWindowMs,
+      busy,
+      stopped,
+      fault,
+    };
+  }
   const config = () => getKv('life_clock') || { enabled:false, intervalMs:30000 };
   const raw = () => getKv('unified_studio_state') || createEmptyStudioState();
   const rp = () => getKv('rp_mainline_state') || createRpWorldState();
@@ -140,6 +166,7 @@ export function createLifeController(ctx, testInterval) {
       providerDetails: mergedProviderDetails,
       ...config(),
       fault,
+      skippedForActivity,
       projectId:getKv('rp_projects_index')?.activeId || 'default',
     };
     if (actorFilter && (q || branch || witness)) {
@@ -213,22 +240,30 @@ export function createLifeController(ctx, testInterval) {
     return receipt ? { ok: true, replayed: false, receipt } : { ok: true };
   }
   function schedule() {
-    clearTimeout(timer);
+    clearTimeoutFn(timer);
     if (stopped || !config().enabled) return;
-    timer = setTimeout(() => {
+    timer = setTimeoutFn(() => {
       try {
-        if (!busy && !waitingFor(raw())) perform({op:'step'});
+        // Background life simulation yields during active HTTP requests so its synchronous
+        // transaction write of unified_studio_state (required for state/history/memory atomicity)
+        // never blocks health/interactive endpoints with multi-hundred-ms I/O + serialization.
+        if (isRequestActive()) {
+          skippedForActivity += 1;
+        } else if (!busy && !waitingFor(raw())) {
+          perform({op:'step'});
+        }
         schedule();
       } catch (error) {
         fault = '心跳出错，已暂停';
         ctx.diag.record({level:'error',scope:'life',code:'LIFE_STEP_FAILED',message:String(error.message).slice(0,120)});
       }
     }, testInterval || config().intervalMs);
-    timer.unref();
+    timer?.unref?.();
   }
   return {
     start:schedule,
-    stop() { stopped = true; clearTimeout(timer); },
+    stop() { stopped = true; clearTimeoutFn(timer); },
+    getStats,
     async duringTurn(fn) { busy++; try { return await fn(); } finally { busy--; } },
     async handle(method,request,response) {
       let urlObj = null;

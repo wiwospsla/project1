@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { isShardHeader, joinShards, shardKeyFor } from '../src/core/kv_shard.mjs';
+import { readKvJsonForAnyKey } from '../src/infrastructure/kv_parts_store.mjs';
 import { lifeWorld, mergeTimelineEntries } from '../src/core/life.mjs';
 import { createRpWorldState } from '../src/core/rp_engine.mjs';
 import { createEmptyStudioState } from '../src/core/unified_studio_store.mjs';
@@ -89,24 +89,8 @@ export function percentile(values, p) {
 }
 
 function readKvReassembled(db, key) {
-  const selectKv = db.prepare('SELECT value FROM rp_kv WHERE key = ?');
-  const row = selectKv.get(key);
-  if (!row || typeof row.value !== 'string') return null;
-  const parsed = JSON.parse(row.value);
-  if (!isShardHeader(parsed)) return parsed;
-  const chunks = [];
-  for (let i = 0; i < parsed.count; i += 1) {
-    const part = selectKv.get(shardKeyFor(key, i));
-    if (!part || typeof part.value !== 'string') {
-      throw new Error(`KV shard missing: ${key}#shard:${i}`);
-    }
-    chunks.push(part.value);
-  }
-  const joined = joinShards(parsed, chunks);
-  if (!joined.ok) {
-    throw new Error(`KV shard corrupt: ${key} (${joined.code})`);
-  }
-  return JSON.parse(joined.rawJson);
+  const res = readKvJsonForAnyKey(db, key);
+  return res.hit ? res.value : null;
 }
 
 function dedupeKeyForEntry(actorId, entry) {

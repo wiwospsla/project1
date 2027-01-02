@@ -10,7 +10,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { parentPort } from 'node:worker_threads';
-import { isShardHeader, joinShards, shardKeyFor } from '../core/kv_shard.mjs';
+import { isShardHeader } from '../core/kv_shard.mjs';
+import { readKvJsonForAnyKey, readKvPartsFingerprint } from './kv_parts_store.mjs';
 import { canViewEntry, lifeWorld, mergeTimelineEntries } from '../core/life.mjs';
 import { createMemoryIndex, queryMemoryIndex } from '../core/memory_index.mjs';
 import { createRpWorldState } from '../core/rp_engine.mjs';
@@ -97,43 +98,26 @@ function readKvRowRaw(selectKv, key) {
   return row && typeof row.value === 'string' ? row.value : null;
 }
 
-function parseKvFromStmt(selectKv, key, fallback) {
+function readKvHeaderFingerprint(db, selectKv, key) {
   const raw = readKvRowRaw(selectKv, key);
-  if (raw === null) return fallback;
-  const parsed = JSON.parse(raw);
-  if (!isShardHeader(parsed)) return parsed;
-  const chunks = [];
-  for (let i = 0; i < parsed.count; i += 1) {
-    const partRaw = readKvRowRaw(selectKv, shardKeyFor(key, i));
-    if (partRaw === null) {
-      throw Object.assign(new Error(`KV shard missing: ${key}#shard:${i}`), { code: 'KV_SHARD_CORRUPT' });
+  if (raw !== null) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (isShardHeader(parsed)) return `shard:${parsed.count}:${parsed.bytes}:${parsed.hash}`;
+    } catch {
+      // fall through to raw hash
     }
-    chunks.push(partRaw);
+    return `raw:${createHash('sha256').update(raw, 'utf8').digest('hex')}`;
   }
-  const joined = joinShards(parsed, chunks);
-  if (!joined.ok) {
-    throw Object.assign(new Error(`KV shard corrupt: ${key} (${joined.code})`), { code: joined.code || 'KV_SHARD_CORRUPT' });
-  }
-  return JSON.parse(joined.rawJson);
+  const partsFp = readKvPartsFingerprint(db, key);
+  return partsFp !== null ? partsFp : '<null>';
 }
 
-function readKvHeaderFingerprint(selectKv, key) {
-  const raw = readKvRowRaw(selectKv, key);
-  if (raw === null) return '<null>';
-  try {
-    const parsed = JSON.parse(raw);
-    if (isShardHeader(parsed)) return `shard:${parsed.count}:${parsed.bytes}:${parsed.hash}`;
-  } catch {
-    // fall through to raw hash
-  }
-  return `raw:${createHash('sha256').update(raw, 'utf8').digest('hex')}`;
-}
-
-function computeRawKvFingerprint(selectKv, keys) {
+function computeRawKvFingerprint(db, selectKv, keys) {
   const parts = [];
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i];
-    parts.push(`${key}=${readKvHeaderFingerprint(selectKv, key)}`);
+    parts.push(`${key}=${readKvHeaderFingerprint(db, selectKv, key)}`);
   }
   return parts.join('\n');
 }
@@ -142,15 +126,17 @@ function loadEntriesFromDb(dbPath, { actorId = '', viewer = 'self', presetOverri
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const selectKv = db.prepare('SELECT value FROM rp_kv WHERE key = ?');
-    const fingerprint = computeRawKvFingerprint(selectKv, ['rp_mainline_state', 'unified_studio_state']);
+    const fingerprint = computeRawKvFingerprint(db, selectKv, ['rp_mainline_state', 'unified_studio_state']);
     const snapshotKey = `${dbPath}|${fingerprint}`;
     let snapshot = lruGet(dbSnapshotCache, snapshotKey);
     if (snapshot) {
       cacheStats.dbSnapshotHits += 1;
     } else {
-      const rp = parseKvFromStmt(selectKv, 'rp_mainline_state', null) || createRpWorldState();
+      const rpHit = readKvJsonForAnyKey(db, 'rp_mainline_state');
+      const rp = rpHit.hit ? (rpHit.value || createRpWorldState()) : createRpWorldState();
       const preset = presetOverride || rp.preset || 'windblume';
-      const st = parseKvFromStmt(selectKv, 'unified_studio_state', null) || createEmptyStudioState();
+      const stHit = readKvJsonForAnyKey(db, 'unified_studio_state');
+      const st = stHit.hit ? (stHit.value || createEmptyStudioState()) : createEmptyStudioState();
       const world = lifeWorld(st, rp);
       const actors = Object.values(world.actors || {}).filter((a) => a && a.id);
       const byActorId = new Map();

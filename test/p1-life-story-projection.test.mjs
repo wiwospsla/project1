@@ -20,6 +20,7 @@ import {
 import { createEmptyStudioState } from '../src/core/unified_studio_store.mjs';
 import { createActorCard, createSceneCard } from '../src/core/entity_cards.mjs';
 import { createMondstadtRpgServer } from '../src/ui/mondstadt_rpg_server.mjs';
+import { createKvPartsStore, readKvJsonForAnyKey } from '../src/infrastructure/kv_parts_store.mjs';
 
 function makeTempEnv() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'p1-life-story-proj-'));
@@ -716,14 +717,18 @@ test(
     // Directly remove that event from disposable temp SQLite kv table (never touching 53292-53295)
     const rawDb = new DatabaseSync(env.dbPath);
     try {
-      const row = rawDb.prepare('SELECT value FROM rp_kv WHERE key = ?').get('unified_studio_state');
-      assert.ok(row?.value);
-      const st = JSON.parse(row.value);
+      const found = readKvJsonForAnyKey(rawDb, 'unified_studio_state');
+      assert.ok(found.hit && found.value);
+      const st = found.value;
       const target = st.actors[actorId];
       target.life.timeline = (target.life.timeline || []).filter((e) => e.id !== pubEvRemove.id);
       target.life.timelineArchive = (target.life.timelineArchive || []).filter((e) => e.id !== pubEvRemove.id);
       target.life.log = (target.life.log || []).filter((e) => e.id !== pubEvRemove.id && !String(e.text || '').includes('待删除的临时路标'));
-      rawDb.prepare('UPDATE rp_kv SET value = ? WHERE key = ?').run(JSON.stringify(st), 'unified_studio_state');
+      createKvPartsStore(rawDb).write('unified_studio_state', st, {
+        selectKv: rawDb.prepare('SELECT value FROM rp_kv WHERE key = ?'),
+        selectKvShardKeys: rawDb.prepare('SELECT key FROM rp_kv WHERE key >= ? AND key < ?'),
+        deleteKv: rawDb.prepare('DELETE FROM rp_kv WHERE key = ?'),
+      });
     } finally {
       rawDb.close();
     }

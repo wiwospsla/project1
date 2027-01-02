@@ -9,6 +9,7 @@ import {
 import { basename, dirname, join, resolve } from 'node:path';
 import { backupSqlite, checkpointSqlite, verifySqliteBackup } from './sqlite_ops.mjs';
 import { safeResolveAssetPath } from './security_guards.mjs';
+import { KV_PARTS_TABLE, listKvPartsKeys, readKvJsonForAnyKey } from './kv_parts_store.mjs';
 import { recoverJobsOnBoot } from '../core/production_assistant.mjs';
 import {
   FULL_BACKUP_LIMITS,
@@ -59,8 +60,10 @@ function inspectSqliteContent(sqlitePath) {
   try {
     const tables = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
     const hasKv = tables.includes('rp_kv');
+    const hasKvParts = tables.includes(KV_PARTS_TABLE);
     const hasAssets = tables.includes('uploaded_assets');
     const hasParked = tables.includes('project_runtime_v1');
+    const hasParkedParts = tables.includes('project_runtime_parts_v1');
 
     const kvMap = new Map();
     const rawKvEntries = [];
@@ -74,11 +77,36 @@ function inspectSqliteContent(sqlitePath) {
         }
       }
     }
+    const kvPartsRawEntries = [];
+    if (hasKvParts) {
+      for (const pk of listKvPartsKeys(conn)) {
+        if (!kvMap.has(pk)) {
+          try {
+            const res = readKvJsonForAnyKey(conn, pk);
+            kvMap.set(pk, res.hit ? res.value : null);
+          } catch {
+            kvMap.set(pk, null);
+          }
+        }
+      }
+      for (const row of conn.prepare(`SELECT key, part, value FROM ${KV_PARTS_TABLE}`).all()) {
+        kvPartsRawEntries.push([`${KV_PARTS_TABLE}:${row.key}:${row.part}`, row.value]);
+      }
+    }
     const parkedRawKvEntries = hasParked
       ? conn.prepare('SELECT project, key, value FROM project_runtime_v1').all()
         .map((row) => [`project_runtime_v1:${row.project}:${row.key}`, row.value])
       : [];
-    const secretHits = scanSqliteKvForSecrets([...rawKvEntries, ...parkedRawKvEntries]);
+    const parkedPartsRawEntries = hasParkedParts
+      ? conn.prepare('SELECT project, key, part, value FROM project_runtime_parts_v1').all()
+        .map((row) => [`project_runtime_parts_v1:${row.project}:${row.key}:${row.part}`, row.value])
+      : [];
+    const secretHits = scanSqliteKvForSecrets([
+      ...rawKvEntries,
+      ...kvPartsRawEntries,
+      ...parkedRawKvEntries,
+      ...parkedPartsRawEntries,
+    ]);
 
     const assetRows = hasAssets
       ? conn.prepare(
@@ -87,9 +115,17 @@ function inspectSqliteContent(sqlitePath) {
       ).all()
       : [];
 
-    const parkedProjects = hasParked
-      ? conn.prepare('SELECT DISTINCT project FROM project_runtime_v1 ORDER BY project').all().map((r) => r.project)
-      : [];
+    const parkedProjectSet = new Set(
+      hasParked
+        ? conn.prepare('SELECT DISTINCT project FROM project_runtime_v1 ORDER BY project').all().map((r) => r.project)
+        : [],
+    );
+    if (hasParkedParts) {
+      for (const r of conn.prepare('SELECT DISTINCT project FROM project_runtime_parts_v1 ORDER BY project').all()) {
+        parkedProjectSet.add(r.project);
+      }
+    }
+    const parkedProjects = [...parkedProjectSet].sort();
 
     const projectsIndex = kvMap.get('rp_projects_index');
     const activeProjectId = typeof projectsIndex?.activeId === 'string' && projectsIndex.activeId
@@ -132,14 +168,26 @@ function inspectSqliteContent(sqlitePath) {
     }
 
     let parkedMediaRefs = [];
-    if (hasParked) {
+    if (hasParked || hasParkedParts) {
       const refSet = new Set();
-      const rows = conn.prepare(
-        "SELECT value FROM project_runtime_v1 WHERE instr(value, '/assets/') > 0 OR instr(value, 'asset_') > 0",
-      ).all();
-      for (const r of rows) {
-        for (const m of String(r.value || '').matchAll(/\/assets\/[\w.-]+|asset_[a-f0-9]+/g)) {
-          refSet.add(m[0]);
+      if (hasParked) {
+        const rows = conn.prepare(
+          "SELECT value FROM project_runtime_v1 WHERE instr(value, '/assets/') > 0 OR instr(value, 'asset_') > 0",
+        ).all();
+        for (const r of rows) {
+          for (const m of String(r.value || '').matchAll(/\/assets\/[\w.-]+|asset_[a-f0-9]+/g)) {
+            refSet.add(m[0]);
+          }
+        }
+      }
+      if (hasParkedParts) {
+        const rows = conn.prepare(
+          "SELECT value FROM project_runtime_parts_v1 WHERE instr(value, '/assets/') > 0 OR instr(value, 'asset_') > 0",
+        ).all();
+        for (const r of rows) {
+          for (const m of String(r.value || '').matchAll(/\/assets\/[\w.-]+|asset_[a-f0-9]+/g)) {
+            refSet.add(m[0]);
+          }
         }
       }
       parkedMediaRefs = [...refSet];

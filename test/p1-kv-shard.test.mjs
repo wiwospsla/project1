@@ -15,7 +15,7 @@ import {
   shardKeyPrefix,
 } from '../src/core/kv_shard.mjs';
 import { createMondstadtRpgServer } from '../src/ui/mondstadt_rpg_server.mjs';
-import { createEmptyStudioState } from '../src/core/unified_studio_store.mjs';
+import { createDefaultOcGraph } from '../src/core/oc_mind_engine.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const LINE_SPLIT = new RegExp('\\r?\\n');
@@ -33,25 +33,22 @@ async function postJson(url, body) {
   return { status: res.status, json: await res.json() };
 }
 
-function makeLargeStudioActors(baseActor, perActorRepeat = 12000) {
+function makeLargeOcGraph(baseGraph, repeat = 12000) {
+  const graph = structuredClone(baseGraph);
   const ids = ['jean', 'amber', 'venti', 'flora', 'demo_actor_clock', 'diluc', 'kaeya'];
-  const actors = {};
-  for (const id of ids) {
-    actors[id] = {
-      ...structuredClone(baseActor),
-      id,
-      name: `角色_${id}_风花🌸`,
-      life: {
-        log: `日常记录_${id}_风花节✨🎭`.repeat(perActorRepeat),
-        tags: ['蒙德', '风花', '🌿'],
-      },
-      dynamics: {
-        ...structuredClone(baseActor.dynamics),
-        note: `动力_${id}_🔥`.repeat(200),
-      },
-    };
-  }
-  return actors;
+  graph.nodes = ids.map((id, i) => ({
+    ...structuredClone(baseGraph.nodes[i % baseGraph.nodes.length]),
+    id: `oc_${id}`,
+    label: `角色_${id}_风花🌸`,
+    kind: 'oc',
+    defense: `防御_${id}_🌿`.repeat(200),
+    biography: [{
+      t: i,
+      event: `日常记录_${id}_风花节✨🎭`.repeat(repeat),
+      scar: `印记_${id}_🔥`,
+    }],
+  }));
+  return graph;
 }
 
 test('pure kv_shard: small JSON stays single unsharded row', () => {
@@ -185,15 +182,13 @@ test('server integration: sharded write, legacy read fallback, orphan cleanup, a
     let { port } = await server.start(0);
     let base = `http://127.0.0.1:${port}`;
 
-    // 1. Seed a legacy unsharded >2MB unified_studio_state directly in SQLite.
-    const baseState = createEmptyStudioState();
-    const baseActor = baseState.actors[baseState.activeActorId];
-    const largeActors = makeLargeStudioActors(baseActor, 12000);
+    // 1. Seed a legacy unsharded >2MB oc_mind_graph_state (non-parts-eligible) directly in SQLite.
+    const shardTargetKey = 'oc_mind_graph_state';
+    const baseGraph = createDefaultOcGraph('windblume');
+    const largeGraph = makeLargeOcGraph(baseGraph, 12000);
     const legacyState = {
-      ...baseState,
-      activeActorId: 'jean',
-      actors: largeActors,
-      switches: { tested: true },
+      ...largeGraph,
+      tick: 7,
     };
     const legacyRaw = JSON.stringify(legacyState);
     assert.ok(Buffer.byteLength(legacyRaw, 'utf8') > 2 * 1024 * 1024, 'legacy payload must be >2MB');
@@ -202,25 +197,25 @@ test('server integration: sharded write, legacy read fallback, orphan cleanup, a
     try {
       seedDb.prepare(
         'INSERT INTO rp_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-      ).run('unified_studio_state', legacyRaw);
+      ).run(shardTargetKey, legacyRaw);
     } finally {
       seedDb.close();
     }
 
     // 2. Legacy unsharded >2MB row must still be readable cleanly through server API.
-    const readRes = await fetch(`${base}/api/studio/state`);
+    const readRes = await fetch(`${base}/api/oc-sim/state`);
     assert.equal(readRes.status, 200);
     const readJson = await readRes.json();
     assert.equal(readJson.ok, true);
-    assert.equal(readJson.actors.length, 7);
-    assert.equal(readJson.actors.find((a) => a.id === 'jean')?.name, largeActors.jean.name);
-    assert.equal(readJson.switches.tested, true);
+    assert.equal(readJson.graph.nodes.length, 7);
+    assert.equal(readJson.graph.nodes.find((n) => n.id === 'oc_jean')?.label, largeGraph.nodes[0].label);
+    assert.equal(readJson.graph.tick, 7);
 
-    // 3. Mutate state via server API so setKv rewrites unified_studio_state using sharding.
-    const actRes = await postJson(`${base}/api/studio/action`, {
-      op: 'toggle_switch',
-      key: 'sharded_ok',
-      value: true,
+    // 3. Mutate state via server API so setKv rewrites oc_mind_graph_state using sharding.
+    const actRes = await postJson(`${base}/api/oc-sim/propagate`, {
+      sourceId: 'oc_jean',
+      impulse: 12,
+      apply: true,
     });
     assert.equal(actRes.status, 200);
     assert.equal(actRes.json.ok, true);
@@ -230,16 +225,16 @@ test('server integration: sharded write, legacy read fallback, orphan cleanup, a
     let firstShardCount = 0;
     try {
       const rows = checkDb.prepare(
-        "SELECT key, value FROM rp_kv WHERE key = 'unified_studio_state' OR key LIKE 'unified_studio_state#shard:%'",
+        "SELECT key, value FROM rp_kv WHERE key = 'oc_mind_graph_state' OR key LIKE 'oc_mind_graph_state#shard:%'",
       ).all();
-      const headerRow = rows.find((r) => r.key === 'unified_studio_state');
+      const headerRow = rows.find((r) => r.key === shardTargetKey);
       assert.ok(headerRow, 'header row must exist');
       const header = JSON.parse(headerRow.value);
       assert.equal(isShardHeader(header), true);
       firstShardCount = header.count;
       assert.ok(firstShardCount >= 8, `expected multiple shards, got ${firstShardCount}`);
 
-      const shardRows = rows.filter((r) => r.key.startsWith('unified_studio_state#shard:'));
+      const shardRows = rows.filter((r) => r.key.startsWith(`${shardTargetKey}#shard:`));
       assert.equal(shardRows.length, firstShardCount);
 
       let maxRowBytes = 0;
@@ -249,53 +244,60 @@ test('server integration: sharded write, legacy read fallback, orphan cleanup, a
       }
       assert.ok(maxRowBytes < 1024 * 1024, `max rp_kv row must be <1MB, got ${maxRowBytes}`);
 
-      // Verify exact byte-for-byte reassembly of stored shards matches full original actors + new switch.
+      // Verify exact byte-for-byte reassembly of stored shards matches full original biographies + bumped tick.
       const orderedChunks = [];
       for (let i = 0; i < header.count; i += 1) {
-        orderedChunks.push(rows.find((r) => r.key === shardKeyFor('unified_studio_state', i))?.value);
+        orderedChunks.push(rows.find((r) => r.key === shardKeyFor(shardTargetKey, i))?.value);
       }
       const joined = joinShards(header, orderedChunks);
       assert.equal(joined.ok, true);
       const storedObj = JSON.parse(joined.rawJson);
-      assert.deepEqual(storedObj.actors, legacyState.actors);
-      assert.equal(storedObj.switches.sharded_ok, true);
+      assert.deepEqual(
+        storedObj.nodes.map((n) => ({ id: n.id, label: n.label, defense: n.defense, biography: n.biography })),
+        legacyState.nodes.map((n) => ({ id: n.id, label: n.label, defense: n.defense, biography: n.biography })),
+      );
+      assert.equal(storedObj.tick, 8);
     } finally {
       checkDb.close();
     }
 
-    // 4. Read back via API: must deepEqual original actors projection and updated switch.
-    const afterRes = await (await fetch(`${base}/api/studio/state`)).json();
+    // 4. Read back via API: must deepEqual original node biographies and bumped tick.
+    const afterRes = await (await fetch(`${base}/api/oc-sim/state`)).json();
     assert.equal(afterRes.ok, true);
-    assert.deepEqual(afterRes.actors, readJson.actors);
-    assert.equal(afterRes.switches.sharded_ok, true);
+    assert.deepEqual(
+      afterRes.graph.nodes.map((n) => ({ id: n.id, label: n.label, defense: n.defense, biography: n.biography })),
+      readJson.graph.nodes.map((n) => ({ id: n.id, label: n.label, defense: n.defense, biography: n.biography })),
+    );
+    assert.equal(afterRes.graph.tick, 8);
 
-    // 5. /api/health must NOT report unified_studio_state in kvOversized.
+    // 5. /api/health must NOT report oc_mind_graph_state in kvOversized.
     const health = await (await fetch(`${base}/api/health`)).json();
     assert.equal(health.ok, true);
     const oversizedKeys = (health.db.kvOversized || []).map((x) => x.key);
-    assert.equal(oversizedKeys.includes('unified_studio_state'), false, 'sharded key must not be oversized');
-    assert.ok(warnings.some((w) => w.includes('[KV_SIZE_SHARDED] key=unified_studio_state')));
+    assert.equal(oversizedKeys.includes(shardTargetKey), false, 'sharded key must not be oversized');
+    assert.ok(warnings.some((w) => w.includes(`[KV_SIZE_SHARDED] key=${shardTargetKey}`)));
 
-    // 6. Shrink unified_studio_state via direct legacy-small payload + write: orphans must be deleted.
+    // 6. Shrink oc_mind_graph_state via direct legacy-small payload + write: orphans must be deleted.
     const shrinkDb = new DatabaseSync(dbPath);
     try {
       const smallState = {
-        ...baseState,
-        activeActorId: 'jean',
-        actors: { jean: { ...structuredClone(baseActor), id: 'jean', name: '琴', life: { log: '短' } } },
+        ...baseGraph,
+        tick: 1,
+        nodes: [{ ...structuredClone(baseGraph.nodes[0]), id: 'oc_jean', label: '琴', biography: [] }],
+        edges: [],
       };
       // Trigger orphan cleanup by keeping old shards and writing small state via server action.
       shrinkDb.prepare(
         'INSERT INTO rp_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-      ).run('unified_studio_state', JSON.stringify(smallState));
+      ).run(shardTargetKey, JSON.stringify(smallState));
     } finally {
       shrinkDb.close();
     }
 
-    const shrinkAct = await postJson(`${base}/api/studio/action`, {
-      op: 'toggle_switch',
-      key: 'after_shrink',
-      value: true,
+    const shrinkAct = await postJson(`${base}/api/oc-sim/propagate`, {
+      sourceId: 'oc_jean',
+      impulse: 5,
+      apply: true,
     });
     assert.equal(shrinkAct.status, 200);
     assert.equal(shrinkAct.json.ok, true);
@@ -303,7 +305,7 @@ test('server integration: sharded write, legacy read fallback, orphan cleanup, a
     const orphanDb = new DatabaseSync(dbPath, { readOnly: true });
     try {
       const cnt = orphanDb.prepare(
-        "SELECT count(*) AS n FROM rp_kv WHERE key LIKE 'unified_studio_state#shard:%'",
+        "SELECT count(*) AS n FROM rp_kv WHERE key LIKE 'oc_mind_graph_state#shard:%'",
       ).get().n;
       assert.equal(Number(cnt), 0, `expected 0 orphan shards after shrink, got ${cnt}`);
     } finally {
@@ -322,16 +324,16 @@ test('server integration: sharded write, legacy read fallback, orphan cleanup, a
       });
       reopenDb.prepare(
         'INSERT INTO rp_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-      ).run('unified_studio_state', hdr);
-      reopenDb.prepare('DELETE FROM rp_kv WHERE key LIKE ?').run('unified_studio_state#shard:%');
-      reopenDb.prepare('INSERT INTO rp_kv (key, value) VALUES (?, ?)').run('unified_studio_state#shard:0', 'bad');
+      ).run(shardTargetKey, hdr);
+      reopenDb.prepare('DELETE FROM rp_kv WHERE key LIKE ?').run(`${shardTargetKey}#shard:%`);
+      reopenDb.prepare('INSERT INTO rp_kv (key, value) VALUES (?, ?)').run(`${shardTargetKey}#shard:0`, 'bad');
     } finally {
       reopenDb.close();
     }
 
-    const corruptRes = await fetch(`${base}/api/studio/state`);
+    const corruptRes = await fetch(`${base}/api/oc-sim/state`);
     assert.equal(corruptRes.status, 200);
-    assert.ok(warnings.some((w) => w.includes('[KV_SHARD_CORRUPT] key=unified_studio_state')));
+    assert.ok(warnings.some((w) => w.includes(`[KV_SHARD_CORRUPT] key=${shardTargetKey}`)));
   } finally {
     await server.stop();
     rmSync(dir, { recursive: true, force: true });

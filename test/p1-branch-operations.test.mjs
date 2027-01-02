@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { createMondstadtRpgServer } from '../src/ui/mondstadt_rpg_server.mjs';
+import { createKvPartsStore, readKvJsonForAnyKey } from '../src/infrastructure/kv_parts_store.mjs';
 
 for (const legacyBranch of [false, true]) test(`restore side state across branch, undo and restart (legacy=${legacyBranch})`, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'p1-operations-'));
@@ -42,9 +43,13 @@ for (const legacyBranch of [false, true]) test(`restore side state across branch
     const branchDb = new DatabaseSync(join(dir, 'data/db.sqlite'));
     try {
       const key = 'unified_studio_state';
-      const old = JSON.parse(branchDb.prepare('SELECT value FROM rp_kv WHERE key=?').get(key).value);
+      const old = readKvJsonForAnyKey(branchDb, key).value;
       for (const field of ['festival', 'duel', 'settlement', 'daily']) delete old.auBranches[0].rpBranch.world[field];
-      branchDb.prepare('UPDATE rp_kv SET value=? WHERE key=?').run(JSON.stringify(old), key);
+      createKvPartsStore(branchDb).write(key, old, {
+        selectKv: branchDb.prepare('SELECT value FROM rp_kv WHERE key=?'),
+        selectKvShardKeys: branchDb.prepare('SELECT key FROM rp_kv WHERE key >= ? AND key < ?'),
+        deleteKv: branchDb.prepare('DELETE FROM rp_kv WHERE key=?'),
+      });
     } finally { branchDb.close(); }
   } else {
     for (const key of Object.keys(defaults)) assert.notDeepEqual(start[key], defaults[key], key);
@@ -64,9 +69,13 @@ for (const legacyBranch of [false, true]) test(`restore side state across branch
   assert.deepEqual(await read(), changed);
   const db = new DatabaseSync(join(dir, 'data/db.sqlite'));
   try {
-    const legacy = JSON.parse(db.prepare('SELECT value FROM rp_kv WHERE key=?').get('rp_quicksave_1').value);
+    const legacy = readKvJsonForAnyKey(db, 'rp_quicksave_1').value;
     for (const key of ['festival', 'duel', 'settlement', 'daily']) delete legacy.world[key];
-    db.prepare('UPDATE rp_kv SET value=? WHERE key=?').run(JSON.stringify(legacy), 'rp_quicksave_1');
+    createKvPartsStore(db).write('rp_quicksave_1', legacy, {
+      selectKv: db.prepare('SELECT value FROM rp_kv WHERE key=?'),
+      selectKvShardKeys: db.prepare('SELECT key FROM rp_kv WHERE key >= ? AND key < ?'),
+      deleteKv: db.prepare('DELETE FROM rp_kv WHERE key=?'),
+    });
   } finally { db.close(); }
   await api('/api/rp/load-slot', { slot:1 });
   assert.deepEqual(await read(), defaults);

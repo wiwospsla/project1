@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createMondstadtRpgServer } from '../src/ui/mondstadt_rpg_server.mjs';
+import { createKvPartsStore, readKvJsonForAnyKey } from '../src/infrastructure/kv_parts_store.mjs';
 import {
   FULL_BACKUP_SCHEMA,
   PUBLIC_EXPORT_SCHEMA,
@@ -799,9 +800,9 @@ test(
     const publicEventText = '公开小游戏快照：风花广场众人鼓掌致意。';
     const srcDb = new DatabaseSync(join(srcDir, 'data', 'rp_store.sqlite'));
     try {
-      const studioRow = srcDb.prepare("SELECT value FROM rp_kv WHERE key = 'unified_studio_state'").get();
-      assert.ok(studioRow?.value);
-      const studio = JSON.parse(studioRow.value);
+      const found = readKvJsonForAnyKey(srcDb, 'unified_studio_state');
+      assert.ok(found.hit && found.value);
+      const studio = found.value;
       studio.scenes = studio.scenes || {};
       studio.scenes.sc_pub_m12 = {
         id: 'sc_pub_m12',
@@ -826,7 +827,11 @@ test(
         summary: '风花广场众人鼓掌致意',
         publicText: publicEventText,
       });
-      srcDb.prepare("UPDATE rp_kv SET value = ? WHERE key = 'unified_studio_state'").run(JSON.stringify(studio));
+      createKvPartsStore(srcDb).write('unified_studio_state', studio, {
+        selectKv: srcDb.prepare('SELECT value FROM rp_kv WHERE key = ?'),
+        selectKvShardKeys: srcDb.prepare('SELECT key FROM rp_kv WHERE key >= ? AND key < ?'),
+        deleteKv: srcDb.prepare('DELETE FROM rp_kv WHERE key = ?'),
+      });
     } finally {
       srcDb.close();
     }

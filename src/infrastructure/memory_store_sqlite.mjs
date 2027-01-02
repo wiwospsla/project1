@@ -11,7 +11,7 @@ import { Worker } from 'node:worker_threads';
 import { performance } from 'node:perf_hooks';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isShardHeader, joinShards, shardKeyFor } from '../core/kv_shard.mjs';
+import { readKvJsonForAnyKey } from './kv_parts_store.mjs';
 import { canViewEntry, lifeWorld, mergeTimelineEntries } from '../core/life.mjs';
 import { RRF_K } from '../core/memory_index.mjs';
 import { createRpWorldState } from '../core/rp_engine.mjs';
@@ -1049,24 +1049,8 @@ export function syncOcGraphMemories(db, graph, { wrapTx = false } = {}) {
 }
 
 function readKvFromDb(db, key) {
-  const selectKv = db.prepare('SELECT value FROM rp_kv WHERE key = ?');
-  const row = selectKv.get(key);
-  if (!row || typeof row.value !== 'string') return null;
-  const parsed = JSON.parse(row.value);
-  if (!isShardHeader(parsed)) return parsed;
-  const chunks = [];
-  for (let i = 0; i < parsed.count; i += 1) {
-    const part = selectKv.get(shardKeyFor(key, i));
-    if (!part || typeof part.value !== 'string') {
-      throw Object.assign(new Error(`KV shard missing: ${key}#shard:${i}`), { code: 'KV_SHARD_CORRUPT' });
-    }
-    chunks.push(part.value);
-  }
-  const joined = joinShards(parsed, chunks);
-  if (!joined.ok) {
-    throw Object.assign(new Error(`KV shard corrupt: ${key} (${joined.code})`), { code: joined.code || 'KV_SHARD_CORRUPT' });
-  }
-  return JSON.parse(joined.rawJson);
+  const res = readKvJsonForAnyKey(db, key);
+  return res.hit ? res.value : null;
 }
 
 function collectAllMemoryRowsFromKv(db) {

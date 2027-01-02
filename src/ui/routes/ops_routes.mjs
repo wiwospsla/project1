@@ -232,11 +232,22 @@ function listImportedFiles(rootDir, importId) {
 // Ops/health routes. ctx: { db, backupDir, fullBackupStore, diag, healthReport, sendJson, readBody }.
 // Returns true when the request was handled, false so the caller can continue routing.
 export async function handleOpsRoute({ method, pathname, request, response, ctx }) {
-  const { db, backupDir, fullBackupStore, diag, healthReport, sendJson, readBody, getKv } = ctx;
+  const { db, backupDir, fullBackupStore, diag, healthReport, deepHealthReport, sendJson, readBody, getKv } = ctx;
 
   if (method === 'GET' && pathname === '/api/health') {
     markRequestActivity();
     sendJson(response, 200, healthReport());
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/health/deep') {
+    markRequestActivity();
+    const params = new URL(request.url, 'http://127.0.0.1').searchParams;
+    const triggerIntegrity = params.get('refresh') === '1' || params.get('trigger') === '1';
+    const report = typeof deepHealthReport === 'function'
+      ? deepHealthReport({ triggerIntegrity })
+      : healthReport();
+    sendJson(response, 200, report);
     return true;
   }
 

@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createMondstadtRpgServer} from '../src/ui/mondstadt_rpg_server.mjs';
 import {makeBoard} from '../src/core/direction.mjs';
+import {createKvPartsStore,readKvJsonForAnyKey} from '../src/infrastructure/kv_parts_store.mjs';
 
 test('work copies keep independent revisions and images across restart and project changes',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'p1-work-copy-'));
@@ -186,13 +187,16 @@ test(
   const {DatabaseSync}=await import('node:sqlite');
   const db=new DatabaseSync(options.dbPath);
   try{
-    const row=db.prepare('SELECT value FROM rp_kv WHERE key=?').get('unified_studio_state');
-    const studioObj=JSON.parse(row.value);
+    const studioObj=readKvJsonForAnyKey(db,'unified_studio_state').value;
     delete studioObj.gameletEvents;
     for(const actor of Object.values(studioObj.actors||{})){
       if(actor?.life) delete actor.life.gameletResult;
     }
-    db.prepare('UPDATE rp_kv SET value=? WHERE key=?').run(JSON.stringify(studioObj),'unified_studio_state');
+    createKvPartsStore(db).write('unified_studio_state',studioObj,{
+      selectKv:db.prepare('SELECT value FROM rp_kv WHERE key=?'),
+      selectKvShardKeys:db.prepare('SELECT key FROM rp_kv WHERE key >= ? AND key < ?'),
+      deleteKv:db.prepare('DELETE FROM rp_kv WHERE key=?'),
+    });
   }finally{db.close();}
 
   // Verify the source really is gone for a NEW commandId

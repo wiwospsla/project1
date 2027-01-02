@@ -53,10 +53,12 @@ import { DSMP_NPCS } from '../core/presets.mjs';
 import { createGearState } from '../core/gear_bus.mjs';
 import { createDefaultOcGraph } from '../core/oc_mind_engine.mjs';
 import { createDiagnostics } from '../infrastructure/diagnostics.mjs';
-import { checkpointSqlite, listSqliteBackups, maybeAutoCheckpoint } from '../infrastructure/sqlite_ops.mjs';
+import { checkpointSqlite, maybeAutoCheckpoint } from '../infrastructure/sqlite_ops.mjs';
 import { createIntegrityCheckScheduler } from '../infrastructure/sqlite_integrity_worker.mjs';
 import { createKvRawCache, readKvWithCache, writeKvWithGuard,
   createPostBackfillCheckpointScheduler } from '../infrastructure/kv_wal_guard.mjs';
+import { createKvPartsStore, isPartsEligibleKey } from '../infrastructure/kv_parts_store.mjs';
+import { createHealthService } from '../infrastructure/health_service.mjs';
 import { createKvWriteScheduler } from '../infrastructure/kv_write_scheduler.mjs';
 import { createFullBackupStore } from '../infrastructure/full_backup_store.mjs';
 import {
@@ -310,7 +312,8 @@ export function createMondstadtRpgServer({
     ON CONFLICT(key) DO UPDATE SET value = excluded.value
   `);
   const kvRawCache = createKvRawCache();
-  const invalidateKvCache = (key) => kvRawCache.invalidate(key);
+  const kvPartsStore = createKvPartsStore(db);
+  const invalidateKvCache = (key) => { kvRawCache.invalidate(key); kvPartsStore.invalidate(key); };
   const insertAsset = db.prepare(`
     INSERT INTO uploaded_assets (asset_id, slot, filename, mime, path, created_at)
     VALUES (?, ?, ?, ?, ?, ?)
@@ -326,6 +329,7 @@ export function createMondstadtRpgServer({
   function getKv(key, fallback) {
     const p = kvWriteScheduler.getPending(key);
     if (p.hit) return p.value;
+    if (isPartsEligibleKey(key)) return kvPartsStore.read(key, fallback, { selectKv, onWarn: walLogWarn });
     return readKvWithCache({ key, fallback, selectKv, isShardHeader, shardKeyFor, joinShards,
       cache: kvRawCache, onWarn: walLogWarn });
   }
@@ -338,13 +342,16 @@ export function createMondstadtRpgServer({
   const integrityQc = createIntegrityCheckScheduler({ db, dbPath, options: healthCheckOptions });
   function persistKvNow(key, obj, rawJson) {
     const safeKey = String(key);
-    const { bytes, isSharded, shardCount, maxRowBytes, wrote } = writeKvWithGuard({
+    const pRes = isPartsEligibleKey(safeKey) && obj && typeof obj === 'object' && !Array.isArray(obj)
+      ? kvPartsStore.write(safeKey, obj, { selectKv, selectKvShardKeys, selectKvShardRows, deleteKv, onWarn: walLogWarn })
+      : null;
+    const { bytes, isSharded, shardCount, maxRowBytes, wrote } = pRes?.handled ? pRes : writeKvWithGuard({
       key, raw: rawJson ?? JSON.stringify(obj), selectKv, selectKvShardRows, selectKvShardKeys, upsertKv, deleteKv,
       shardKeyPrefix, shardValue, thresholdBytes: KV_SHARD_THRESHOLD_BYTES,
       chunkBytes: KV_SHARD_CHUNK_BYTES, cache: kvRawCache,
     });
     if (wrote) walWritesSinceCheckpoint += 1;
-    if (isSharded) walLogWarn(`[KV_SIZE_SHARDED] key=${safeKey} bytes=${bytes} shards=${shardCount}`);
+    if (isSharded && !pRes?.handled) walLogWarn(`[KV_SIZE_SHARDED] key=${safeKey} bytes=${bytes} shards=${shardCount}`);
     if (maxRowBytes > kvWarnBytes) {
       kvOversizedMap.set(key, maxRowBytes);
       walLogWarn(`[KV_SIZE_ALERT] key=${safeKey} bytes=${maxRowBytes} limitBytes=${kvWarnBytes}`);
@@ -586,56 +593,20 @@ export function createMondstadtRpgServer({
   integrityQc.runStartupCheck();
   integrityQc.start();
 
-  function healthReport() {
-    const tables = integrityQc.readTables();
-    const { integrity } = integrityQc.getCached();
-    let walBytes = readWalBytes();
-    if (walBytes > walLimitBytes && !walStopped && dbPath !== ':memory:') {
-      const now = Date.now();
-      if (now - lastWalSuccessAt >= walHealthCooldownMs && now - lastWalHealthAttemptAt >= walHealthCooldownMs) {
-        lastWalHealthAttemptAt = now;
-        runAutoCheckpoint('health_fallback');
-        walBytes = readWalBytes();
-      }
-    }
-    const walOverLimit = checkWalAlert(walBytes, 'health');
-    let version = 'unknown';
-    try {
-      version = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')).version;
-    } catch {
-      // Keep the placeholder version.
-    }
-    const key = String(process.env.P1_LLM_API_KEY || '').trim();
-    const base = String(process.env.P1_LLM_BASE_URL || '').trim();
-    return {
-      ok: integrity === 'ok',
-      version,
-      uptimeSec: Math.round((Date.now() - startedAt) / 1000),
-      nodeVersion: process.version,
-      pid: process.pid,
-      db: {
-        path: dbPath,
-        integrity,
-        walBytes,
-        walOverLimit,
-        tables,
-        walAutocheckpoint: 200,
-        autoCheckpointRan: Boolean(autoCpRes?.ran),
-        kvOversized: [...kvOversizedMap.entries()]
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 5)
-          .map(([k, bytes]) => ({ key: k, bytes })),
-      },
-      llm: { configured: Boolean(key && base), baseUrlPresent: Boolean(base), model: process.env.P1_LLM_MODEL || '' },
-      routes: { safeMode: process.env.P1_SAFE_MODE === '1' },
-      backupsCount: listSqliteBackups(backupDir).length
-    };
-  }
+  const appVersion = getAppVersion();
+  const healthSvc = createHealthService({
+    dbPath, backupDir, walLimitBytes, walHealthCooldownMs, appVersion, startedAt, integrityQc, kvOversizedMap,
+    getAutoCheckpointRan: () => autoCpRes?.ran, getWalStopped: () => walStopped,
+    getLastWalSuccessAt: () => lastWalSuccessAt, runAutoCheckpoint, onWarn: walLogWarn,
+  });
+  healthSvc.start();
+  const healthReport = () => healthSvc.getHotHealth();
+  const deepHealthReport = (opts) => healthSvc.runDeepHealth(opts);
 
   const projectRuntime = createProjectRuntime(db,rpDomains);
   const routeCtx = {
     inactiveReferences:projectRuntime.inactiveReferences, maxBodyBytes: MAX_BODY_BYTES,
-    db, backupDir, fullBackupStore, diag, healthReport, sendJson, readBody, getKv, setKv, transaction, getOcGraph,
+    db, backupDir, fullBackupStore, diag, healthReport, deepHealthReport, sendJson, readBody, getKv, setKv, transaction, getOcGraph,
     withMemorySyncSuppressed(fn) { memorySyncSuppressed = true; try { return fn(); } finally { memorySyncSuppressed = false; } },
     listAssets, assetRoot, allowedSlots, assetExtensions, insertAsset, deleteAssetRow, maxAssetBytes: MAX_ASSET_BYTES,
     getAssetSlots: () => assetSlots,
@@ -1138,6 +1109,7 @@ export function createMondstadtRpgServer({
       memoryBackfill?.cancel();
       const cleanupPromise = memoryBackfill?.wait() || null;
       stopWalTimer();
+      healthSvc.stop();
       integrityQc.stop();
       life.stop();
       stopPromise = new Promise((resolveStop, reject) => {

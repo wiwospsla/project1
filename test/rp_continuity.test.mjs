@@ -7,6 +7,7 @@ import { createMondstadtRpgServer } from '../src/ui/mondstadt_rpg_server.mjs';
 
 import { planOrphanGc } from '../src/core/asset_pipeline.mjs';
 import { DatabaseSync } from 'node:sqlite';
+import { createKvPartsStore, readKvJsonForAnyKey } from '../src/infrastructure/kv_parts_store.mjs';
 
 test('GC protects live and historical sources and frees actual orphans', () => {
   const assets = ['live', 'page', 'common', 'history', 'free'].map(assetId => ({ assetId, url: `/assets/${assetId}.ogg` }));
@@ -85,11 +86,15 @@ test('legacy saves restore preset, retain studio, and preserve absolute index fr
   await api('rp/save-slot', { slot: 1 });
   const db = new DatabaseSync(dbPath);
   try {
-    const old = JSON.parse(db.prepare('SELECT value FROM rp_kv WHERE key=?').get('rp_quicksave_1').value);
+    const old = readKvJsonForAnyKey(db, 'rp_quicksave_1').value;
     delete old.world;
     delete old.rpState.turn;
     old.rpState.history.at(-1).turn = 82;
-    db.prepare('UPDATE rp_kv SET value=? WHERE key=?').run(JSON.stringify(old), 'rp_quicksave_1');
+    createKvPartsStore(db).write('rp_quicksave_1', old, {
+      selectKv: db.prepare('SELECT value FROM rp_kv WHERE key=?'),
+      selectKvShardKeys: db.prepare('SELECT key FROM rp_kv WHERE key >= ? AND key < ?'),
+      deleteKv: db.prepare('DELETE FROM rp_kv WHERE key=?'),
+    });
   } finally { db.close(); }
   await api('rp/preset', { preset: 'dsmp_s2' });
   await api('rp/lore', { keys: ['雪'], content: '冬天' });

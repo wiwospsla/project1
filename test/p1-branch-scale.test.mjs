@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createMondstadtRpgServer } from '../src/ui/mondstadt_rpg_server.mjs';
+import { isPartsEligibleKey, readKvJsonForAnyKey } from '../src/infrastructure/kv_parts_store.mjs';
 
 test('branch storage stays bounded per edit and undo restores evictions', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'p1-scale-'));
@@ -20,8 +21,11 @@ test('branch storage stays bounded per edit and undo restores evictions', async 
     const data = await r.json(); assert.equal(r.status, status, data.code); return data;
   };
   const op = (op,id) => call('studio/action',{op,id});
-  const bytes = key => db.prepare('SELECT length(CAST(value AS BLOB)) AS n FROM rp_kv WHERE key=?').get(key).n;
-  const snapshots = () => JSON.parse(db.prepare('SELECT value FROM rp_kv WHERE key=?').get('unified_studio_state').value).auBranches;
+  const bytes = key => isPartsEligibleKey(key)
+    ? (db.prepare('SELECT COALESCE(SUM(length(CAST(value AS BLOB))), 0) AS n FROM rp_kv_parts WHERE key=?').get(key).n
+      || db.prepare('SELECT length(CAST(value AS BLOB)) AS n FROM rp_kv WHERE key=?').get(key)?.n || 0)
+    : db.prepare('SELECT length(CAST(value AS BLOB)) AS n FROM rp_kv WHERE key=?').get(key).n;
+  const snapshots = () => readKvJsonForAnyKey(db, 'unified_studio_state').value.auBranches;
   const sets = [[]];
   for (let i=1; i<=12; i++) {
     await op('save_au_branch', `branch_${i}`);

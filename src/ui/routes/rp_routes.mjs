@@ -2,6 +2,7 @@ import { DEFAULT_LOCATIONS, DEFAULT_NPCS, createRpWorldState, retrieveActiveLore
   synthesizeLocalFallbackTurn, applyRpTurn, companionIdentity, companionView, resolveTurnAudience } from '../../core/rp_engine.mjs';
 import { createDefaultWorldSim, projectNodeFocus } from '../../core/world_sim_plus.mjs';
 import { redactSecrets } from '../../infrastructure/security_guards.mjs';
+import { deleteKvForAnyKey } from '../../infrastructure/kv_parts_store.mjs';
 import { createStoryProcessState } from '../../core/story_process.mjs';
 import { buildLiveStageUi } from '../../core/live_ui_schema.mjs';
 import { DSMP_LOCATIONS, DSMP_NPCS, DSMP_PHASES, createDsmpRpState, createDsmpSimNodes } from '../../core/presets.mjs';
@@ -106,7 +107,7 @@ function commitWorld(ctx, frame, undo, { resetHistory = false, auto = false, his
     });
     for (const old of ctx.getKv('rp_undo_stack', [])) {
       if (typeof old === 'string' && /^rp_frame_\d+_\d+$/.test(old) && !index.includes(old)) {
-        ctx.db.prepare('DELETE FROM rp_kv WHERE key = ?').run(old);
+        deleteKvForAnyKey(ctx.db, old, { kvPartsStore: ctx.kvPartsStore });
       }
     }
     ctx.setKv('rp_undo_stack', index);
