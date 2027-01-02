@@ -25,9 +25,13 @@ export const PACK_KIND_BOARD = 'board_pack';
 export const PACK_EXT = '.p1pack';
 export const PACK_MIME = 'application/zip';
 export const PUBLIC_PACK_ALLOWED_ROOT_FILES = Object.freeze(['manifest.json', 'checksums.sha256']);
-export const PUBLIC_PACK_ALLOWED_EXACT_ENTRIES = Object.freeze(['entries/work.json']);
+export const PUBLIC_PACK_ALLOWED_EXACT_ENTRIES = Object.freeze([
+  'entries/work.json',
+  'entries/subtitles.vtt',
+]);
 export const PUBLIC_PACK_ALLOWED_PREFIXES = Object.freeze([
   'entries/assets/',
+  'entries/audio/',
   'entries/work/',
   'manifest.json',
   'checksums.sha256',

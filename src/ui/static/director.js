@@ -12,6 +12,12 @@ import {
   VENDOR_OSS_ASSETS,
 } from '/core/film_export.mjs';
 import {
+  buildAudioPlan,
+  buildOptionalMediaPackEntries,
+  effectiveTimelineDuration,
+  sanitizeAudioEntryName,
+} from '/core/audio_export.mjs';
+import {
   composeSceneData,
   renderOutput,
   renderOutputWithFallback,
@@ -960,6 +966,13 @@ function renderTlInspector() {
   }
   const isSub = kind === 'subtitle';
   const isVisual = kind === 'background' || kind === 'portrait';
+  const isAudio = kind === 'audio';
+  if ($('tl-clip-fade-in-wrap')) $('tl-clip-fade-in-wrap').hidden = !isAudio;
+  if ($('tl-clip-fade-out-wrap')) $('tl-clip-fade-out-wrap').hidden = !isAudio;
+  if (isAudio) {
+    if ($('tl-clip-fade-in')) $('tl-clip-fade-in').value = Number.isFinite(Number(clip.fadeIn)) ? clip.fadeIn : 0;
+    if ($('tl-clip-fade-out')) $('tl-clip-fade-out').value = Number.isFinite(Number(clip.fadeOut)) ? clip.fadeOut : 0;
+  }
   if ($('tl-clip-transition-wrap')) $('tl-clip-transition-wrap').hidden = !isVisual;
   if ($('tl-clip-motion-wrap')) $('tl-clip-motion-wrap').hidden = !isVisual;
   if ($('tl-clip-subtitle-mode-wrap')) $('tl-clip-subtitle-mode-wrap').hidden = !isSub;
@@ -1180,7 +1193,13 @@ $('tl-clip-fields')?.addEventListener('change', ({ target: t }) => {
   if (!clip) return;
   if (t.id === 'tl-clip-start') applyTlOp({ type: 'moveClip', clipId: clip.id, start: t.valueAsNumber, playhead: transport.time() }, '已调整起点');
   else if (t.id === 'tl-clip-offset') applyTlOp({ type: 'trimClip', clipId: clip.id, sourceOffset: t.valueAsNumber }, '已调整入点偏移');
-  else if (t.id === 'tl-clip-duration') applyTlOp({ type: 'trimClip', clipId: clip.id, edge: 'right', newDuration: t.valueAsNumber, playhead: transport.time() }, '已调整时长');
+  else if (t.id === 'tl-clip-duration') {
+    const nextDur = t.valueAsNumber;
+    const nextOut = Number.isFinite(nextDur) ? Number(((Number(clip.inPoint ?? clip.sourceOffset) || 0) + nextDur).toFixed(3)) : undefined;
+    applyTlOp({ type: 'trimClip', clipId: clip.id, edge: 'right', newDuration: nextDur, outPoint: nextOut, playhead: transport.time() }, '已调整时长');
+  }
+  else if (t.id === 'tl-clip-fade-in') applyTlOp({ type: 'patchClip', clipId: clip.id, patch: { fadeIn: Math.max(0, t.valueAsNumber || 0) } }, '已更新淡入时长');
+  else if (t.id === 'tl-clip-fade-out') applyTlOp({ type: 'patchClip', clipId: clip.id, patch: { fadeOut: Math.max(0, t.valueAsNumber || 0) } }, '已更新淡出时长');
   else if (t.id === 'tl-clip-asset') applyTlOp({ type: 'patchClip', clipId: clip.id, patch: { assetRef: t.value } }, '已绑定素材');
   else if (t.id === 'tl-clip-transition') applyTlOp({ type: 'patchClip', clipId: clip.id, patch: { transition: t.value } }, '已更新转场');
   else if (t.id === 'tl-clip-motion') applyTlOp({ type: 'patchClip', clipId: clip.id, patch: { motion: t.value } }, '已更新画面运动');
@@ -2397,9 +2416,19 @@ function commitAudioRegionTrim(clipId, rawStart, rawEnd, playhead = null) {
   }
   const latestClip = board.timeline.clips.find(c => c.id === clipId);
   if (latestClip) {
+    const nextIn = Number.isFinite(Number(latestClip.inPoint)) ? latestClip.inPoint : (Number(latestClip.sourceOffset) || 0);
+    const nextOut = Number((nextIn + Math.max(0.1, range.end - latestClip.start)).toFixed(3));
     const rightRes = editTimeline(
       board.timeline,
-      { type: 'trimClip', clipId, edge: 'right', newEnd: range.end, playhead },
+      {
+        type: 'trimClip',
+        clipId,
+        edge: 'right',
+        newEnd: range.end,
+        ...(latestClip.inPoint !== undefined ? { inPoint: nextIn } : {}),
+        ...(latestClip.outPoint !== undefined ? { outPoint: nextOut } : {}),
+        playhead,
+      },
       board.shots,
     );
     if (rightRes.ok) {
@@ -2533,6 +2562,154 @@ function syncAudioWaveformFromSelection() {
 $('tl-clip-inspector')?.addEventListener('click', () => syncAudioWaveformFromSelection());
 $('tl-mode-multi')?.addEventListener('click', () => syncAudioWaveformFromSelection());
 $('tl-lanes')?.addEventListener('click', () => syncAudioWaveformFromSelection());
+
+// R14 Phase 2: Export .p1pack with optional WebVTT subtitles and audio track bytes.
+let lastAudioSubPackUrl = '';
+function bytesToBase64Browser(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+async function fetchAudioBytesForClip(clip) {
+  const ref = clip.assetId || '';
+  const url = clip.url || (ref ? tlResolveUrl('audio', ref) : '');
+  if (!url) return null;
+  const resp = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(15000) });
+  if (!resp.ok) throw new Error(`音频读取失败：${url} (HTTP ${resp.status})`);
+  const buf = new Uint8Array(await resp.arrayBuffer());
+  const rawName = url.split('?')[0].split('/').pop() || `${clip.id || 'track'}.wav`;
+  return { name: sanitizeAudioEntryName(rawName), dataBase64: bytesToBase64Browser(buf) };
+}
+
+function setAudioSubPackResult(message, isError = false, downloadUrl = '', filename = '') {
+  const el = $('audio-sub-pack-result');
+  if (!el) return;
+  el.hidden = false;
+  el.dataset.error = isError ? '1' : '0';
+  el.replaceChildren(node('span', message));
+  if (downloadUrl && filename) {
+    const a = node('a', `下载 ${filename}`);
+    a.href = downloadUrl;
+    a.download = filename;
+    a.style.marginLeft = '8px';
+    el.append(a);
+  }
+}
+
+async function exportAudioSubtitlePack() {
+  const btn = $('export-audio-sub-pack');
+  const hasTl = hasEditableTimeline(board);
+  const totalSec = hasTl ? effectiveTimelineDuration(board.timeline) : sampleBoard(board, 0).duration;
+  if (totalSec <= 0) {
+    const msg = '当前尚无镜头或时间轴片段：请先点击「填入示例」并「生成镜头卡」，再导出含字幕与音轨的包。';
+    notice(msg);
+    setAudioSubPackResult(msg, true);
+    const ex = $('example');
+    if (ex) { ex.focus(); ex.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    return;
+  }
+  const prevLabel = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '导出中…'; }
+  try {
+    const source = hasTl ? board.timeline : board;
+    const plan = buildAudioPlan(source, { offsetByTitleCard: false });
+    const audioFiles = [];
+    const seenUrls = new Set();
+    for (const c of plan.clips) {
+      const url = c.url || (c.assetId ? tlResolveUrl('audio', c.assetId) : '');
+      if (!url || seenUrls.has(url)) continue;
+      seenUrls.add(url);
+      const fetched = await fetchAudioBytesForClip(c);
+      if (fetched) audioFiles.push(fetched);
+    }
+    const optionalEntries = buildOptionalMediaPackEntries({ vttText: plan.vttText, audioFiles })
+      .map((e) => (e.dataBase64 ? { path: e.path, dataBase64: e.dataBase64 } : { path: e.path, content: e.content }));
+    const title = (workTitle || (demo ? 'awei-demo' : 'director-work')).trim();
+    const payload = {
+      name: title.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32) || 'director-work',
+      title,
+      work: {
+        title,
+        mode: hasTl ? 'timeline' : 'shots',
+        totalDurationMs: plan.totalDurationMs,
+        durationSec: Math.round(plan.totalDurationMs) / 1000,
+        audioClips: plan.clips,
+        hasSubtitles: Boolean(plan.vttText && plan.vttText.includes('-->')),
+        audioEntryCount: audioFiles.length,
+      },
+      assets: optionalEntries,
+    };
+    const resp = await fetch('/api/ops/public-pack/export-zip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!resp.ok) {
+      const errJson = await resp.json().catch(() => null);
+      throw new Error(errJson?.error || errJson?.code || `导出失败 (HTTP ${resp.status})`);
+    }
+    const blob = await resp.blob();
+    if (lastAudioSubPackUrl) URL.revokeObjectURL(lastAudioSubPackUrl);
+    lastAudioSubPackUrl = URL.createObjectURL(blob);
+    const filename = `${payload.name}.p1pack`;
+    const a = node('a', '');
+    a.href = lastAudioSubPackUrl;
+    a.download = filename;
+    a.click();
+    const msg = `已导出含字幕与音轨的包：${filename}（时长 ${plan.totalDurationMs} ms · 音轨 ${audioFiles.length} 段 · 字幕 ${plan.vttText.includes('-->') ? '已包含' : '空'}）。`;
+    notice(msg);
+    setAudioSubPackResult(msg, false, lastAudioSubPackUrl, filename);
+  } catch (err) {
+    const msg = `导出失败：${err?.message || String(err)}`;
+    notice(msg);
+    setAudioSubPackResult(msg, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = prevLabel || '导出含字幕与音轨的包'; }
+  }
+}
+
+$('export-audio-sub-pack')?.addEventListener('click', () => exportAudioSubtitlePack());
+if (typeof window !== 'undefined') {
+  window.__P1_AUDIO_EXPORT__ = Object.freeze({
+    getPlan: () => buildAudioPlan(hasEditableTimeline(board) ? board.timeline : board, { offsetByTitleCard: false }),
+    getBoard: () => board,
+    effectiveDurationMs: () => Math.round(
+      (hasEditableTimeline(board) ? effectiveTimelineDuration(board.timeline) : sampleBoard(board, 0).duration) * 1000,
+    ),
+    commitAudioTrim: (clipId, start, end) => commitAudioRegionTrim(clipId, start, end),
+    setAudioClipFade: (clipId, fadeIn, fadeOut) => {
+      if (!hasEditableTimeline(board)) return false;
+      const res = editTimeline(
+        board.timeline,
+        { type: 'patchClip', clipId, patch: { fadeIn, fadeOut } },
+        board.shots,
+      );
+      if (!res.ok) return false;
+      board = { ...board, timeline: res.timeline };
+      dirty();
+      renderMultiTimeline();
+      return true;
+    },
+    bindAudioClipUrlForTest: (clipId, assetId, name, url) => {
+      if (!hasEditableTimeline(board)) return false;
+      assets.sound.set(assetId, { name, url });
+      const res = editTimeline(
+        board.timeline,
+        { type: 'patchClip', clipId, patch: { assetRef: assetId } },
+        board.shots,
+      );
+      if (!res.ok) return false;
+      board = { ...board, timeline: res.timeline };
+      renderMultiTimeline();
+      return true;
+    },
+  });
+}
 
 // R6-Batch1 T5: Pointer drag and edge-trim for multi-track timeline clips.
 // Reuses existing editTimeline op shapes, applyTlOp commit path, and save flow.

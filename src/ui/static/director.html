@@ -27,6 +27,7 @@
 <button id="import" type="button">导入 JSON</button>
 <input type="file" id="file" accept=".json,application/json" aria-label="导入 JSON 工程文件" hidden>
 <button id="export" type="button">导出 JSON</button>
+<button id="export-audio-sub-pack" type="button" title="导出包含真实 WebVTT 字幕与音轨的 .p1pack 包">导出含字幕与音轨的包</button>
 <button id="share" type="button" aria-describedby="share-reason" title="导出可离线播放的独立 HTML 影像作品">发布离线作品</button>
 <button id="save" type="button" class="primary" disabled>保存作品</button>
 <span id="share-reason" class="nav-reason" role="status" hidden></span>
@@ -250,6 +251,8 @@
       <label>起点（秒）<input id="tl-clip-start" type="number" min="0" step="0.1"></label>
       <label>入点偏移（秒）<input id="tl-clip-offset" type="number" min="0" step="0.1"></label>
       <label>时长（秒）<input id="tl-clip-duration" type="number" min="0.1" step="0.1"></label>
+      <label id="tl-clip-fade-in-wrap" hidden>淡入（秒）<input id="tl-clip-fade-in" type="number" min="0" step="0.1" value="0"></label>
+      <label id="tl-clip-fade-out-wrap" hidden>淡出（秒）<input id="tl-clip-fade-out" type="number" min="0" step="0.1" value="0"></label>
       <label>素材/引用<select id="tl-clip-asset"></select></label>
       <label id="tl-clip-transition-wrap">转场<select id="tl-clip-transition"></select></label>
       <label id="tl-clip-motion-wrap">画面运动<select id="tl-clip-motion"></select></label>
@@ -267,6 +270,7 @@
     </div>
   </div>
   <p id="tl-status" role="status"></p>
+  <p id="audio-sub-pack-result" role="status" hidden></p>
 </div>
 </section>
 <div id="style-pack-backdrop" class="spp-drawer-backdrop" hidden>

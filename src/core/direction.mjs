@@ -303,6 +303,18 @@ export function validateTimeline(timeline, shots = []) {
     if (clip.subtitleMode !== undefined && !validSubtitleMode(clip.subtitleMode)) {
       return { ok: false, code: 'INVALID_SUBTITLE_MODE', reason: '字幕入场方式非法' };
     }
+    if (clip.fadeIn !== undefined && (!TL_FINITE(clip.fadeIn) || clip.fadeIn < 0 || clip.fadeIn > TL_MAX_TIME)) {
+      return { ok: false, code: 'INVALID_FADE_IN', reason: '淡入时长超出范围' };
+    }
+    if (clip.fadeOut !== undefined && (!TL_FINITE(clip.fadeOut) || clip.fadeOut < 0 || clip.fadeOut > TL_MAX_TIME)) {
+      return { ok: false, code: 'INVALID_FADE_OUT', reason: '淡出时长超出范围' };
+    }
+    if (clip.inPoint !== undefined && (!TL_FINITE(clip.inPoint) || clip.inPoint < 0 || clip.inPoint > TL_MAX_TIME)) {
+      return { ok: false, code: 'INVALID_IN_POINT', reason: '入点超出范围' };
+    }
+    if (clip.outPoint !== undefined && (!TL_FINITE(clip.outPoint) || clip.outPoint < 0 || clip.outPoint > TL_MAX_TIME)) {
+      return { ok: false, code: 'INVALID_OUT_POINT', reason: '出点超出范围' };
+    }
     if (clip.zIndex !== undefined && (!Number.isInteger(clip.zIndex) || clip.zIndex < -1000 || clip.zIndex > 1000)) {
       return { ok: false, code: 'INVALID_ZINDEX', reason: '层级非法' };
     }
@@ -698,12 +710,21 @@ export function editTimeline(timeline, op, shots = []) {
       if (op.duration !== undefined) duration = TL_ROUND(Number(op.duration));
     }
     clips[idx] = { ...clip, start, sourceOffset, duration };
+    if (clip.inPoint !== undefined || op.inPoint !== undefined) {
+      clips[idx].inPoint = op.inPoint !== undefined ? TL_ROUND(Number(op.inPoint)) : sourceOffset;
+    }
+    if (clip.outPoint !== undefined || op.outPoint !== undefined) {
+      clips[idx].outPoint = op.outPoint !== undefined ? TL_ROUND(Number(op.outPoint)) : TL_ROUND(sourceOffset + duration);
+    }
     const res = save();
     return res.ok ? { ...res, clipId: clip.id, start, sourceOffset, duration, snapped, snapTarget } : res;
   }
 
   if (op.type === 'patchClip') {
-    const allowed = ['label', 'assetRef', 'speaker', 'text', 'camera', 'transition', 'motion', 'subtitleMode', 'zIndex'];
+    const allowed = [
+      'label', 'assetRef', 'speaker', 'text', 'camera', 'transition',
+      'motion', 'subtitleMode', 'zIndex', 'fadeIn', 'fadeOut', 'inPoint', 'outPoint',
+    ];
     if (!record(op.patch) || !Object.keys(op.patch).every(k => allowed.includes(k))) {
       return fail('INVALID_PATCH', '片段更新字段非法');
     }
