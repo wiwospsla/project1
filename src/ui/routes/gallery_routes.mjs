@@ -9,6 +9,7 @@ import {
   computeMemoryEntriesHash,
   getSharedMemoryRecallWorker,
   resolveMemoryRecallCacheLimit,
+  resolveMemoryRecallMaxEntries,
   resolveMemoryRecallTimeoutMs,
 } from '../../infrastructure/memory_recall_node.mjs';
 import {
@@ -47,7 +48,7 @@ const text = (v,n=2000) => typeof v === 'string' ? v.trim().slice(0,n) : '';
 const clamp = (v,min,max,fallback) => Number.isFinite(v) ? Math.max(min,Math.min(max,v)) : fallback;
 const MAX_TIMELINE_LIMIT = 200;
 const DEFAULT_MEMORY_EMBED_CANDIDATES = 28;
-const MAX_MEMORY_EMBED_CANDIDATES = 200;
+const MAX_MEMORY_EMBED_CANDIDATES = 28;
 const DEFAULT_MEMORY_EMBED_BUDGET_MS = 6000;
 
 function resolvePositiveInt(raw, fallback, max = Infinity) {
@@ -133,6 +134,7 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
       60000,
     );
     const recallTimeoutMs = resolveMemoryRecallTimeoutMs(ctx?.memoryRecallTimeoutMs);
+    const maxEntries = resolveMemoryRecallMaxEntries(ctx?.memoryRecallMaxEntries);
     const cacheLimit = resolveMemoryRecallCacheLimit(ctx?.memoryRecallCacheLimit ?? DEFAULT_MEMORY_RECALL_CACHE_LIMIT);
     const worker = ctx?.memoryRecallWorker || getSharedMemoryRecallWorker();
     const dbPath = resolveDbPathFromCtx(ctx);
@@ -205,6 +207,7 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
         page,
         maxEmbedCandidates,
         embedBudgetMs,
+        maxEntries,
         cacheLimit,
         localEmbedderDir: ctx?.localEmbedderDir || '',
         localModelDir: ctx?.localModelDir || '',
@@ -229,6 +232,7 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
         page,
         maxEmbedCandidates,
         embedBudgetMs,
+        maxEntries,
         cacheLimit,
         localEmbedderDir: ctx?.localEmbedderDir || '',
         localModelDir: ctx?.localModelDir || '',
@@ -238,6 +242,7 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
 
     const result = await worker.recall(workerPayload, {
       timeoutMs: recallTimeoutMs,
+      maxEntries,
       cacheLimit,
     });
 

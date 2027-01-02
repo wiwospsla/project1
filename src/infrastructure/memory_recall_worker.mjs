@@ -30,6 +30,42 @@ const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 const MINISEARCH_VENDOR_PATH = resolve(MODULE_DIR, '../ui/static/vendor/minisearch/minisearch.min.js');
 const DEFAULT_INDEX_CACHE_LIMIT = 8;
 const DEFAULT_DB_SNAPSHOT_CACHE_LIMIT = 2;
+export const DEFAULT_MEMORY_RECALL_MAX_ENTRIES = 6000;
+const MAX_ALLOWED_RECALL_ENTRIES = 50000;
+const MAX_EMBED_CANDIDATES_CAP = 28;
+
+function resolveMaxEntries(raw) {
+  const candidate = raw !== undefined ? raw : process.env.P1_MEMORY_RECALL_MAX_ENTRIES;
+  const n = Number(candidate);
+  if (!Number.isSafeInteger(n) || n <= 0) return DEFAULT_MEMORY_RECALL_MAX_ENTRIES;
+  return Math.min(n, MAX_ALLOWED_RECALL_ENTRIES);
+}
+
+function resolveMaxEmbedCandidates(raw) {
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n <= 0) return MAX_EMBED_CANDIDATES_CAP;
+  return Math.min(n, MAX_EMBED_CANDIDATES_CAP);
+}
+
+function truncateRecentEntries(entries, maxEntries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const totalAvailable = list.length;
+  if (totalAvailable <= maxEntries) {
+    return {
+      entries: list,
+      indexedEntries: totalAvailable,
+      totalEntries: totalAvailable,
+      truncated: false,
+    };
+  }
+  const sliced = list.slice(totalAvailable - maxEntries);
+  return {
+    entries: sliced,
+    indexedEntries: sliced.length,
+    totalEntries: totalAvailable,
+    truncated: true,
+  };
+}
 
 let cachedMiniSearchCtor = null;
 let cachedEmbedder = null;
@@ -161,6 +197,7 @@ function loadEntriesFromDb(dbPath, { actorId = '', viewer = 'self', presetOverri
     const visibleEntries = entries.filter((e) => e && e.text && canViewEntry(e, viewer));
     return {
       actorKey: resolvedActorKey,
+      allActorIds: [...snapshot.byActorId.keys()],
       preset: snapshot.preset,
       visibleEntries,
       contentHash,
@@ -334,7 +371,8 @@ async function handleRecallMessage(msg) {
     limit = 50,
     offset = undefined,
     page = 1,
-    maxEmbedCandidates = 28,
+    maxEntries: rawMaxEntries = undefined,
+    maxEmbedCandidates: rawMaxEmbedCandidates = MAX_EMBED_CANDIDATES_CAP,
     embedBudgetMs = 6000,
     deadlineMs = undefined,
     cacheLimit: rawCacheLimit = DEFAULT_INDEX_CACHE_LIMIT,
@@ -345,12 +383,9 @@ async function handleRecallMessage(msg) {
   } = msg || {};
 
   const cacheLimit = normalizeCacheLimit(rawCacheLimit);
-  const now = Date.now();
+  const maxEntries = resolveMaxEntries(rawMaxEntries);
+  const maxEmbedCandidates = resolveMaxEmbedCandidates(rawMaxEmbedCandidates);
   const effectiveEmbedBudget = Math.max(1, Math.floor(Number(embedBudgetMs) || 6000));
-  const embedDeadlineMs = Number.isFinite(deadlineMs)
-    ? Math.min(deadlineMs, now + effectiveEmbedBudget)
-    : now + effectiveEmbedBudget;
-  const remainingMs = () => Math.max(0, Math.floor(embedDeadlineMs - Date.now()));
 
   let visibleEntries;
   let contentHash;
@@ -373,12 +408,44 @@ async function handleRecallMessage(msg) {
     contentHash = incomingHash || computeEntriesHash(allEntries, preset);
     actorScope = String(actorKey || '__all__');
   }
-  const lexCacheKey = `${actorScope}|${viewer}|${preset}|${contentHash}`;
+  // Compute lexical index first (uses LRU cache when unchanged).
+  const sliced = truncateRecentEntries(visibleEntries, maxEntries);
+  const recallEntries = sliced.entries;
+  visibleEntries = recallEntries;
+  const truncMeta = {
+    indexedEntries: sliced.indexedEntries,
+    ...(sliced.truncated ? { truncated: true, totalEntries: sliced.totalEntries } : {}),
+  };
+  const lexCacheKey = `${actorScope}|${viewer}|${preset}|${maxEntries}|${contentHash}`;
   const MiniSearchCtor = loadMiniSearchCtor();
 
-  // Always reuse cached lexical index when actor + viewer + content hash match.
+  // Always reuse cached lexical index when actor + viewer + maxEntries + content hash match.
   const lexEntry = getOrBuildLexicalIndex(lexCacheKey, visibleEntries, MiniSearchCtor, preset, cacheLimit);
   let indexCacheHit = lexEntry.cacheHit;
+
+  // Start the embed deadline after DB load + lexical index prep so cold index build
+  // does not starve the local ONNX embedding step.
+  const embedStartMs = Date.now();
+  const embedDeadlineMs = Number.isFinite(deadlineMs)
+    ? Math.min(deadlineMs, embedStartMs + effectiveEmbedBudget)
+    : embedStartMs + effectiveEmbedBudget;
+  const remainingMs = () => Math.max(0, Math.floor(embedDeadlineMs - Date.now()));
+
+  // Lexical route runs first so even if embedding/vector completely fails or times out,
+  // we always have a ready lexical result to fall back to.
+  const runLexicalFallback = () => queryMemoryIndex(lexEntry.index, {
+    query: q,
+    branch,
+    witness,
+    kind,
+    excludeKinds,
+    viewer,
+    order,
+    limit,
+    offset,
+    page,
+    hybrid: false,
+  });
 
   // Resolve embedding provider inside the worker (nested local_embedder worker allowed with deadline).
   const modelRegistry = resolveModelProviders(process.env, {
@@ -387,6 +454,8 @@ async function handleRecallMessage(msg) {
       return isLocalEmbedderAvailable(localEmbedderDir || undefined, localModelDir || undefined);
     },
   });
+
+  // Note: warmup warms __all__ and single-actor keys so actorId recalls hit cache immediately.
 
   let localEmbedder = null;
   let localEmbedErr = '';
@@ -493,20 +562,10 @@ async function handleRecallMessage(msg) {
 
   // Empty query needs no vector index at all: query the cached lexical index directly.
   if (!q) {
-    const lexOnly = queryMemoryIndex(lexEntry.index, {
-      query: '',
-      branch,
-      witness,
-      kind,
-      excludeKinds,
-      viewer,
-      order,
-      limit,
-      offset,
-      page,
-    });
+    const lexOnly = runLexicalFallback();
     return {
       ...lexOnly,
+      ...truncMeta,
       embedProvider,
       embedCandidates: 0,
       embedBudgetMs: effectiveEmbedBudget,
@@ -521,37 +580,89 @@ async function handleRecallMessage(msg) {
     };
   }
 
-  let vecIndex = null;
-  if (finalUseRealEmbed) {
-    const indexEntries = visibleEntries.filter((e) => docVectors.has(buildEntryHaystack(e)));
-    vecIndex = createMemoryIndex(indexEntries, {
-      MiniSearch: MiniSearchCtor,
-      preset,
-      disableVector: false,
-      embed: (value) => docVectors.get(value) || (value === q.toLowerCase() ? (queryVec || []) : []),
-      embedDim: localEmbedder.dim,
+  // If real embedding degraded/timed out (not simply unavailable/local_hash baseline),
+  // return lexical-first result directly without risking a costly full-corpus Orama rebuild.
+  const isEmbedRuntimeFailure = !finalUseRealEmbed && embedProvider.degraded
+    && /timeout|budget|init_failed|embed_failed|error/i.test(String(embedProvider.reason || ''));
+  if (isEmbedRuntimeFailure) {
+    const lexOnly = runLexicalFallback();
+    return {
+      ...lexOnly,
+      ...truncMeta,
       embedProvider,
-    });
-    cacheStats.vectorBuilds += 1;
-  } else {
-    const vecCacheKey = `${lexCacheKey}|${embedProvider.id}|${embedProvider.version}|${embedProvider.degraded ? 1 : 0}`;
-    const cachedVec = lruGet(vectorIndexCache, vecCacheKey);
-    if (cachedVec) {
-      vecIndex = cachedVec;
-      cacheStats.vectorHits += 1;
-      indexCacheHit = indexCacheHit && true;
-    } else {
-      vecIndex = createMemoryIndex(visibleEntries, {
+      embedCandidates: candidateCount,
+      embedBudgetMs: effectiveEmbedBudget,
+      degraded: true,
+      reason: embedProvider.reason || 'embed_timeout',
+      hybrid: false,
+      routes: lexOnly.routes || {
+        lexical: { engine: lexOnly.engine, hits: 0 },
+        vector: { engine: null, hits: 0 },
+      },
+      cache: snapshotCacheStats(indexCacheHit, lexCacheKey),
+    };
+  }
+
+  let vecIndex = null;
+  let vecBuildFailedReason = '';
+  try {
+    if (finalUseRealEmbed) {
+      const indexEntries = visibleEntries.filter((e) => docVectors.has(buildEntryHaystack(e)));
+      vecIndex = createMemoryIndex(indexEntries, {
         MiniSearch: MiniSearchCtor,
         preset,
         disableVector: false,
-        embed: (value) => embedWithProvider(modelRegistry, value, {}).vector,
+        embed: (value) => docVectors.get(value) || (value === q.toLowerCase() ? (queryVec || []) : []),
+        embedDim: localEmbedder.dim,
         embedProvider,
       });
-      lruSet(vectorIndexCache, vecCacheKey, vecIndex, cacheLimit);
       cacheStats.vectorBuilds += 1;
-      indexCacheHit = false;
+    } else {
+      const vecCacheKey = `${lexCacheKey}|${embedProvider.id}|${embedProvider.version}|${embedProvider.degraded ? 1 : 0}`;
+      const cachedVec = lruGet(vectorIndexCache, vecCacheKey);
+      if (cachedVec) {
+        vecIndex = cachedVec;
+        cacheStats.vectorHits += 1;
+        indexCacheHit = indexCacheHit && true;
+      } else {
+        vecIndex = createMemoryIndex(visibleEntries, {
+          MiniSearch: MiniSearchCtor,
+          preset,
+          disableVector: false,
+          embed: (value) => embedWithProvider(modelRegistry, value, {}).vector,
+          embedProvider,
+        });
+        lruSet(vectorIndexCache, vecCacheKey, vecIndex, cacheLimit);
+        cacheStats.vectorBuilds += 1;
+        indexCacheHit = false;
+      }
     }
+  } catch (err) {
+    vecIndex = null;
+    vecBuildFailedReason = String(err?.message || 'vector_index_failed').slice(0, 120);
+  }
+
+  if (!vecIndex) {
+    const lexOnly = runLexicalFallback();
+    return {
+      ...lexOnly,
+      ...truncMeta,
+      embedProvider: {
+        ...embedProvider,
+        degraded: true,
+        reason: vecBuildFailedReason || embedProvider.reason || 'vector_index_failed',
+      },
+      embedCandidates: candidateCount,
+      embedBudgetMs: effectiveEmbedBudget,
+      degraded: true,
+      reason: vecBuildFailedReason || embedProvider.reason || 'vector_index_failed',
+      hybrid: false,
+      routes: lexOnly.routes || {
+        lexical: { engine: lexOnly.engine, hits: 0 },
+        vector: { engine: null, hits: 0 },
+      },
+      cache: snapshotCacheStats(indexCacheHit, lexCacheKey),
+    };
   }
 
   const result = queryMemoryIndex(vecIndex, {
@@ -568,22 +679,11 @@ async function handleRecallMessage(msg) {
   });
 
   if (finalUseRealEmbed && !result.total) {
-    const lexOnly = queryMemoryIndex(lexEntry.index, {
-      query: q,
-      branch,
-      witness,
-      kind,
-      excludeKinds,
-      viewer,
-      order,
-      limit,
-      offset,
-      page,
-      hybrid: false,
-    });
+    const lexOnly = runLexicalFallback();
     if (lexOnly.total > 0) {
       return {
         ...lexOnly,
+        ...truncMeta,
         embedProvider,
         embedCandidates: candidateCount,
         embedBudgetMs: effectiveEmbedBudget,
@@ -601,6 +701,7 @@ async function handleRecallMessage(msg) {
 
   return {
     ...result,
+    ...truncMeta,
     embedProvider,
     embedCandidates: candidateCount,
     embedBudgetMs: effectiveEmbedBudget,
@@ -612,6 +713,94 @@ async function handleRecallMessage(msg) {
       vector: { engine: null, hits: 0 },
     },
     cache: snapshotCacheStats(indexCacheHit, lexCacheKey),
+  };
+}
+
+async function handleWarmupMessage(msg) {
+  const {
+    dbPath = '',
+    actorId = '',
+    viewer = 'self',
+    maxEntries: rawMaxEntries = undefined,
+    cacheLimit: rawCacheLimit = DEFAULT_INDEX_CACHE_LIMIT,
+    localEmbedderDir = '',
+    localModelDir = '',
+    localEmbedCacheDir = undefined,
+    disableLocalEmbed = false,
+  } = msg || {};
+
+  const cacheLimit = normalizeCacheLimit(rawCacheLimit);
+  const maxEntries = resolveMaxEntries(rawMaxEntries);
+  const start = Date.now();
+  let indexedEntries = 0;
+  let truncated = false;
+
+  // 1) Preload MiniSearch vendor script.
+  const MiniSearchCtor = loadMiniSearchCtor();
+
+  // 2) If dbPath is provided, preload snapshot + lexical index into LRU cache.
+  //    Also warm a single-actor index when there is exactly one actor so actorId recalls hit immediately.
+  if (dbPath) {
+    try {
+      const loaded = loadEntriesFromDb(dbPath, { actorId, viewer, presetOverride: '' });
+      const sliced = truncateRecentEntries(loaded.visibleEntries, maxEntries);
+      indexedEntries = sliced.indexedEntries;
+      truncated = sliced.truncated;
+      const lexCacheKey = `${loaded.actorKey}|${viewer}|${loaded.preset}|${maxEntries}|${loaded.contentHash}`;
+      getOrBuildLexicalIndex(lexCacheKey, sliced.entries, MiniSearchCtor, loaded.preset, cacheLimit);
+      if (!actorId && loaded.allActorIds && loaded.allActorIds.length === 1) {
+        const onlyActorId = loaded.allActorIds[0];
+        const actorLoaded = loadEntriesFromDb(dbPath, { actorId: onlyActorId, viewer, presetOverride: '' });
+        const actorSliced = truncateRecentEntries(actorLoaded.visibleEntries, maxEntries);
+        const actorKey = `${actorLoaded.actorKey}|${viewer}|${actorLoaded.preset}|${maxEntries}|${actorLoaded.contentHash}`;
+        if (actorSliced.entries.length === sliced.entries.length && actorLoaded.contentHash === loaded.contentHash) {
+          lruSet(lexicalIndexCache, actorKey, lruGet(lexicalIndexCache, lexCacheKey), cacheLimit);
+        } else {
+          getOrBuildLexicalIndex(actorKey, actorSliced.entries, MiniSearchCtor, actorLoaded.preset, cacheLimit);
+        }
+      }
+      // Also alias single-actor key to __all__ when their entry sets match (no extra build).
+    } catch {
+      // Warmup is best-effort; ignore missing tables/actors/files.
+    }
+  }
+
+  // 3) Preload local ONNX embedder worker + model weights if available.
+  let embedWarmed = false;
+  if (!disableLocalEmbed) {
+    try {
+      const avail = isLocalEmbedderAvailable(localEmbedderDir || undefined, localModelDir || undefined);
+      if (avail.available) {
+        const embedderOpts = {};
+        if (localEmbedderDir) embedderOpts.vendorDir = localEmbedderDir;
+        if (localModelDir) embedderOpts.modelDir = localModelDir;
+        if (localEmbedCacheDir !== undefined) embedderOpts.cacheDir = localEmbedCacheDir;
+        const embKey = `${embedderOpts.vendorDir || ''}|${embedderOpts.modelDir || ''}|${String(embedderOpts.cacheDir ?? '')}`;
+        let localEmbedder = cachedEmbedder && cachedEmbedderKey === embKey ? cachedEmbedder : null;
+        if (!localEmbedder) {
+          localEmbedder = await createLocalEmbedder(embedderOpts);
+          if (cachedEmbedder && cachedEmbedder !== localEmbedder) {
+            try { cachedEmbedder.dispose?.(); } catch { /* ignore */ }
+          }
+          cachedEmbedder = localEmbedder;
+          cachedEmbedderKey = embKey;
+        }
+        await localEmbedder.embed('预热', { timeoutMs: 12000 });
+        embedWarmed = true;
+      }
+    } catch {
+      // Warmup must never throw or fail startup.
+    }
+  }
+
+  return {
+    ok: true,
+    warmed: true,
+    indexedEntries,
+    truncated,
+    embedWarmed,
+    elapsedMs: Date.now() - start,
+    cache: snapshotCacheStats(false, ''),
   };
 }
 
@@ -641,6 +830,11 @@ if (parentPort) {
       }
       if (msg?.op === 'get_stats') {
         parentPort.postMessage({ id, result: snapshotCacheStats(false, '') });
+        return;
+      }
+      if (msg?.op === 'warmup') {
+        const result = await handleWarmupMessage(msg);
+        parentPort.postMessage({ id, result });
         return;
       }
       const result = await handleRecallMessage(msg);

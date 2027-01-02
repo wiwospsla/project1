@@ -26,6 +26,7 @@ import { handleBoard } from './routes/board_routes.mjs';
 import { createProjectRuntime } from '../infrastructure/project_runtime.mjs';
 import { activateRuntime } from './routes/project_activation.mjs';
 import { handleGallery, handleMemoryRecall, handlePersona } from './routes/gallery_routes.mjs';
+import { createMemoryRecallWarmupHandle } from '../infrastructure/memory_recall_node.mjs';
 import { mediaAt, mediaKey } from '../core/subject_index.mjs';
 import { handleStyle, handlePreferences } from './routes/story_style.mjs';
 import { handleStyleRoute } from './routes/style_routes.mjs';
@@ -1102,6 +1103,7 @@ export function createMondstadtRpgServer({
   });
 
   let stopPromise;
+  const recallWarmup = createMemoryRecallWarmupHandle(dbPath);
 
   return {
     start(port = 0, host = '127.0.0.1') {
@@ -1110,28 +1112,35 @@ export function createMondstadtRpgServer({
         server.listen(port, host, () => {
           server.off('error', reject);
           life.start();
+          recallWarmup.schedule();
           resolveStart({ port: server.address().port, host });
         });
       });
     },
+    waitForRecallWarmup: () => recallWarmup.wait(),
     stop() {
       if (stopPromise) return stopPromise;
+      const cleanupPromise = recallWarmup.cleanup();
       stopWalTimer();
       life.stop();
       stopPromise = new Promise((resolveStop, reject) => {
         function finish(error) {
-          try {
+          const closeDb = () => {
             try {
-              checkpointSqlite(db, 'TRUNCATE');
-            } catch {
-              // Best effort: a failed checkpoint must not block close.
+              try {
+                checkpointSqlite(db, 'TRUNCATE');
+              } catch {
+                // Best effort: a failed checkpoint must not block close.
+              }
+              db.close();
+            } catch (closeError) {
+              return reject(error ?? closeError);
             }
-            db.close();
-          } catch (closeError) {
-            return reject(error ?? closeError);
-          }
-          if (error) return reject(error);
-          resolveStop();
+            if (error) return reject(error);
+            resolveStop();
+          };
+          if (cleanupPromise) { cleanupPromise.finally(closeDb); return; }
+          closeDb();
         }
 
         if (!server.listening) return finish();
