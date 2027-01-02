@@ -17,8 +17,12 @@ import {
   PACK_KIND_PRIVATE_FULL,
   PACK_KIND_PUBLIC_WORK,
   PACK_MIME,
+  migratePackManifest,
+  packExtForKind,
   packToZip,
+  packTypeForKind,
   unpackZip,
+  validatePackKind,
 } from '../../core/backup_pack.mjs';
 import { evaluateModuleGate } from '../../core/module_runtime.mjs';
 
@@ -550,6 +554,187 @@ export async function handleOpsRoute({ method, pathname, request, response, ctx 
       sourceSchema: unpacked.manifest.sourceSchema,
       manifest: unpacked.manifest,
       entryPaths: unpacked.entries.map((e) => e.path),
+    });
+    return true;
+  }
+
+  // R10 Phase 4: Typed project packages (.p1oc/.p1life/.p1style/.p1story/.p1board).
+  if (method === 'POST' && pathname === '/api/ops/typed-pack/export-zip') {
+    const gate = evaluateModuleGate(getKv, 'backup', ['typed_pack_export_zip']);
+    if (!gate.ok) { sendJson(response, gate.status, gate); return true; }
+    let body = {};
+    try {
+      body = readBody ? await readBody(request, true) : {};
+    } catch (err) {
+      sendJson(response, err instanceof RangeError ? 413 : 400, {
+        ok: false,
+        code: err instanceof RangeError ? 'BODY_TOO_LARGE' : 'INVALID_JSON',
+        error: '请求体无效。',
+      });
+      return true;
+    }
+    const kindCheck = validatePackKind(body?.kind);
+    if (!kindCheck.ok) {
+      sendJson(response, 400, {
+        ok: false,
+        code: 'UNKNOWN_PACK_KIND',
+        error: `未知的包类型 kind：${String(body?.kind || 'missing')}`,
+      });
+      return true;
+    }
+    const badField = rejectClientPathFields(body);
+    if (badField) {
+      sendJson(response, 400, { ok: false, code: 'CLIENT_PATH_FORBIDDEN', error: `禁止传入路径字段：${badField}` });
+      return true;
+    }
+    const secretHits = findSecretKeysInObject(body, 'request');
+    if (secretHits.length > 0) {
+      sendJson(response, 400, {
+        ok: false,
+        code: 'SECRET_DETECTED',
+        error: `类型包导出检测到疑似凭证 (${secretHits.map((h) => h.path).slice(0, 3).join(', ')})，已拒绝导出。`,
+        secretHits,
+      });
+      return true;
+    }
+    const rawEntries = Array.isArray(body?.entries) ? body.entries : null;
+    if (!rawEntries) {
+      sendJson(response, 400, { ok: false, code: 'INVALID_ENTRIES', error: 'entries 必须是数组。' });
+      return true;
+    }
+    const entries = [];
+    for (let i = 0; i < rawEntries.length; i += 1) {
+      const item = rawEntries[i];
+      if (!item || typeof item !== 'object') {
+        sendJson(response, 400, { ok: false, code: 'INVALID_ENTRIES', error: `entries[${i}] 不是有效对象。` });
+        return true;
+      }
+      const rawBytes = typeof item.dataBase64 === 'string'
+        ? Buffer.from(item.dataBase64, 'base64')
+        : typeof item.content === 'string'
+          ? Buffer.from(item.content, 'utf8')
+          : item.bytes !== undefined
+            ? Buffer.from(item.bytes)
+            : item.data !== undefined && typeof item.data === 'object'
+              ? Buffer.from(JSON.stringify(item.data), 'utf8')
+              : null;
+      if (!rawBytes) {
+        sendJson(response, 400, { ok: false, code: 'INVALID_ENTRIES', error: `entries[${i}] 缺少有效内容。` });
+        return true;
+      }
+      entries.push({ path: String(item.path || ''), bytes: rawBytes });
+    }
+    const fflate = loadFflate();
+    const mIn = body?.manifest && typeof body.manifest === 'object' ? body.manifest : {};
+    const createdAt = typeof (mIn.createdAt || body?.createdAt) === 'string'
+      && String(mIn.createdAt || body?.createdAt).trim()
+      ? String(mIn.createdAt || body?.createdAt).trim()
+      : new Date().toISOString();
+    const packed = packToZip(fflate, {
+      kind: body.kind,
+      createdAt,
+      generator: String(mIn.generator || `p1 ${String(healthReport?.()?.version || '1.0')}`),
+      sourceSchema: mIn.sourceSchema || undefined,
+    }, entries, { expectedKind: body.kind });
+    if (!packed.ok) {
+      sendJson(response, statusForBackupError(packed.code), packed);
+      return true;
+    }
+    if (packed.manifest?.kind !== body.kind) {
+      sendJson(response, 500, {
+        ok: false,
+        code: 'PACK_KIND_MISMATCH',
+        error: '导出包 manifest.kind 与请求类型不一致。',
+      });
+      return true;
+    }
+    const ext = packExtForKind(body.kind) || PACK_EXT;
+    const typed = packTypeForKind(body.kind);
+    const safeName = String(body?.name || mIn.title || mIn.label || body.kind)
+      .replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32) || 'pack';
+    response.writeHead(200, {
+      'Content-Type': PACK_MIME,
+      'Content-Disposition': `attachment; filename="${safeName}${ext}"`,
+      'X-P1-Pack-Kind': body.kind,
+      'X-P1-Pack-Ext': ext,
+      'X-P1-Source-Schema': packed.manifest.sourceSchema,
+      ...(typed ? { 'X-P1-Pack-Version': typed.version } : {}),
+      'X-Content-Type-Options': 'nosniff',
+    });
+    response.end(Buffer.from(packed.bytes));
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/ops/typed-pack/import-zip') {
+    const gate = evaluateModuleGate(getKv, 'backup', ['typed_pack_import_zip']);
+    if (!gate.ok) { sendJson(response, gate.status, gate); return true; }
+    const params = new URL(request.url, 'http://127.0.0.1').searchParams;
+    let expectedKind = params.get('expectedKind') || undefined;
+    const contentType = String(request.headers['content-type'] || '').toLowerCase();
+    let rawBytes;
+    try {
+      if (contentType.includes('application/json')) {
+        const body = readBody ? await readBody(request, true) : {};
+        if (!expectedKind && typeof body?.expectedKind === 'string' && body.expectedKind.trim()) {
+          expectedKind = body.expectedKind.trim();
+        }
+        if (typeof body?.zipBase64 !== 'string' || !body.zipBase64.trim()) {
+          sendJson(response, 400, { ok: false, code: 'INVALID_ZIP', error: '缺少 zipBase64。' });
+          return true;
+        }
+        rawBytes = new Uint8Array(Buffer.from(body.zipBase64, 'base64'));
+      } else {
+        rawBytes = await readBinaryBody(request);
+      }
+    } catch (err) {
+      sendJson(response, err instanceof RangeError ? 413 : 400, {
+        ok: false,
+        code: err instanceof RangeError ? 'BODY_TOO_LARGE' : 'INVALID_ZIP',
+        error: err instanceof RangeError ? '导入 ZIP 包过大。' : '导入 ZIP 请求体无效。',
+      });
+      return true;
+    }
+    if (expectedKind) {
+      const kindCheck = validatePackKind(expectedKind);
+      if (!kindCheck.ok) {
+        sendJson(response, 400, {
+          ok: false,
+          code: 'UNKNOWN_PACK_KIND',
+          error: `未知的期望包类型 kind：${expectedKind}`,
+        });
+        return true;
+      }
+    }
+    const fflate = loadFflate();
+    const unpacked = unpackZip(fflate, rawBytes, expectedKind ? { expectedKind } : {});
+    if (!unpacked.ok) {
+      sendJson(response, statusForBackupError(unpacked.code), unpacked);
+      return true;
+    }
+    const migrated = migratePackManifest(unpacked.manifest);
+    if (!migrated.ok) {
+      sendJson(response, 400, migrated);
+      return true;
+    }
+    sendJson(response, 200, {
+      ok: true,
+      kind: migrated.manifest.kind,
+      ext: packExtForKind(migrated.manifest.kind) || PACK_EXT,
+      sourceSchema: migrated.manifest.sourceSchema,
+      manifest: migrated.manifest,
+      migration: {
+        fromVersion: migrated.fromVersion,
+        toVersion: migrated.toVersion,
+        migrated: migrated.migrated,
+      },
+      entryPaths: unpacked.entries.map((e) => e.path),
+      entries: unpacked.entries.map((e) => ({
+        path: e.path,
+        relPath: e.relPath,
+        sizeBytes: e.sizeBytes,
+        sha256: e.sha256,
+        dataBase64: Buffer.from(e.bytes).toString('base64'),
+      })),
     });
     return true;
   }

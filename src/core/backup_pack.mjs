@@ -13,8 +13,14 @@ import {
 
 export const PACK_MANIFEST_SCHEMA = 'p1.pack_manifest.v1';
 export const PACK_VERSION = 1;
+export const PACK_CURRENT_MANIFEST_VERSION = '1.1.0';
 export const PACK_KIND_PUBLIC_WORK = 'public_work';
 export const PACK_KIND_PRIVATE_FULL = 'private_full';
+export const PACK_KIND_OC = 'oc_pack';
+export const PACK_KIND_LIFE = 'life_pack';
+export const PACK_KIND_STYLE = 'style_pack';
+export const PACK_KIND_STORY = 'story_pack';
+export const PACK_KIND_BOARD = 'board_pack';
 export const PACK_EXT = '.p1pack';
 export const PACK_MIME = 'application/zip';
 export const PUBLIC_PACK_ALLOWED_ROOT_FILES = Object.freeze(['manifest.json', 'checksums.sha256']);
@@ -25,6 +31,61 @@ export const PUBLIC_PACK_ALLOWED_PREFIXES = Object.freeze([
   'manifest.json',
   'checksums.sha256',
 ]);
+
+// Typed project packages map to existing contract_registry schemas and domain payload prefixes:
+// - oc_pack: p1.oc_core_capsule.v1 (kv:studio_state.oc) + referenced asset blobs
+// - life_pack: p1.txt_draft.v1 (kv:txt_drafts, slice_of_life)
+// - style_pack: p1.style_pack.v1 (kv:style_packs)
+// - story_pack: p1.story_cube.v1 (kv:studio_state.cubes, narrative/beat/sharded story)
+// - board_pack: p1.live_stage_ui.v1 (kv:live_stage_ui, director/board stage layout)
+export const PACK_TYPES = Object.freeze({
+  [PACK_KIND_OC]: Object.freeze({
+    kind: PACK_KIND_OC,
+    ext: '.p1oc',
+    version: '1.0.0',
+    label: 'OC 角色包',
+    sourceSchema: 'p1.oc_core_capsule.v1',
+    allowedPrefixes: Object.freeze(['entries/oc/', 'entries/assets/']),
+  }),
+  [PACK_KIND_LIFE]: Object.freeze({
+    kind: PACK_KIND_LIFE,
+    ext: '.p1life',
+    version: '1.0.0',
+    label: '日常手记包',
+    sourceSchema: 'p1.txt_draft.v1',
+    allowedPrefixes: Object.freeze(['entries/life/']),
+  }),
+  [PACK_KIND_STYLE]: Object.freeze({
+    kind: PACK_KIND_STYLE,
+    ext: '.p1style',
+    version: '1.0.0',
+    label: '文风包',
+    sourceSchema: 'p1.style_pack.v1',
+    allowedPrefixes: Object.freeze(['entries/style/']),
+  }),
+  [PACK_KIND_STORY]: Object.freeze({
+    kind: PACK_KIND_STORY,
+    ext: '.p1story',
+    version: '1.0.0',
+    label: '剧情立方包',
+    sourceSchema: 'p1.story_cube.v1',
+    allowedPrefixes: Object.freeze(['entries/story/']),
+  }),
+  [PACK_KIND_BOARD]: Object.freeze({
+    kind: PACK_KIND_BOARD,
+    ext: '.p1board',
+    version: '1.0.0',
+    label: '演出看板包',
+    sourceSchema: 'p1.live_stage_ui.v1',
+    allowedPrefixes: Object.freeze(['entries/board/']),
+  }),
+});
+
+const PACK_EXT_TO_KIND = Object.freeze(
+  Object.fromEntries(Object.values(PACK_TYPES).map((t) => [t.ext, t.kind])),
+);
+const LEGACY_PACK_KINDS = new Set([PACK_KIND_PUBLIC_WORK, PACK_KIND_PRIVATE_FULL]);
+const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;
 
 const DEFAULT_FIXED_MTIME = new Date(Date.UTC(2025, 0, 1, 0, 0, 0));
 const textEncoder = new TextEncoder();
@@ -54,10 +115,109 @@ function assertFflate(fflate, required) {
   }
 }
 
+export function packTypeForKind(kind) {
+  if (typeof kind !== 'string' || !kind) return null;
+  return Object.hasOwn(PACK_TYPES, kind) ? PACK_TYPES[kind] : null;
+}
+
+export function packExtForKind(kind) {
+  const typed = packTypeForKind(kind);
+  if (typed) return typed.ext;
+  if (LEGACY_PACK_KINDS.has(kind)) return PACK_EXT;
+  return null;
+}
+
+export function packKindForExt(ext) {
+  if (typeof ext !== 'string' || !ext) return null;
+  const normalized = ext.startsWith('.') ? ext.toLowerCase() : `.${ext.toLowerCase()}`;
+  if (Object.hasOwn(PACK_EXT_TO_KIND, normalized)) return PACK_EXT_TO_KIND[normalized];
+  if (normalized === PACK_EXT) return PACK_KIND_PUBLIC_WORK;
+  return null;
+}
+
 export function expectedSourceSchemaForKind(kind) {
   if (kind === PACK_KIND_PUBLIC_WORK) return PUBLIC_EXPORT_SCHEMA;
   if (kind === PACK_KIND_PRIVATE_FULL) return FULL_BACKUP_PORTABLE_SCHEMA;
+  const typed = packTypeForKind(kind);
+  return typed ? typed.sourceSchema : null;
+}
+
+export function validatePackKind(kind) {
+  if (typeof kind !== 'string' || !kind) {
+    return { ok: false, code: 'UNKNOWN_PACK_KIND', ext: null };
+  }
+  const typed = packTypeForKind(kind);
+  if (typed) return { ok: true, code: 'OK', ext: typed.ext };
+  if (LEGACY_PACK_KINDS.has(kind)) return { ok: true, code: 'OK', ext: PACK_EXT };
+  return { ok: false, code: 'UNKNOWN_PACK_KIND', ext: null };
+}
+
+function isKnownPackKind(kind) {
+  return LEGACY_PACK_KINDS.has(kind) || packTypeForKind(kind) !== null;
+}
+
+function parseManifestVersion(manifest) {
+  if (typeof manifest?.version === 'string' && SEMVER_RE.test(manifest.version.trim())) {
+    const v = manifest.version.trim();
+    const m = SEMVER_RE.exec(v);
+    return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), raw: v };
+  }
+  if (manifest?.packVersion !== undefined) {
+    const pv = Number(manifest.packVersion);
+    if (Number.isInteger(pv) && pv >= 1) {
+      return { major: pv, minor: 0, patch: 0, raw: `${pv}.0.0` };
+    }
+  }
   return null;
+}
+
+// Non-lossy migration chain: preserves every existing field verbatim and only adds missing defaults.
+export function migratePackManifest(manifest) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return { ok: false, code: 'INVALID_MANIFEST', error: 'manifest 必须是对象。' };
+  }
+  const parsed = parseManifestVersion(manifest);
+  if (!parsed) {
+    return { ok: false, code: 'UNSUPPORTED_PACK_VERSION', error: '无法识别的 manifest 版本。' };
+  }
+  if (parsed.major !== 1) {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_PACK_VERSION',
+      error: `不支持的 manifest 主版本：${parsed.raw}`,
+    };
+  }
+  if (parsed.raw === PACK_CURRENT_MANIFEST_VERSION) {
+    return {
+      ok: true,
+      manifest,
+      fromVersion: parsed.raw,
+      toVersion: PACK_CURRENT_MANIFEST_VERSION,
+      migrated: false,
+    };
+  }
+  if (parsed.minor > 1) {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_PACK_VERSION',
+      error: `不支持的 manifest 次版本：${parsed.raw}`,
+    };
+  }
+  const typed = packTypeForKind(manifest.kind);
+  const next = structuredClone(manifest);
+  next.version = PACK_CURRENT_MANIFEST_VERSION;
+  if (!Object.hasOwn(next, 'packVersion')) next.packVersion = PACK_VERSION;
+  if (!Object.hasOwn(next, 'schema')) next.schema = PACK_MANIFEST_SCHEMA;
+  if (!Object.hasOwn(next, 'formatExt')) next.formatExt = packExtForKind(manifest.kind) || PACK_EXT;
+  if (!Object.hasOwn(next, 'migratedFrom')) next.migratedFrom = parsed.raw;
+  if (!Object.hasOwn(next, 'label') && typed) next.label = typed.label;
+  return {
+    ok: true,
+    manifest: next,
+    fromVersion: parsed.raw,
+    toVersion: PACK_CURRENT_MANIFEST_VERSION,
+    migrated: true,
+  };
 }
 
 function normalizeEntryRelPath(rawPath) {
@@ -85,8 +245,19 @@ function isAllowedPublicPackPath(packPath) {
   return false;
 }
 
+function isAllowedTypedPackPath(typed, packPath) {
+  if (typeof packPath !== 'string' || !packPath) return false;
+  if (PUBLIC_PACK_ALLOWED_ROOT_FILES.includes(packPath)) return true;
+  for (const prefix of typed.allowedPrefixes) {
+    if (prefix.endsWith('/') && packPath.startsWith(prefix) && packPath.length > prefix.length) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function validateKindRule(kind, relPath) {
-  if (kind !== PACK_KIND_PUBLIC_WORK && kind !== PACK_KIND_PRIVATE_FULL) {
+  if (!isKnownPackKind(kind)) {
     return { ok: false, code: 'INVALID_PACK_KIND', error: `不支持的包类型 kind：${String(kind || 'missing')}` };
   }
   if (kind === PACK_KIND_PUBLIC_WORK) {
@@ -99,19 +270,42 @@ function validateKindRule(kind, relPath) {
         error: `公开成品包条目不在允许白名单内：${packPath}`,
       };
     }
+    return { ok: true };
+  }
+  const typed = packTypeForKind(kind);
+  if (typed) {
+    const packPath = `entries/${relPath}`;
+    if (!isAllowedTypedPackPath(typed, packPath)) {
+      return {
+        ok: false,
+        code: 'ENTRY_NOT_IN_ALLOWLIST',
+        error: `${typed.label} (${kind}) 条目不在允许白名单内：${packPath}`,
+      };
+    }
   }
   return { ok: true };
 }
 
 function validateManifestEntryAllowlist(kind, entryPath) {
-  if (kind !== PACK_KIND_PUBLIC_WORK) return { ok: true };
-  if (!isAllowedPublicPackPath(entryPath)) {
-    const relPath = entryPath.slice('entries/'.length);
-    const code = relPath.startsWith('db/') ? 'FORBIDDEN_PUBLIC_ENTRY' : 'ENTRY_NOT_IN_PUBLIC_ALLOWLIST';
+  if (kind === PACK_KIND_PRIVATE_FULL) return { ok: true };
+  if (kind === PACK_KIND_PUBLIC_WORK) {
+    if (!isAllowedPublicPackPath(entryPath)) {
+      const relPath = entryPath.slice('entries/'.length);
+      const code = relPath.startsWith('db/') ? 'FORBIDDEN_PUBLIC_ENTRY' : 'ENTRY_NOT_IN_PUBLIC_ALLOWLIST';
+      return {
+        ok: false,
+        code,
+        error: `公开成品包清单条目不在允许白名单内：${entryPath}`,
+      };
+    }
+    return { ok: true };
+  }
+  const typed = packTypeForKind(kind);
+  if (typed && !isAllowedTypedPackPath(typed, entryPath)) {
     return {
       ok: false,
-      code,
-      error: `公开成品包清单条目不在允许白名单内：${entryPath}`,
+      code: 'ENTRY_NOT_IN_ALLOWLIST',
+      error: `${typed.label} (${kind}) 清单条目不在允许白名单内：${entryPath}`,
     };
   }
   return { ok: true };
@@ -119,11 +313,13 @@ function validateManifestEntryAllowlist(kind, entryPath) {
 
 function checkExpectedKind(actualKind, expectedKind) {
   if (expectedKind === undefined || expectedKind === null || expectedKind === '') return { ok: true };
-  if (expectedKind !== PACK_KIND_PUBLIC_WORK && expectedKind !== PACK_KIND_PRIVATE_FULL) {
+  if (!isKnownPackKind(expectedKind)) {
     return { ok: false, code: 'INVALID_PACK_KIND', error: `不支持的期望包类型 kind：${String(expectedKind)}` };
   }
   if (actualKind !== expectedKind) {
-    const code = expectedKind === PACK_KIND_PRIVATE_FULL ? 'NOT_A_FULL_BACKUP' : 'NOT_A_PUBLIC_PACK';
+    const code = (LEGACY_PACK_KINDS.has(expectedKind) && LEGACY_PACK_KINDS.has(actualKind))
+      ? (expectedKind === PACK_KIND_PRIVATE_FULL ? 'NOT_A_FULL_BACKUP' : 'NOT_A_PUBLIC_PACK')
+      : 'PACK_KIND_MISMATCH';
     const error = `包类型与期望不一致：期望 ${expectedKind}，实际 ${String(actualKind || 'missing')}。`;
     return { ok: false, code, error };
   }
