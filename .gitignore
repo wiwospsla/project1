@@ -12,3 +12,7 @@ data/cache/
 *.onnx
 src/core/vendor/**/model*.onnx
 src/core/vendor/**/tokenizer*.json
+
+# Vendored third-party runtime deps under src/core/vendor MUST be tracked (P1 R15 vendor policy; licenses recorded in THIRD_PARTY_NOTICES).
+!src/core/vendor/**/node_modules/
+!src/core/vendor/**/node_modules/**

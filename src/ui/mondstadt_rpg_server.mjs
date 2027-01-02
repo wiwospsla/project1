@@ -40,6 +40,7 @@ import { handleStudioRoute } from './routes/studio_routes.mjs';
 import { createLifeController } from './routes/life_routes.mjs';
 import { handleRpRoute } from './routes/rp_routes.mjs';
 import { handleOcStoryRoute } from './routes/oc_story_routes.mjs';
+import { handleStreamRoute } from './routes/stream_routes.mjs';
 import { handleSystemRoute } from './routes/system_routes.mjs';
 import { safeResolveAssetPath } from '../infrastructure/security_guards.mjs';
 import {
@@ -1052,6 +1053,7 @@ export function createMondstadtRpgServer({
       if (wmHandled) return;
       const ocStoryHandled = await handleOcStoryRoute({ method, pathname, request, response, ctx: routeCtx });
       if (ocStoryHandled) return;
+      if (await handleStreamRoute({ method, pathname, request, response, ctx: routeCtx })) return;
 
       const sysHandled = await handleSystemRoute({ method, pathname, request, response, ctx: systemCtx });
       if (sysHandled) return;

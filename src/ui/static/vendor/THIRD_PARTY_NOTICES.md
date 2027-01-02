@@ -150,6 +150,7 @@ This project vendors the following unmodified upstream bundles locally so that e
   - **SHA-256:** `bb5c43fa9f158be25effa6db1336b2a05a4cddf07042b65ced58dc5485eef5bd`
 - **Vendored runtime ESM chunks (sibling imports of `dist/xstate.esm.js`):**
   `xstate-actors.esm.js`, `raise-effbee0c.esm.js`, `StateMachine-ae06a22b.esm.js`, `assign-1f0d7720.esm.js`, `log-6a5e50a8.esm.js`, `xstate-dev.esm.js`
+- **Node-core mirror (identical bytes for `src/core/` purity scan):** `src/core/vendor/xstate/` (same 8 files: 7 ESM chunks + `LICENSE`)
 - **License file:** `src/ui/static/vendor/xstate/LICENSE`
   - **Upstream path:** `LICENSE`
   - **Size:** `1083` bytes
@@ -452,3 +453,72 @@ This project vendors the following unmodified upstream bundles locally so that e
   Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
   and/or sell copies, subject to retaining the copyright and permission notice.
   Provided "AS IS" without warranty.
+
+## 26. p-queue (MIT License)
+
+- **Repository:** https://github.com/sindresorhus/p-queue
+- **Source tarball:** `npm pack p-queue@10.0.0` (`24379` bytes,
+  SHA-256 `cc7ad9d70f99b68498a6107bc52368ddabf9e543eb15b9f6e6c0fb36be44cb78`)
+- **Version:** `10.0.0`
+- **Vendored directory:** `src/core/vendor/p-queue/` (7 files, `52366` bytes: `dist/*.js`, `package.json`, `license`)
+- **Entry file:** `src/core/vendor/p-queue/dist/index.js` (zero runtime dependencies, pure ESM)
+- **License file:** `src/core/vendor/p-queue/license` (`1117` bytes,
+  SHA-256 `5c932d88256b4ab958f64a856fa48e8bd1f55bc1d96b8149c65689e0c61789d3`)
+- **License:** MIT License
+- **Note:** `p-queue@10.0.0` is self-contained with zero runtime dependencies (Node built-in `EventTarget`/abort signals only).
+
+## 27. miniplex (MIT License)
+
+- **Repository:** https://github.com/hmans/miniplex
+- **Source tarball:** `npm pack miniplex@2.0.0` (`17283` bytes,
+  SHA-256 `0b1ab78333436eedde0f672135bf41eff5a92d04eba0c869d08e9c8b343571a3`)
+- **Version:** `2.0.0`
+- **Vendored directory:** `src/core/vendor/miniplex/` (25 files total incl. runtime deps, `95282` bytes)
+- **Entry file:** `src/core/vendor/miniplex/dist/miniplex.cjs.js` (CommonJS, loaded via `createRequire`)
+- **Vendored runtime dependencies (all MIT):**
+  - `@miniplex/bucket@2.0.0` (`4857` bytes, SHA-256 `3bc0f6b7d7fabd0d3c897e85c875113bcc01d150ec2d5b96c2e0917026e751f7`)
+  - `@hmans/id@0.0.1` (`1509` bytes, SHA-256 `f0d5d0051e8354faa4c9284de9621ca4e2b119d7e08d23f304ce194bbcbccfbc`)
+  - `@hmans/queue@0.0.1` (`1610` bytes, SHA-256 `2e6eb0547e9466a65f95998262453ee3af954f8bc6c9778846766ce21d8e8aa6`)
+  - `eventery@0.0.4` (`4840` bytes, SHA-256 `fcbd0de7184ddeabd543bc408ec00804f834cb330cb78b53da9d53163ba7edec`)
+- **License file:** `src/core/vendor/miniplex/LICENSE.md` (`1056` bytes,
+  SHA-256 `33221f26a0aa389f4b93a3d9b038e53a84098680202fdc789531998d6a9f4755`)
+- **License:** MIT License
+
+## 28. json-rules-engine (ISC License)
+
+- **Repository:** https://github.com/CacheControl/json-rules-engine
+- **Source tarball:** `npm pack json-rules-engine@7.3.1` (`23089` bytes,
+  SHA-256 `251b1aa3dd5216245eadbac0859b7564115d48a7d3b3a383d93eb903b8b22536`)
+- **Version:** `7.3.1`
+- **Vendored directory:** `src/core/vendor/json-rules-engine/` (30 files total incl. runtime deps, `220876` bytes)
+- **Entry file:** `src/core/vendor/json-rules-engine/dist/index.js` (CommonJS, loaded via `createRequire`)
+- **Vendored runtime dependencies (all MIT):**
+  - `clone@2.1.2` (`5814` bytes, SHA-256 `7df63a618a362185c642f0a65db6f654e586fa727543872b5ba65e59d604e93d`)
+  - `eventemitter2@6.4.4` (`20429` bytes, SHA-256 `031b4a588b3c052699cb1f0b07204822a6d17a3a5f13566f0f8939c3440885cb`)
+  - `hash-it@6.0.0` (`22335` bytes, SHA-256 `86f42a59e9bf46b4fdd12c6836b6cbe1aa9294ad74720bee887673773d014d6d`)
+  - `jsonpath-plus@10.3.0` (`165939` bytes, SHA-256 `f7c8fd5e51ac036ea902e67d932a02af6ba2972a668b3bc6cf2245f0b4414485`,
+    pre-bundled CJS `dist/index-node-cjs.cjs` inlines `jsep` & plugins)
+- **License file:** `src/core/vendor/json-rules-engine/LICENSE` (`741` bytes,
+  SHA-256 `bd246c093e9b7ab1578eeac393048ff38f59a2a47ba328ab7eff80bb703ba1b0`)
+- **License:** ISC License
+
+## 29. boardgame.io core reducer (MIT License — 维护债：2022 年后未更新)
+
+- **Repository:** https://github.com/boardgameio/boardgame.io
+- **Source tarball:** `npm pack boardgame.io@0.50.2` (`560540` bytes,
+  SHA-256 `5a6dcda4d487d0b528b5f371eb39c5e5e1e0f9caeb58a4eb7dabec24872831f6`)
+- **Version:** `0.50.2`
+- **Vendored directory:** `src/core/vendor/boardgame-io/` (21 files total incl. minimal runtime deps, `215685` bytes)
+- **Subset rationale (取舍):** 完整包包含 Koa/Socket.io/React/Svelte 服务端与调试 UI 依赖树（22+ 顶层依赖）。
+  本仓库仅 vendor 纯状态机核心 reducer 5 个 CJS 文件（`core.js`, `initialize-648ccd94.js`,
+  `reducer-6f7cf6b0.js`, `turn-order-4ab12333.js`, `plugin-random-7425844d.js`）及最小运行时依赖。
+- **Vendored runtime dependencies (all MIT):**
+  - `immer@9.0.5` (`233657` bytes, SHA-256 `af808b87ecf897a656f85ac64cad7ae93797303274b92d086ec85a001ce0a672`)
+  - `lodash.isplainobject@4.0.6` (`3031` bytes, SHA-256 `986420e1ce139727af84069d7b88912facac64e5ca1281efd9f55b228fad72d0`)
+  - `rfc6902@5.0.0` (`24918` bytes, SHA-256 `7f512df8bf1e0804014c62f43dab6d008890ef4cd061180ddc063c756ecac420`,
+    npm 包不含独立 LICENSE 文件，package.json 声明 MIT、README 注明 Copyright 2014-2021 Christopher Brown, MIT Licensed)
+- **License file:** `src/core/vendor/boardgame-io/LICENSE` (`1082` bytes,
+  SHA-256 `516bc5dc1560ba43d2097b5f9b4029a23d073ac7feaa94979ac011f4f959620c`)
+- **License:** MIT License
+- **Maintenance debt (维护债):** 上游 `boardgame.io@0.50.2` 自 **2022 年后未再更新**（停更状态）。
+  仅用于纯函数式回合/move 校验与 reducer 状态演化，不暴露网络层/Koa/Socket.io 攻击面；后续如需长期演进可替换为活跃替代或内部精简实现。
