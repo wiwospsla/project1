@@ -29,6 +29,13 @@ import {
   fetchTerraAtlas,
   fetchTerraAtlasDetail,
 } from './terra_atlas_panel.js';
+import {
+  createStoryMapVizState,
+  loadStoryMapVizData,
+  renderStoryFactorsPanel,
+  renderModeMachinePanel,
+  renderStandaloneNav,
+} from './story_map_viz.js';
 
 const el = (tag, attrs = {}, ...children) => {
   const n = document.createElement(tag);
@@ -89,6 +96,24 @@ function initStudioShell() {
     ? window.__P1_PAGE_SCOPE__
     : null;
   const scopedKeepPanels = pageScope && Array.isArray(pageScope.keepPanelIds) ? new Set(pageScope.keepPanelIds) : null;
+  const isStrippedStandalone = Boolean(pageScope && (pageScope.route === '/world' || pageScope.route === '/story-map'));
+  const storyVizState = createStoryMapVizState();
+  if (isStrippedStandalone && typeof document !== 'undefined' && !document.getElementById('smv-css-link')) {
+    const link = document.createElement('link');
+    link.id = 'smv-css-link';
+    link.rel = 'stylesheet';
+    link.href = '/story_map_viz.css';
+    document.head.append(link);
+  }
+  const ensureSmvCss = () => {
+    if (typeof document !== 'undefined' && !document.getElementById('smv-css-link')) {
+      const link = document.createElement('link');
+      link.id = 'smv-css-link';
+      link.rel = 'stylesheet';
+      link.href = '/story_map_viz.css';
+      document.head.append(link);
+    }
+  };
   const store = createStudioStore();
   const audio = createStageAudio();
   let compositor = null;
@@ -4348,7 +4373,11 @@ function initStudioShell() {
   };
 
   // Mount clean 4-zone CSS Grid shell above legacy DOM (legacy stage stays reusable for 'play' mode).
-  const app = el('div', { class: 'ss-app', id: 'ss-app' });
+  const app = el('div', {
+    class: `ss-app${isStrippedStandalone ? ' is-stripped-shell' : ''}`,
+    id: 'ss-app',
+    ...(isStrippedStandalone ? { 'data-standalone-route': pageScope.route } : {}),
+  });
   const topbar = el('header', { class: 'ss-topbar', id: 'ss-topbar' });
   const contextBar = el('div', {
     class: 'ss-context-bar',
@@ -4574,6 +4603,10 @@ function initStudioShell() {
   const splitT = mkSplit('ss-split-h', 'ss-split-tl', 'horizontal', '拖拉调整时间轴高度');
   body.append(left, splitL, center, splitR, right);
   app.append(topbar, contextBar, backboneBar, noticeBar, body, splitT, timeline, playDrawer, mobileBackdrop);
+  if (isStrippedStandalone) {
+    [left, splitL, splitR, right, splitT, timeline, contextBar, backboneBar, playDrawer, monBox, stageSlot]
+      .forEach((n) => n.remove());
+  }
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     if (mobileMoreMenuOpen) {
@@ -4687,6 +4720,31 @@ function initStudioShell() {
         if (node.parentNode !== legacyHome) legacyHome.append(node);
         node.hidden = true;
       }
+    }
+    if (isStrippedStandalone) {
+      L.shell?.remove();
+      L.topbar?.remove();
+      L.status?.remove();
+      L.leftDock?.remove();
+      L.dbDrawer?.remove();
+      const legacyHud = document.getElementById('governor-hud');
+      if (legacyHud) legacyHud.remove();
+      const legacyOther = ['detail-drawer', 'log-drawer', 'project-hub-drawer', 'vn-shortcuts', 'p1-view-switcher'];
+      for (const oid of legacyOther) document.getElementById(oid)?.remove();
+      legacySlot.hidden = wantIds.size === 0;
+      legacyHome.remove();
+      if (pageScope?.route === '/world' || pageScope?.route === '/story-map') {
+        const keepSet = scopedKeepPanels || new Set();
+        for (const ps of LEGACY_DOM_PANELS) {
+          if (!keepSet.has(ps.id)) document.getElementById(ps.domId)?.remove();
+        }
+        if (pageScope.route === '/world') {
+          for (const wid of ['smv-factors-panel', 'smv-mode-machine-panel']) {
+            document.getElementById(wid)?.remove();
+          }
+        }
+      }
+      return;
     }
     legacySlot.hidden = wantIds.size === 0;
     if (L.topbar) {
@@ -5149,6 +5207,12 @@ function initStudioShell() {
   function renderTopbar(st) {
     topbar.replaceChildren();
     closeMobileMoreMenu();
+    if (isStrippedStandalone) {
+      const brand = el('span', { class: 'ss-brand' },
+        pageScope.route === '/world' ? '世界沙盘 · P1' : '故事图谱 · P1');
+      topbar.append(brand, renderStandaloneNav(pageScope.route));
+      return;
+    }
     const mobile = isMobile();
     const mid = el('div', { class: 'ss-top-mid' });
     const bMon = el('button', { type: 'button', class: `ss-btn${st.activeCat !== 'play' ? ' primary' : ''}` }, mobile ? '编辑' : '监视器 · 编辑');
@@ -5625,8 +5689,48 @@ function initStudioShell() {
           if (old && old.parentNode) old.replaceWith(renderPreferenceQualityCard(null));
         });
       }
+      ensureSmvCss();
+      if (!storyVizState.loaded && !storyVizState.loading) {
+        loadStoryMapVizData(storyVizState, stState.resolved?.view || null).then(() => {
+          const oldF = document.getElementById('smv-factors-panel');
+          if (oldF && oldF.parentNode) {
+            oldF.replaceWith(renderStoryFactorsPanel(storyVizState, rerenderViz, vizOpts));
+          }
+          const oldM = document.getElementById('smv-mode-machine-panel');
+          if (oldM && oldM.parentNode) {
+            oldM.replaceWith(renderModeMachinePanel(storyVizState, stState.resolved?.view || null, rerenderViz, modeOpts));
+          }
+        });
+      }
+      const rerenderViz = () => {
+        const oldF = document.getElementById('smv-factors-panel');
+        if (oldF && oldF.parentNode) {
+          oldF.replaceWith(renderStoryFactorsPanel(storyVizState, rerenderViz, vizOpts));
+        }
+        const oldM = document.getElementById('smv-mode-machine-panel');
+        if (oldM && oldM.parentNode) {
+          oldM.replaceWith(renderModeMachinePanel(storyVizState, stState.resolved?.view || null, rerenderViz, modeOpts));
+        }
+      };
+      const vizOpts = {
+        onReload: () => {
+          storyVizState.loaded = false;
+          loadStoryMapVizData(storyVizState, stState.resolved?.view || null).then(rerenderViz);
+        },
+      };
+      const modeOpts = {
+        onTransition: (nextVal) => {
+          store.setActivity('preview', `Mode 视图预演：${nextVal}`, 'mode_fsm_preview');
+        },
+      };
       renderStoryWorkbenchCard(panel, st);
-      renderPreferenceQualityCard(panel);
+      panel.append(
+        renderStoryFactorsPanel(storyVizState, rerenderViz, vizOpts),
+        renderModeMachinePanel(storyVizState, stState.resolved?.view || null, rerenderViz, modeOpts),
+      );
+      if (!isStrippedStandalone) {
+        renderPreferenceQualityCard(panel);
+      }
       cardHost.append(panel);
       return;
     }
@@ -7202,13 +7306,15 @@ function initStudioShell() {
     if (st.snap) comp.setStudio(st.snap);
     if (!comp.isPlaying()) comp.setPlayhead(st.playheadTick);
     renderTopbar(st);
-    renderContextBar(st);
-    renderBackboneBar();
+    if (!isStrippedStandalone) {
+      renderContextBar(st);
+      renderBackboneBar();
+      renderLeft(st);
+      guardPanel('右侧属性面板', right, () => renderRight(st));
+      if (!dragState) renderTimeline(st);
+    }
     renderNotice(st);
-    renderLeft(st);
     guardPanel('中央面板', cardHost, () => renderCenterCards(st));
-    guardPanel('右侧属性面板', right, () => renderRight(st));
-    if (!dragState) renderTimeline(st);
   });
 
   // Refresh after a switch toggle in the RP stage's F8 popover.

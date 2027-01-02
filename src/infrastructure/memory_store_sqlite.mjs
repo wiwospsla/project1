@@ -13,8 +13,10 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isShardHeader, joinShards, shardKeyFor } from '../core/kv_shard.mjs';
 import { canViewEntry, lifeWorld, mergeTimelineEntries } from '../core/life.mjs';
+import { RRF_K } from '../core/memory_index.mjs';
 import { createRpWorldState } from '../core/rp_engine.mjs';
 import { createEmptyStudioState } from '../core/unified_studio_store.mjs';
+import { EMBED_DIM, embedText } from '../core/vector_embed.mjs';
 import {
   DEFAULT_MODEL_DIR,
   DEFAULT_VENDOR_DIR,
@@ -37,12 +39,22 @@ const FALLBACK_LIKE_TIMEOUT_MS = 2000;
 const BACKFILL_CHUNK_SIZE = 50;
 const BACKFILL_TIME_BUDGET_MS = 4;
 const DEFAULT_TOKENIZER = 'trigram';
+const VECTOR_TOP_K_CAP = 50;
+const VECTOR_SIMILARITY_FLOOR = 0.2;
+const VECTOR_SCAN_CAP = 2000;
+const DEFAULT_VECTOR_QUERY_BUDGET_MS = 25;
+const DEFAULT_VECTOR_DAEMON_INTERVAL_MS = 2000;
+const DEFAULT_VECTOR_DAEMON_BATCH_SIZE = 16;
+const DEFAULT_VECTOR_DAEMON_MAX_BATCHES = 1;
+const DEFAULT_VECTOR_DAEMON_BACKOFF_MS = 10000;
 
 const tokenizerCache = new WeakMap();
 const backfillStateByDb = new WeakMap();
 const preparedCache = new WeakMap();
 const likeWorkerCache = new WeakMap();
 const lastSyncStatsByDb = new WeakMap();
+const vectorDaemonByDb = new WeakMap();
+const queryVecCacheByDb = new WeakMap();
 
 function getBackfillState(db) {
   let state = backfillStateByDb.get(db);
@@ -199,11 +211,11 @@ function detectFtsTokenizer(db) {
 
 const schemaInitialized = new WeakSet();
 const SCHEMA_VERSION_KEY = 'schema_version';
-const SCHEMA_VERSION_VALUE = '2';
+const SCHEMA_VERSION_VALUE = '3';
 
-function hasLegacyPrimaryKey(db) {
+function hasLegacyTablePk(db, tableName) {
   try {
-    const info = db.prepare(`PRAGMA table_info(${MEMORY_ENTRIES_TABLE});`).all();
+    const info = db.prepare(`PRAGMA table_info(${tableName});`).all();
     if (!info || info.length === 0) return false;
     const pkCols = info
       .filter((col) => Number(col?.pk) > 0)
@@ -220,9 +232,17 @@ function hasLegacyPrimaryKey(db) {
   }
 }
 
+function hasLegacyPrimaryKey(db) {
+  return hasLegacyTablePk(db, MEMORY_ENTRIES_TABLE);
+}
+
+function hasLegacyVectorPrimaryKey(db) {
+  return hasLegacyTablePk(db, MEMORY_VECTORS_TABLE);
+}
+
 function createMemoryEntriesSchema(db, tokenizer) {
-  // Only touches derived index tables (memory_entries_v1, memory_entries_fts, memory_index_meta_v1).
-  // Never touches rp_kv or any other user-save table.
+  // Only touches derived index tables (memory_entries_v1, memory_entries_fts, memory_index_meta_v1,
+  // memory_vectors_v1). Never touches rp_kv or any other user-save table.
   db.exec(`
     CREATE TABLE IF NOT EXISTS ${MEMORY_ENTRIES_TABLE} (
       actor_id TEXT NOT NULL,
@@ -249,17 +269,17 @@ function createMemoryEntriesSchema(db, tokenizer) {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
-    -- NOTE: memory_vectors_v1 primary key intentionally stays (actor_id, entry_id) in this round
-    -- to avoid expanding scope beyond the lexical/dedupe fix.
     CREATE TABLE IF NOT EXISTS ${MEMORY_VECTORS_TABLE} (
       actor_id TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'life',
       entry_id TEXT NOT NULL,
       dim INTEGER NOT NULL,
       vector BLOB NOT NULL,
       model TEXT NOT NULL,
       updated_at INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (actor_id, entry_id)
+      PRIMARY KEY (actor_id, kind, entry_id)
     );
+    CREATE INDEX IF NOT EXISTS idx_mem_vectors_actor_updated ON ${MEMORY_VECTORS_TABLE}(actor_id, updated_at DESC);
   `);
 
   const ftsExists = db.prepare(
@@ -295,10 +315,11 @@ export function ensureMemoryStoreSchema(db) {
 
   const tokenizer = detectFtsTokenizer(db);
   const needsMigration = hasLegacyPrimaryKey(db);
+  const needsVectorMigration = hasLegacyVectorPrimaryKey(db);
 
   if (needsMigration) {
     // One-time idempotent migration: drop ONLY derived index tables and recreate with
-    // PRIMARY KEY (actor_id, kind, entry_id). rp_kv and memory_vectors_v1 are untouched.
+    // PRIMARY KEY (actor_id, kind, entry_id). rp_kv is untouched.
     db.exec(`
       DROP TRIGGER IF EXISTS trg_mem_entries_ai;
       DROP TRIGGER IF EXISTS trg_mem_entries_ad;
@@ -307,6 +328,13 @@ export function ensureMemoryStoreSchema(db) {
       DROP TABLE IF EXISTS ${MEMORY_ENTRIES_TABLE};
       DROP TABLE IF EXISTS ${MEMORY_META_TABLE};
     `);
+    preparedCache.delete(db);
+  }
+
+  if (needsVectorMigration) {
+    // One-time idempotent migration for derived vector table only: rebuild with
+    // PRIMARY KEY (actor_id, kind, entry_id). Never touches rp_kv.
+    db.exec(`DROP TABLE IF EXISTS ${MEMORY_VECTORS_TABLE};`);
     preparedCache.delete(db);
   }
 
@@ -365,19 +393,19 @@ function getPrepared(db) {
            OR ${MEMORY_ENTRIES_TABLE}.haystack IS NOT excluded.haystack
       `),
       upsertVector: db.prepare(`
-        INSERT INTO ${MEMORY_VECTORS_TABLE} (actor_id, entry_id, dim, vector, model, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(actor_id, entry_id) DO UPDATE SET
+        INSERT INTO ${MEMORY_VECTORS_TABLE} (actor_id, kind, entry_id, dim, vector, model, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(actor_id, kind, entry_id) DO UPDATE SET
           dim = excluded.dim,
           vector = excluded.vector,
           model = excluded.model,
           updated_at = excluded.updated_at
       `),
       selectMissingVectors: db.prepare(`
-        SELECT m.actor_id, m.entry_id, m.text, m.haystack
+        SELECT m.actor_id, m.kind, m.entry_id, m.text, m.haystack
         FROM ${MEMORY_ENTRIES_TABLE} m
         LEFT JOIN ${MEMORY_VECTORS_TABLE} v
-          ON v.actor_id = m.actor_id AND v.entry_id = m.entry_id
+          ON v.actor_id = m.actor_id AND v.kind = m.kind AND v.entry_id = m.entry_id
         WHERE v.entry_id IS NULL
         ORDER BY m.tick DESC, m.seq DESC
         LIMIT ?
@@ -388,6 +416,13 @@ function getPrepared(db) {
       countAll: db.prepare(`SELECT count(*) AS n FROM ${MEMORY_ENTRIES_TABLE}`),
       countActor: db.prepare(`SELECT count(*) AS n FROM ${MEMORY_ENTRIES_TABLE} WHERE actor_id = ?`),
       countVectors: db.prepare(`SELECT count(*) AS n FROM ${MEMORY_VECTORS_TABLE}`),
+      countMissingVectors: db.prepare(`
+        SELECT count(*) AS n
+        FROM ${MEMORY_ENTRIES_TABLE} m
+        LEFT JOIN ${MEMORY_VECTORS_TABLE} v
+          ON v.actor_id = m.actor_id AND v.kind = m.kind AND v.entry_id = m.entry_id
+        WHERE v.entry_id IS NULL
+      `),
       upsertMeta: db.prepare(`
         INSERT INTO ${MEMORY_META_TABLE} (key, value) VALUES (?, ?)
         ON CONFLICT(key) DO UPDATE SET value = excluded.value
@@ -1208,6 +1243,211 @@ function countVectors(db) {
   }
 }
 
+function getQueryVecCache(db) {
+  let cache = queryVecCacheByDb.get(db);
+  if (!cache) {
+    cache = new Map();
+    queryVecCacheByDb.set(db, cache);
+  }
+  return cache;
+}
+
+function decodeVectorBlob(blob, expectedDim) {
+  if (!blob) return null;
+  const bytes = blob instanceof Uint8Array
+    ? blob
+    : new Uint8Array(blob.buffer || blob, blob.byteOffset || 0, blob.byteLength || blob.length || 0);
+  const floatCount = Math.floor(bytes.byteLength / 4);
+  if (expectedDim > 0 && floatCount !== expectedDim) return null;
+  if (floatCount <= 0) return null;
+  const copy = new Uint8Array(floatCount * 4);
+  copy.set(bytes.subarray(0, floatCount * 4));
+  return new Float32Array(copy.buffer);
+}
+
+function dotCosineFloat32(a, b) {
+  if (!a || !b || a.length !== b.length || a.length === 0) return 0;
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = Number(a[i]) || 0;
+    const y = Number(b[i]) || 0;
+    dot += x * y;
+    na += x * x;
+    nb += y * y;
+  }
+  if (na === 0 || nb === 0) return 0;
+  return dot / Math.sqrt(na * nb);
+}
+
+function hasNonZeroVector(vec) {
+  if (!vec || typeof vec.length !== 'number' || vec.length === 0) return false;
+  for (let i = 0; i < vec.length; i += 1) {
+    if (Number(vec[i]) !== 0) return true;
+  }
+  return false;
+}
+
+function isTimeoutError(err) {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const name = String(err.name || '');
+  const msg = String(err.message || err || '');
+  return (
+    code === 'LOCAL_EMBED_TIMEOUT'
+    || code === 'ABORT_ERR'
+    || name === 'AbortError'
+    || name === 'TimeoutError'
+    || /timeout|budget|abort/i.test(msg)
+  );
+}
+
+function getActiveVectorModel(db) {
+  try {
+    const row = db.prepare(`SELECT model, dim FROM ${MEMORY_VECTORS_TABLE} LIMIT 1`).get();
+    if (!row) return { model: '', dim: 0 };
+    return { model: String(row.model || ''), dim: Number(row.dim) || 0 };
+  } catch {
+    return { model: '', dim: 0 };
+  }
+}
+
+function runVectorTopKScan(db, queryVec, {
+  whereSql = '1=1',
+  whereParams = [],
+  similarityFloor = VECTOR_SIMILARITY_FLOOR,
+  topK = VECTOR_TOP_K_CAP,
+  scanCap = VECTOR_SCAN_CAP,
+  deadlineMs = Infinity,
+  expectedModel = '',
+} = {}) {
+  const dim = queryVec.length;
+  const modelClause = expectedModel ? ' AND v.model = ?' : '';
+  const modelParams = expectedModel ? [expectedModel] : [];
+  const sql = [
+    `SELECT m.*, v.dim AS vec_dim, v.vector AS vec_blob, v.model AS vec_model`,
+    `FROM ${MEMORY_VECTORS_TABLE} v`,
+    `JOIN ${MEMORY_ENTRIES_TABLE} m`,
+    `  ON m.actor_id = v.actor_id AND m.kind = v.kind AND m.entry_id = v.entry_id`,
+    `WHERE v.dim = ?${modelClause} AND ${whereSql}`,
+    `ORDER BY m.tick DESC, m.seq DESC`,
+    `LIMIT ?`,
+  ].join(' ');
+  const candidates = db.prepare(sql).all(dim, ...modelParams, ...whereParams, scanCap);
+  const scored = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    if ((i & 31) === 0 && performance.now() > deadlineMs) {
+      return { ok: false, hits: [], timedOut: true, reason: 'vector_query_budget_exceeded' };
+    }
+    const row = candidates[i];
+    const vec = decodeVectorBlob(row.vec_blob, dim);
+    if (!vec) continue;
+    const score = dotCosineFloat32(queryVec, vec);
+    if (score >= similarityFloor) {
+      scored.push({ key: rowKeyOf(row.actor_id, row.kind, row.entry_id), row, score });
+    }
+  }
+  scored.sort((a, b) => (b.score - a.score) || ((Number(b.row.tick) || 0) - (Number(a.row.tick) || 0)));
+  const hits = scored.slice(0, topK);
+  return { ok: true, hits, timedOut: false, reason: '' };
+}
+
+function fuseLexicalAndVectorRrf(lexicalRows, vectorHits, { rrfK = RRF_K } = {}) {
+  // Reuses the exact RRF formula (1 / (k + rank + 1), k=60) from src/core/memory_index.mjs.
+  const k = Number.isFinite(rrfK) && rrfK > 0 ? rrfK : RRF_K;
+  const fused = new Map();
+  const rowByKey = new Map();
+  const orderByKey = new Map();
+
+  for (let i = 0; i < lexicalRows.length; i += 1) {
+    const row = lexicalRows[i];
+    if (!row) continue;
+    const key = rowKeyOf(row.actor_id, row.kind, row.entry_id);
+    if (!rowByKey.has(key)) {
+      rowByKey.set(key, row);
+      orderByKey.set(key, Number(row.tick) || 0);
+    }
+    fused.set(key, (fused.get(key) || 0) + 1 / (k + i + 1));
+  }
+
+  for (let i = 0; i < vectorHits.length; i += 1) {
+    const hit = vectorHits[i];
+    if (!hit || !hit.row) continue;
+    const key = hit.key || rowKeyOf(hit.row.actor_id, hit.row.kind, hit.row.entry_id);
+    if (!rowByKey.has(key)) {
+      rowByKey.set(key, hit.row);
+      orderByKey.set(key, Number(hit.row.tick) || 0);
+    }
+    fused.set(key, (fused.get(key) || 0) + 1 / (k + i + 1));
+  }
+
+  const ranked = [];
+  for (const [key, score] of fused.entries()) {
+    const row = rowByKey.get(key);
+    if (row) ranked.push({ row, score, tick: orderByKey.get(key) || 0 });
+  }
+  ranked.sort((a, b) => (b.score - a.score) || (b.tick - a.tick));
+  return ranked.map((r) => r.row);
+}
+
+function resolveSyncQueryVector(db, q, {
+  vecCount,
+  queryEmbedder,
+  embedBudgetMs,
+  deadlineMs,
+  activeModel,
+}) {
+  if (vecCount <= 0 || !q) {
+    return { ok: false, vec: null, reason: 'vector_stage_not_ready', providerId: 'deferred' };
+  }
+  // Never spawn ONNX or perform async embedding on the synchronous request path.
+  if (typeof queryEmbedder === 'function') {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller && embedBudgetMs > 0
+      ? setTimeout(() => { try { controller.abort(); } catch { /* ignore */ } }, embedBudgetMs)
+      : null;
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    try {
+      const remaining = Math.max(0, Math.floor(deadlineMs - performance.now()));
+      if (remaining <= 0) {
+        return { ok: false, vec: null, reason: 'vector_query_budget_exceeded', providerId: 'injected' };
+      }
+      const res = queryEmbedder(q, {
+        budgetMs: remaining,
+        timeoutMs: remaining,
+        signal: controller?.signal,
+      });
+      if (res && typeof res.then === 'function') {
+        res.catch(() => {});
+        return { ok: false, vec: null, reason: 'vector_query_budget_exceeded', providerId: 'injected' };
+      }
+      if (performance.now() > deadlineMs) {
+        return { ok: false, vec: null, reason: 'vector_query_budget_exceeded', providerId: 'injected' };
+      }
+      if (!Array.isArray(res) && !(res instanceof Float32Array)) {
+        return { ok: false, vec: null, reason: 'vector_query_invalid_vector', providerId: 'injected' };
+      }
+      return { ok: true, vec: res, reason: '', providerId: 'injected' };
+    } catch (err) {
+      const reason = isTimeoutError(err) ? 'vector_query_budget_exceeded' : 'vector_query_embed_failed';
+      return { ok: false, vec: null, reason, providerId: 'injected' };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  const cache = getQueryVecCache(db);
+  if (cache.has(q)) {
+    const cached = cache.get(q);
+    return { ok: true, vec: cached, reason: '', providerId: 'background_vector_cache' };
+  }
+  if (activeModel.model === 'local_hash' && activeModel.dim === EMBED_DIM) {
+    const vec = embedText(q);
+    return { ok: true, vec, reason: '', providerId: 'local_hash' };
+  }
+  return { ok: false, vec: null, reason: 'vector_query_embed_unavailable', providerId: 'background_vector_cache' };
+}
+
 /**
  * Runs a bounded LIKE fallback query inside a background worker_threads worker
  * (reusing memory_backfill_worker.mjs with mode='like_fallback') so full-table LIKE
@@ -1396,12 +1636,14 @@ function scheduleLikeFallbackWorker(db, dbPath, opts) {
 }
 
 /**
- * Stage-1 synchronous top-k query directly against SQLite FTS5.
- * Never reassembles KV shards, never reads unified_studio_state, never clones large arrays,
- * and never executes synchronous LIKE table scans on the request thread.
+ * Stage-1+2 synchronous top-k query directly against SQLite FTS5, optionally fused with
+ * top-k vector recall via RRF (k=60) when vectors are ready and within budget.
+ * Never reassembles KV shards, never reads unified_studio_state, never spawns ONNX on
+ * the request thread, and never executes synchronous LIKE table scans on the request thread.
  */
 export function queryMemoryStore(db, opts = {}) {
   const t0 = Date.now();
+  const perfStart = performance.now();
   ensureMemoryStoreSchema(db);
   const state = getBackfillState(db);
   const tokenizer = state.tokenizer || DEFAULT_TOKENIZER;
@@ -1418,6 +1660,20 @@ export function queryMemoryStore(db, opts = {}) {
   const limit = normalizeLimit(opts.limit, 50);
   const offset = normalizeOffset(opts.offset, opts.page, limit);
   const orderDir = order === 'asc' ? 'ASC' : 'DESC';
+  const embedBudgetMs = Number.isFinite(Number(opts.embedBudgetMs)) && Number(opts.embedBudgetMs) > 0
+    ? Math.min(2000, Number(opts.embedBudgetMs))
+    : DEFAULT_VECTOR_QUERY_BUDGET_MS;
+  const deadlineMs = perfStart + embedBudgetMs;
+  const similarityFloor = typeof opts.vectorSimilarity === 'number' && Number.isFinite(opts.vectorSimilarity)
+    ? opts.vectorSimilarity
+    : VECTOR_SIMILARITY_FLOOR;
+  const vectorTopK = Number.isSafeInteger(Number(opts.vectorTopK)) && Number(opts.vectorTopK) > 0
+    ? Math.min(200, Number(opts.vectorTopK))
+    : Math.max(limit + offset, VECTOR_TOP_K_CAP);
+  const vectorEnabled = opts.hybrid !== false && opts.disableVector !== true;
+  const queryEmbedder = typeof opts.queryEmbedder === 'function'
+    ? opts.queryEmbedder
+    : (typeof opts.embed === 'function' ? opts.embed : null);
 
   const indexedTotal = Number(stmts.countAll.get()?.n) || 0;
   const vecCount = countVectors(db);
@@ -1431,6 +1687,8 @@ export function queryMemoryStore(db, opts = {}) {
   // when the table is empty or backfill is still running, return immediately with
   // degraded:true + reason:'fts_backfill_in_progress' and ensure async backfill is scheduled.
   let rows = [];
+  let lexicalRows = [];
+  let lexicalTotal = 0;
   let total = 0;
   let stage = 'fts';
   let engine = 'sqlite_fts5';
@@ -1440,6 +1698,11 @@ export function queryMemoryStore(db, opts = {}) {
   let matchExpr = '';
   let queryReason = '';
   let queryDegraded = false;
+  let hybrid = false;
+  let vectorHits = [];
+  let vectorReason = '';
+  let vectorDegraded = false;
+  let vectorProviderId = vecCount > 0 ? 'background_vector_cache' : 'deferred';
 
   // Guard against stale 'done' status after an external out-of-band KV write (e.g. direct
   // sqlite test seeding after server.start() completed backfill on an empty DB).
@@ -1450,6 +1713,10 @@ export function queryMemoryStore(db, opts = {}) {
     }, 0).unref?.();
   }
   const effectiveIndexedTotal = indexedTotal;
+  const fetchLimit = vectorEnabled && vecCount > 0 && q
+    ? Math.max(limit + offset, VECTOR_TOP_K_CAP)
+    : limit;
+  const fetchOffset = vectorEnabled && vecCount > 0 && q ? 0 : offset;
 
   if (!q) {
     sqlUsed = `SELECT m.* FROM ${MEMORY_ENTRIES_TABLE} m WHERE ${whereSql} ORDER BY m.tick ${orderDir}, m.seq ${orderDir} LIMIT ? OFFSET ?`;
@@ -1473,8 +1740,9 @@ export function queryMemoryStore(db, opts = {}) {
           `JOIN ${MEMORY_ENTRIES_TABLE} m ON m.rowid = ${MEMORY_FTS_TABLE}.rowid`,
           `WHERE ${MEMORY_FTS_TABLE} MATCH ? AND ${whereSql}`,
         ].join(' ');
-        total = Number(db.prepare(countSql).get(matchExpr, ...whereParams)?.n) || 0;
-        if (total > 0) {
+        lexicalTotal = Number(db.prepare(countSql).get(matchExpr, ...whereParams)?.n) || 0;
+        total = lexicalTotal;
+        if (lexicalTotal > 0) {
           sqlUsed = [
             `SELECT m.* FROM ${MEMORY_FTS_TABLE}`,
             `JOIN ${MEMORY_ENTRIES_TABLE} m ON m.rowid = ${MEMORY_FTS_TABLE}.rowid`,
@@ -1482,14 +1750,17 @@ export function queryMemoryStore(db, opts = {}) {
             `ORDER BY bm25(${MEMORY_FTS_TABLE}), m.tick ${orderDir}, m.seq ${orderDir}`,
             'LIMIT ? OFFSET ?',
           ].join(' ');
-          rows = db.prepare(sqlUsed).all(matchExpr, ...whereParams, limit, offset);
+          lexicalRows = db.prepare(sqlUsed).all(matchExpr, ...whereParams, fetchLimit, fetchOffset);
+          rows = fetchOffset === 0 ? lexicalRows.slice(offset, offset + limit) : lexicalRows;
         } else {
           stage = 'fts';
           engine = 'sqlite_fts5';
           queryReason = 'fts_no_hit';
         }
       } catch {
+        lexicalTotal = 0;
         total = 0;
+        lexicalRows = [];
         rows = [];
         stage = 'fts';
         engine = 'sqlite_fts5';
@@ -1499,7 +1770,9 @@ export function queryMemoryStore(db, opts = {}) {
       // Short-only query (<3 chars under trigram): NEVER run synchronous table scan on request thread.
       stage = 'fts';
       engine = 'sqlite_fts5';
+      lexicalTotal = 0;
       total = 0;
+      lexicalRows = [];
       rows = [];
       queryDegraded = true;
       queryReason = 'short_token_requires_worker';
@@ -1513,6 +1786,60 @@ export function queryMemoryStore(db, opts = {}) {
         scanLimit: FALLBACK_LIKE_SCAN_LIMIT,
         timeoutMs: FALLBACK_LIKE_TIMEOUT_MS,
       });
+    }
+
+    // Optional Stage-2 RRF fusion when vectors are present and request budget allows.
+    if (vectorEnabled && vecCount > 0) {
+      const activeModel = getActiveVectorModel(db);
+      const qVecRes = resolveSyncQueryVector(db, q, {
+        vecCount,
+        queryEmbedder,
+        embedBudgetMs,
+        deadlineMs,
+        activeModel,
+      });
+      vectorProviderId = qVecRes.providerId || vectorProviderId;
+      if (qVecRes.ok && hasNonZeroVector(qVecRes.vec)) {
+        try {
+          const scan = runVectorTopKScan(db, qVecRes.vec, {
+            whereSql,
+            whereParams,
+            similarityFloor,
+            topK: vectorTopK,
+            scanCap: VECTOR_SCAN_CAP,
+            deadlineMs,
+            expectedModel: activeModel.model,
+          });
+          if (scan.ok) {
+            vectorHits = scan.hits;
+            if (vectorHits.length > 0) {
+              const fusedRows = fuseLexicalAndVectorRrf(lexicalRows, vectorHits, {
+                rrfK: Number.isFinite(Number(opts.rrfK)) && Number(opts.rrfK) > 0 ? Number(opts.rrfK) : RRF_K,
+              });
+              const lexSeen = new Set(lexicalRows.map((r) => rowKeyOf(r.actor_id, r.kind, r.entry_id)));
+              let vectorOnlyCount = 0;
+              for (let i = 0; i < vectorHits.length; i += 1) {
+                if (!lexSeen.has(vectorHits[i].key)) vectorOnlyCount += 1;
+              }
+              total = Math.max(fusedRows.length, lexicalTotal + vectorOnlyCount);
+              rows = fusedRows.slice(offset, offset + limit);
+              hybrid = true;
+              stage = 'hybrid_rrf';
+              queryReason = '';
+              queryDegraded = false;
+            }
+          } else {
+            vectorDegraded = true;
+            vectorReason = scan.reason || 'vector_query_budget_exceeded';
+          }
+        } catch {
+          vectorDegraded = true;
+          vectorReason = 'vector_query_failed';
+        }
+      } else if (!qVecRes.ok) {
+        vectorDegraded = true;
+        vectorReason = qVecRes.reason || 'vector_query_embed_unavailable';
+      }
     }
   }
 
@@ -1531,10 +1858,10 @@ export function queryMemoryStore(db, opts = {}) {
   const backfillInProgress = state.status === 'running'
     || (indexedTotal === 0 && state.status !== 'done');
   const vectorStage = vecCount > 0 ? 'ready' : 'pending';
-  const degraded = vectorStage !== 'ready' || backfillInProgress || queryDegraded;
+  const degraded = vectorStage !== 'ready' || backfillInProgress || queryDegraded || vectorDegraded;
   const reason = backfillInProgress
     ? 'fts_backfill_in_progress'
-    : (queryReason || (vectorStage !== 'ready' ? 'vector_stage_not_ready' : ''));
+    : (vectorReason || queryReason || (vectorStage !== 'ready' ? 'vector_stage_not_ready' : ''));
 
   return {
     engine,
@@ -1545,13 +1872,13 @@ export function queryMemoryStore(db, opts = {}) {
     vectorCount: vecCount,
     backfillStatus: state.status,
     queryMs: Date.now() - t0,
-    hybrid: false,
+    hybrid,
     tokens: queryTokens,
     shortTokens,
     matchExpr,
     routes: {
-      lexical: { engine, hits: q ? total : 0 },
-      vector: { engine: vectorStage === 'ready' ? 'sqlite_vector' : null, hits: 0 },
+      lexical: { engine, hits: q ? lexicalTotal : 0 },
+      vector: { engine: vectorStage === 'ready' ? 'sqlite_vector' : null, hits: vectorHits.length },
     },
     items,
     total,
@@ -1562,13 +1889,13 @@ export function queryMemoryStore(db, opts = {}) {
     hasMore: nextOffset !== null,
     nextOffset,
     embedProvider: {
-      id: vectorStage === 'ready' ? 'background_vector_cache' : 'deferred',
+      id: vectorProviderId,
       version: '1.0.0',
       degraded,
       ...(reason ? { reason } : {}),
     },
-    embedCandidates: 0,
-    embedBudgetMs: 0,
+    embedCandidates: hybrid ? vectorHits.length : 0,
+    embedBudgetMs,
     degraded,
     reason,
     ...(opts.includeDebugSql ? { debugSql: sqlUsed } : {}),
@@ -1578,7 +1905,13 @@ export function queryMemoryStore(db, opts = {}) {
 /**
  * Convenience helper to backfill from a file-backed DB path without holding main thread.
  */
-export function scheduleMemoryBackfill(db, { delayMs = 20, dbPath = '', onComplete = null } = {}) {
+export function scheduleMemoryBackfill(db, {
+  delayMs = 20,
+  dbPath = '',
+  onComplete = null,
+  startVectorDaemon = true,
+  vectorDaemonOpts = null,
+} = {}) {
   if (!db) return { cancel() {}, wait: () => Promise.resolve(null) };
   ensureMemoryStoreSchema(db);
   const state = getBackfillState(db);
@@ -1594,6 +1927,12 @@ export function scheduleMemoryBackfill(db, { delayMs = 20, dbPath = '', onComple
     if (cancelled) return;
     promise = rebuildMemoryStoreAsync(db, { dbPath: state.dbPath, isCancelled })
       .then((res) => {
+        if (!cancelled && startVectorDaemon && res?.ok) {
+          startBackgroundVectorDaemon(db, {
+            intervalMs: DEFAULT_VECTOR_DAEMON_INTERVAL_MS,
+            ...(vectorDaemonOpts || {}),
+          });
+        }
         if (typeof onComplete === 'function') onComplete(res);
         return res;
       })
@@ -1604,6 +1943,7 @@ export function scheduleMemoryBackfill(db, { delayMs = 20, dbPath = '', onComple
     cancel() {
       cancelled = true;
       if (timer) { clearTimeout(timer); timer = null; }
+      stopBackgroundVectorDaemon(db);
       if (typeof state.cancelFn === 'function') {
         try { state.cancelFn(); } catch { /* ignore */ }
       }
@@ -1626,9 +1966,22 @@ export function inspectMemoryStoreCounts(dbPath) {
   }
 }
 
+function createHashFallbackEmbedder() {
+  return {
+    model: 'local_hash',
+    dim: EMBED_DIM,
+    async embedMany(texts) {
+      const list = Array.isArray(texts) ? texts : [];
+      return list.map((t) => embedText(String(t || '')));
+    },
+    dispose() {},
+  };
+}
+
 /**
  * Small, interruptible background vectorization worker driver.
  * Reuses local_embedder_node.mjs worker_threads controller; failures never affect FTS stage.
+ * When ONNX weights are absent and fallbackToHash=true, gracefully falls back to local_hash.
  */
 export async function runBackgroundVectorBatch(db, {
   batchSize = 16,
@@ -1638,35 +1991,57 @@ export async function runBackgroundVectorBatch(db, {
   cacheDir,
   signal = null,
   embedder = null,
+  fallbackToHash = false,
+  timeBudgetMs = 200,
 } = {}) {
   if (!db) return { ok: false, written: 0, reason: 'no_db' };
   ensureMemoryStoreSchema(db);
   const ownsEmbedder = !embedder;
   let activeEmbedder = embedder;
+  let degraded = false;
+  let fallbackReason = '';
   if (!activeEmbedder) {
     const avail = isLocalEmbedderAvailable(vendorDir, modelDir);
     if (!avail.available) {
-      return { ok: false, written: 0, reason: avail.reason || 'local_embedder_unavailable' };
-    }
-    try {
-      activeEmbedder = await createLocalEmbedder({ vendorDir, modelDir, cacheDir });
-    } catch (err) {
-      return { ok: false, written: 0, reason: String(err?.message || err || 'embedder_init_failed').slice(0, 120) };
+      if (fallbackToHash) {
+        activeEmbedder = createHashFallbackEmbedder();
+        degraded = true;
+        fallbackReason = avail.reason || 'local_embedder_unavailable';
+      } else {
+        return { ok: false, written: 0, degraded: true, reason: avail.reason || 'local_embedder_unavailable' };
+      }
+    } else {
+      try {
+        activeEmbedder = await createLocalEmbedder({ vendorDir, modelDir, cacheDir });
+      } catch (err) {
+        const errReason = String(err?.message || err || 'embedder_init_failed').slice(0, 120);
+        if (fallbackToHash) {
+          activeEmbedder = createHashFallbackEmbedder();
+          degraded = true;
+          fallbackReason = errReason;
+        } else {
+          return { ok: false, written: 0, degraded: true, reason: errReason };
+        }
+      }
     }
   }
   const stmts = getPrepared(db);
   const size = Math.max(1, Math.min(32, Math.trunc(Number(batchSize) || 16)));
   const rounds = Math.max(1, Math.min(16, Math.trunc(Number(maxBatches) || 1)));
+  const budget = Math.max(1, Number(timeBudgetMs) || 200);
+  const t0 = performance.now();
   let written = 0;
   try {
     for (let r = 0; r < rounds; r += 1) {
       if (signal?.aborted) break;
+      if (r > 0 && (performance.now() - t0) >= budget) break;
       const missing = stmts.selectMissingVectors.all(size);
       if (!missing.length) break;
       const texts = missing.map((row) => String(row.text || row.haystack || '').slice(0, 512));
       const vectors = await activeEmbedder.embedMany(texts, { maxBatch: size, timeoutMs: 8000 });
       if (signal?.aborted) break;
       const now = Date.now();
+      const modelName = String(activeEmbedder.model || LOCAL_EMBED_MODEL);
       db.exec('BEGIN IMMEDIATE;');
       try {
         for (let i = 0; i < missing.length; i += 1) {
@@ -1676,10 +2051,11 @@ export async function runBackgroundVectorBatch(db, {
           const blob = new Uint8Array(f32.buffer, f32.byteOffset, f32.byteLength);
           stmts.upsertVector.run(
             missing[i].actor_id,
+            missing[i].kind || 'life',
             missing[i].entry_id,
             f32.length,
             blob,
-            String(activeEmbedder.model || LOCAL_EMBED_MODEL),
+            modelName,
             now,
           );
           written += 1;
@@ -1691,14 +2067,183 @@ export async function runBackgroundVectorBatch(db, {
       }
       await yieldEventLoop();
     }
-    return { ok: true, written, vectorCount: countVectors(db) };
+    const vectorCount = countVectors(db);
+    const remaining = Number(stmts.countMissingVectors.get()?.n) || 0;
+    return {
+      ok: true,
+      written,
+      vectorCount,
+      remaining,
+      model: String(activeEmbedder.model || LOCAL_EMBED_MODEL),
+      degraded,
+      ...(fallbackReason ? { reason: fallbackReason } : {}),
+    };
   } catch (err) {
-    return { ok: false, written, reason: String(err?.message || err || 'vector_batch_failed').slice(0, 120) };
+    return { ok: false, written, degraded: true, reason: String(err?.message || err || 'vector_batch_failed').slice(0, 120) };
   } finally {
     if (ownsEmbedder && activeEmbedder?.dispose) {
       try { activeEmbedder.dispose(); } catch { /* ignore */ }
     }
   }
+}
+
+function getVectorDaemonState(db) {
+  let state = vectorDaemonByDb.get(db);
+  if (!state) {
+    state = {
+      status: 'idle', // 'idle' | 'running' | 'paused' | 'degraded' | 'stopped'
+      timer: null,
+      controller: null,
+      inFlight: null,
+      lastRunAt: 0,
+      lastError: '',
+      lastWritten: 0,
+      totalWritten: 0,
+      degraded: false,
+      model: '',
+      stopped: false,
+    };
+    vectorDaemonByDb.set(db, state);
+  }
+  return state;
+}
+
+export function getBackgroundVectorDaemonStatus(db) {
+  if (!db) return { status: 'stopped', vectorCount: 0, degraded: true, reason: 'no_db' };
+  const state = getVectorDaemonState(db);
+  return {
+    status: state.status,
+    vectorCount: countVectors(db),
+    lastRunAt: state.lastRunAt,
+    lastWritten: state.lastWritten,
+    totalWritten: state.totalWritten,
+    model: state.model,
+    degraded: state.degraded,
+    reason: state.lastError || '',
+  };
+}
+
+export function stopBackgroundVectorDaemon(db) {
+  if (!db) return;
+  const state = vectorDaemonByDb.get(db);
+  if (!state) return;
+  state.stopped = true;
+  state.status = 'stopped';
+  if (state.timer) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+  if (state.controller) {
+    try { state.controller.abort(); } catch { /* ignore */ }
+    state.controller = null;
+  }
+}
+
+/**
+ * Persistent low-frequency background vectorization driver.
+ * Never enters the HTTP request path. Runs small chunks with event-loop yield and backoff.
+ * Gracefully degrades to local_hash or pauses with degraded=true when ONNX weights are missing.
+ */
+export function startBackgroundVectorDaemon(db, {
+  intervalMs = DEFAULT_VECTOR_DAEMON_INTERVAL_MS,
+  backoffMs = DEFAULT_VECTOR_DAEMON_BACKOFF_MS,
+  batchSize = DEFAULT_VECTOR_DAEMON_BATCH_SIZE,
+  maxBatches = DEFAULT_VECTOR_DAEMON_MAX_BATCHES,
+  vendorDir = DEFAULT_VENDOR_DIR,
+  modelDir = DEFAULT_MODEL_DIR,
+  cacheDir,
+  embedder = null,
+  fallbackToHash = true,
+  timeBudgetMs = 200,
+  onTick = null,
+} = {}) {
+  if (!db) {
+    return { stop() {}, status: () => getBackgroundVectorDaemonStatus(db), runOnce: () => Promise.resolve(null) };
+  }
+  ensureMemoryStoreSchema(db);
+  const state = getVectorDaemonState(db);
+  if (state.timer) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+  state.stopped = false;
+  state.status = 'running';
+
+  const safeInterval = Math.max(50, Number(intervalMs) || DEFAULT_VECTOR_DAEMON_INTERVAL_MS);
+  const safeBackoff = Math.max(safeInterval, Number(backoffMs) || DEFAULT_VECTOR_DAEMON_BACKOFF_MS);
+
+  const scheduleNext = (delay) => {
+    if (state.stopped) return;
+    if (state.timer) clearTimeout(state.timer);
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      runTick().catch(() => null);
+    }, delay);
+    if (typeof state.timer.unref === 'function') state.timer.unref();
+  };
+
+  const runTick = async () => {
+    if (state.stopped) return null;
+    if (state.inFlight) return state.inFlight;
+    const controller = new AbortController();
+    state.controller = controller;
+    const work = runBackgroundVectorBatch(db, {
+      batchSize,
+      maxBatches,
+      vendorDir,
+      modelDir,
+      cacheDir,
+      signal: controller.signal,
+      embedder,
+      fallbackToHash,
+      timeBudgetMs,
+    })
+      .then((res) => {
+        state.lastRunAt = Date.now();
+        state.lastWritten = Number(res?.written) || 0;
+        state.totalWritten += state.lastWritten;
+        state.model = String(res?.model || state.model || '');
+        state.degraded = Boolean(!res?.ok || res?.degraded);
+        state.lastError = String(res?.reason || '');
+        if (!state.stopped) {
+          state.status = !res?.ok ? 'degraded' : (res.degraded ? 'degraded' : 'running');
+        }
+        if (typeof onTick === 'function') {
+          try { onTick(res); } catch { /* ignore */ }
+        }
+        if (!state.stopped) {
+          const nextDelay = !res?.ok
+            ? safeBackoff
+            : ((res.remaining || 0) > 0 ? safeInterval : safeBackoff);
+          scheduleNext(nextDelay);
+        }
+        return res;
+      })
+      .catch((err) => {
+        state.lastRunAt = Date.now();
+        state.degraded = true;
+        state.lastError = String(err?.message || err || 'vector_daemon_error').slice(0, 120);
+        if (!state.stopped) {
+          state.status = 'degraded';
+          scheduleNext(safeBackoff);
+        }
+        return { ok: false, written: 0, degraded: true, reason: state.lastError };
+      })
+      .finally(() => {
+        if (state.controller === controller) state.controller = null;
+        if (state.inFlight === work) state.inFlight = null;
+      });
+    state.inFlight = work;
+    return work;
+  };
+
+  scheduleNext(Math.min(50, safeInterval));
+
+  return {
+    stop: () => stopBackgroundVectorDaemon(db),
+    status: () => getBackgroundVectorDaemonStatus(db),
+    runOnce: () => runTick(),
+  };
 }
 
 export function syncKvWriteMemories(db, key, obj, { getPreset, onWarn } = {}) {

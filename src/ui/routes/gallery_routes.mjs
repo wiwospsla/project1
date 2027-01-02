@@ -208,6 +208,7 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
       const embedProvider = forceLocalEmbedFallbackReason
         ? { id: 'deferred', version: '1.0.0', degraded: true, reason: forceLocalEmbedFallbackReason }
         : result.embedProvider;
+      const hybrid = Boolean(forceLocalEmbedFallbackReason ? false : result.hybrid);
 
       return send(200, {
         ok: true,
@@ -218,7 +219,7 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
         embedProvider,
         degraded,
         reason,
-        hybrid: false,
+        hybrid,
       });
     }
 

@@ -1,0 +1,479 @@
+/* story_map_viz.css - Dark-unified styles for 6 story-grammar factors, xstate Mode machine, and stripped standalone pages. */
+/* Zero light cards on dark shells, >= 4.5:1 text contrast, zero horizontal overflow at 390px. */
+
+.smv-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--p1-color-border, #343d4b);
+  background: var(--p1-color-surface, #1d222a);
+  color: var(--p1-color-ink, #e8edf2);
+  min-width: 0;
+  box-sizing: border-box;
+}
+.smv-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--p1-color-border, #343d4b);
+}
+.smv-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.smv-title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: #e8edf2;
+}
+.smv-sub {
+  font-size: 0.75rem;
+  color: #b8c4d0;
+  line-height: 1.4;
+}
+.smv-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.smv-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #455164;
+  background: #262d38;
+  color: #e8edf2;
+  font-size: 0.71rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.smv-badge.is-ok {
+  border-color: #386153;
+  background: #1a2b25;
+  color: #9fd6c2;
+}
+.smv-badge.is-warn {
+  border-color: #6e5830;
+  background: #2e2618;
+  color: #f0cf8e;
+}
+.smv-factor-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.smv-factor-node {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px;
+  text-align: left;
+  border-radius: 8px;
+  border: 1px solid #455164;
+  background: #262d38;
+  color: #e8edf2;
+  cursor: pointer;
+  min-width: 0;
+  font: inherit;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.smv-factor-node:hover {
+  border-color: #7eb0ea;
+  background: #2c3543;
+}
+.smv-factor-node:focus-visible {
+  outline: 2px solid #7eb0ea;
+  outline-offset: 2px;
+}
+.smv-factor-node.is-selected {
+  border-color: #9fd6c2;
+  background: #1f332c;
+}
+.smv-factor-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.smv-factor-kind {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #9fd6c2;
+}
+.smv-factor-weight {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #f0cf8e;
+  font-variant-numeric: tabular-nums;
+}
+.smv-factor-id {
+  font-size: 0.7rem;
+  color: #b8c4d0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+.smv-factor-summary {
+  font-size: 0.74rem;
+  color: #e8edf2;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.smv-inspector {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #455164;
+  background: #14171c;
+  color: #e8edf2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.smv-inspector-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.smv-inspector-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.smv-inspector-close {
+  padding: 2px 9px;
+  border-radius: 6px;
+  border: 1px solid #56657c;
+  background: #262d38;
+  color: #e8edf2;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.smv-inspector-close:hover {
+  border-color: #9fd6c2;
+  background: #1f332c;
+  color: #9fd6c2;
+}
+.smv-inspector-close:focus-visible {
+  outline: 2px solid #7eb0ea;
+  outline-offset: 2px;
+}
+.smv-inspector-title {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #9fd6c2;
+}
+.smv-inspector-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+  margin: 0;
+}
+.smv-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.smv-kv dt {
+  margin: 0;
+  font-size: 0.7rem;
+  color: #b8c4d0;
+}
+.smv-kv dd {
+  margin: 0;
+  font-size: 0.76rem;
+  color: #e8edf2;
+  overflow-wrap: anywhere;
+}
+.smv-inspector-pre {
+  margin: 0;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid #343d4b;
+  background: #1d222a;
+  color: #e8edf2;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.smv-beats {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.75rem;
+  color: #e8edf2;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* xstate Mode state machine visualizer */
+.smv-fsm-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.smv-fsm-svg-box {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 8px;
+  border: 1px solid #343d4b;
+  background: #14171c;
+  padding: 6px;
+  box-sizing: border-box;
+}
+.smv-fsm-svg {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+}
+.smv-fsm-node-rect {
+  fill: #262d38;
+  stroke: #56657c;
+  stroke-width: 1.5;
+}
+.smv-fsm-node.is-active .smv-fsm-node-rect {
+  fill: #1f332c;
+  stroke: #9fd6c2;
+  stroke-width: 2.5;
+}
+.smv-fsm-node.is-reachable .smv-fsm-node-rect {
+  stroke: #7eb0ea;
+  stroke-dasharray: 4 2;
+}
+.smv-fsm-node-label {
+  fill: #e8edf2;
+  font-size: 12px;
+  font-weight: 700;
+}
+.smv-fsm-node-sub {
+  fill: #b8c4d0;
+  font-size: 10px;
+}
+.smv-fsm-edge {
+  fill: none;
+  stroke: #7eb0ea;
+  stroke-width: 1.8;
+}
+.smv-fsm-edge.is-inactive {
+  stroke: #56657c;
+  stroke-dasharray: 4 3;
+}
+.smv-fsm-edge-label {
+  fill: #f0cf8e;
+  font-size: 10px;
+  font-weight: 600;
+}
+.smv-fsm-transitions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.smv-fsm-btn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid #56657c;
+  background: #262d38;
+  color: #e8edf2;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.smv-fsm-btn:hover:not(:disabled) {
+  border-color: #9fd6c2;
+  background: #1f332c;
+  color: #9fd6c2;
+}
+.smv-fsm-btn:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+.smv-fsm-state-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.smv-fsm-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #455164;
+  background: #262d38;
+  color: #e8edf2;
+  font-size: 0.72rem;
+}
+.smv-fsm-pill.is-active {
+  border-color: #9fd6c2;
+  background: #1a2b25;
+  color: #9fd6c2;
+  font-weight: 700;
+}
+.smv-standalone-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.smv-standalone-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid #455164;
+  background: #262d38;
+  color: #e8edf2;
+  text-decoration: none;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+.smv-standalone-link:hover {
+  border-color: #7eb0ea;
+  background: #2c3543;
+}
+.smv-standalone-link.is-current {
+  border-color: #9fd6c2;
+  background: #1a2b25;
+  color: #9fd6c2;
+}
+
+/* Shell stripping for standalone /world and /story-map routes */
+.ss-app.is-stripped-shell {
+  height: auto;
+  min-height: 100dvh;
+  max-height: none;
+  overflow-x: hidden;
+  overflow-y: visible;
+  background: #14171c;
+  color: #e8edf2;
+}
+.ss-app.is-stripped-shell .ss-body {
+  display: block;
+  flex: 1 0 auto;
+  min-height: 0;
+  overflow: visible;
+  max-width: 1240px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 12px;
+  box-sizing: border-box;
+}
+.ss-app.is-stripped-shell .ss-center {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0;
+  overflow: visible;
+  background: transparent;
+}
+.ss-app.is-stripped-shell .ss-topbar {
+  background: #1d222a;
+  border-bottom: 1px solid #343d4b;
+  color: #e8edf2;
+  padding: 8px 14px;
+}
+.ss-app.is-stripped-shell #ss-left,
+.ss-app.is-stripped-shell #ss-right,
+.ss-app.is-stripped-shell #ss-split-left,
+.ss-app.is-stripped-shell #ss-split-right,
+.ss-app.is-stripped-shell #ss-split-tl,
+.ss-app.is-stripped-shell #ss-timeline,
+.ss-app.is-stripped-shell #ss-backbone-bar,
+.ss-app.is-stripped-shell #ss-context-bar,
+.ss-app.is-stripped-shell #ss-play-drawer,
+.ss-app.is-stripped-shell #ss-monitor-box,
+.ss-app.is-stripped-shell #ss-stage-slot {
+  display: none !important;
+}
+.ss-app.is-stripped-shell .ss-panel,
+.ss-app.is-stripped-shell .ss-wp-shell,
+.ss-app.is-stripped-shell .ss-wp-facts,
+.ss-app.is-stripped-shell .ss-st-graph-card,
+.ss-app.is-stripped-shell .ss-st-svg-wrap,
+.ss-app.is-stripped-shell .ss-note {
+  background: #1d222a;
+  color: #e8edf2;
+  border-color: #343d4b;
+}
+.ss-app.is-stripped-shell .ss-st-svg-wrap {
+  background: #14171c;
+}
+.ss-app.is-stripped-shell .ss-muted,
+.ss-app.is-stripped-shell .ss-wp-meta,
+.ss-app.is-stripped-shell .ss-wp-title small,
+.ss-app.is-stripped-shell .ss-st-graph-legend {
+  color: #b8c4d0;
+}
+.ss-app.is-stripped-shell .ss-wp-title strong,
+.ss-app.is-stripped-shell .ss-st-title-row strong {
+  color: #9fd6c2;
+}
+.ss-app.is-stripped-shell .ss-btn {
+  background: #262d38;
+  border-color: #455164;
+  color: #e8edf2;
+}
+.ss-app.is-stripped-shell .ss-btn.primary {
+  background: #6c9bd2;
+  border-color: #6c9bd2;
+  color: #090d14;
+}
+.ss-app.is-stripped-shell .ss-input,
+.ss-app.is-stripped-shell .ss-select,
+.ss-app.is-stripped-shell .ss-textarea {
+  background: #14171c;
+  border-color: #455164;
+  color: #e8edf2;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.ss-app.is-stripped-shell .ss-note.high {
+  background: #311d1a;
+  border-color: #7a4037;
+  color: #f4b4a8;
+}
+.ss-app.is-stripped-shell .ss-note.ss-st-viewer-banner {
+  background: #2e2618;
+  border-color: #6e5830;
+  color: #f0cf8e;
+}
+
+@media (max-width: 820px) {
+  .smv-factor-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .smv-inspector-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 520px) {
+  .ss-app.is-stripped-shell .ss-body {
+    padding: 8px;
+  }
+  .smv-panel {
+    padding: 9px;
+  }
+  .smv-factor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .smv-fsm-svg-box {
+    overflow-x: hidden;
+  }
+}

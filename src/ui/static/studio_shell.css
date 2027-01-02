@@ -733,9 +733,7 @@
   overflow: hidden;
   border-radius: 8px;
   border: 1px solid var(--p1-rule);
-  background:
-    radial-gradient(circle, #cbbda2 1px, transparent 1px) 0 0 / 24px 24px,
-    linear-gradient(155deg, var(--p1-paper), var(--p1-paper-soft));
+  background: var(--p1-paper, #14171c);
 }
 .ss-st-svg {
   width: 100%;
