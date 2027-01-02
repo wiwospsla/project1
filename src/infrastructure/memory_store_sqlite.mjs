@@ -5,6 +5,7 @@
 // Stage 2: optional background vector store `memory_vectors_v1`; request path never runs ONNX and
 //          marks degraded:true + reason when vectors are not ready while always returning lexical hits.
 
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 import { performance } from 'node:perf_hooks';
@@ -32,6 +33,7 @@ const DEFAULT_BACKFILL_WORKER_PATH = resolve(MODULE_DIR, 'memory_backfill_worker
 
 const MAX_LIMIT = 200;
 const FALLBACK_LIKE_SCAN_LIMIT = 500;
+const FALLBACK_LIKE_TIMEOUT_MS = 2000;
 const BACKFILL_CHUNK_SIZE = 50;
 const BACKFILL_TIME_BUDGET_MS = 4;
 const DEFAULT_TOKENIZER = 'trigram';
@@ -39,6 +41,8 @@ const DEFAULT_TOKENIZER = 'trigram';
 const tokenizerCache = new WeakMap();
 const backfillStateByDb = new WeakMap();
 const preparedCache = new WeakMap();
+const likeWorkerCache = new WeakMap();
+const lastSyncStatsByDb = new WeakMap();
 
 function getBackfillState(db) {
   let state = backfillStateByDb.get(db);
@@ -98,15 +102,20 @@ function normalizeVisibility(entry) {
   return 'public';
 }
 
-function normalizeEntryId(entry, idx = 0) {
+function normalizeEntryId(entry, actorId = '', kind = '', text = '', caption = '') {
   const raw = entry?.id ?? entry?.entryId ?? entry?.entry_id;
   if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
     return String(raw).trim().slice(0, 256);
   }
-  const tick = Number.isFinite(Number(entry?.lifeTick ?? entry?.tick ?? entry?.worldTick))
-    ? Math.trunc(Number(entry?.lifeTick ?? entry?.tick ?? entry?.worldTick))
-    : 0;
-  return `mem_${tick}_${idx}`;
+  const safeActor = String(actorId || entry?.actorId || entry?.actor_id || '').trim();
+  const safeKind = String(kind || entry?.kind || 'life').trim();
+  const safeText = String(text || entry?.text || '').trim();
+  const safeCaption = String(caption || entry?.caption || entry?.title || '').trim();
+  const digest = createHash('sha1')
+    .update(`${safeActor}|${safeKind}|${safeText}|${safeCaption}`)
+    .digest('hex')
+    .slice(0, 24);
+  return `mem_h_${digest}`;
 }
 
 export function normalizeMemoryEntryRow(actorId, entry, seq = 0, nowMs = Date.now()) {
@@ -115,9 +124,9 @@ export function normalizeMemoryEntryRow(actorId, entry, seq = 0, nowMs = Date.no
   if (!text) return null;
   const safeActorId = String(actorId || entry.actorId || entry.actor_id || '').trim();
   if (!safeActorId) return null;
-  const entryId = normalizeEntryId(entry, seq);
   const kind = String(entry.kind || 'life').trim();
   const caption = String(entry.caption || entry.title || '').trim();
+  const entryId = normalizeEntryId(entry, safeActorId, kind, text, caption);
   const speaker = String(entry.speaker || entry.actorName || '').trim();
   const scene = String(entry.sceneName || entry.scene || '').trim();
   const branch = String(entry.branch || '').trim();
@@ -189,17 +198,36 @@ function detectFtsTokenizer(db) {
 }
 
 const schemaInitialized = new WeakSet();
+const SCHEMA_VERSION_KEY = 'schema_version';
+const SCHEMA_VERSION_VALUE = '2';
 
-export function ensureMemoryStoreSchema(db) {
-  if (!db) return { tokenizer: 'unicode61' };
-  if (schemaInitialized.has(db)) {
-    return { tokenizer: tokenizerCache.get(db) || DEFAULT_TOKENIZER };
+function hasLegacyPrimaryKey(db) {
+  try {
+    const info = db.prepare(`PRAGMA table_info(${MEMORY_ENTRIES_TABLE});`).all();
+    if (!info || info.length === 0) return false;
+    const pkCols = info
+      .filter((col) => Number(col?.pk) > 0)
+      .sort((a, b) => Number(a.pk) - Number(b.pk))
+      .map((col) => String(col.name || ''));
+    return !(
+      pkCols.length === 3
+      && pkCols[0] === 'actor_id'
+      && pkCols[1] === 'kind'
+      && pkCols[2] === 'entry_id'
+    );
+  } catch {
+    return false;
   }
+}
+
+function createMemoryEntriesSchema(db, tokenizer) {
+  // Only touches derived index tables (memory_entries_v1, memory_entries_fts, memory_index_meta_v1).
+  // Never touches rp_kv or any other user-save table.
   db.exec(`
     CREATE TABLE IF NOT EXISTS ${MEMORY_ENTRIES_TABLE} (
       actor_id TEXT NOT NULL,
-      entry_id TEXT NOT NULL,
       kind TEXT NOT NULL DEFAULT 'life',
+      entry_id TEXT NOT NULL,
       text TEXT NOT NULL,
       caption TEXT NOT NULL DEFAULT '',
       speaker TEXT NOT NULL DEFAULT '',
@@ -212,7 +240,7 @@ export function ensureMemoryStoreSchema(db) {
       seq INTEGER NOT NULL DEFAULT 0,
       haystack TEXT NOT NULL DEFAULT '',
       updated_at INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (actor_id, entry_id)
+      PRIMARY KEY (actor_id, kind, entry_id)
     );
     CREATE INDEX IF NOT EXISTS idx_mem_entries_actor_tick ON ${MEMORY_ENTRIES_TABLE}(actor_id, tick DESC, seq DESC);
     CREATE INDEX IF NOT EXISTS idx_mem_entries_tick ON ${MEMORY_ENTRIES_TABLE}(tick DESC, seq DESC);
@@ -221,6 +249,8 @@ export function ensureMemoryStoreSchema(db) {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+    -- NOTE: memory_vectors_v1 primary key intentionally stays (actor_id, entry_id) in this round
+    -- to avoid expanding scope beyond the lexical/dedupe fix.
     CREATE TABLE IF NOT EXISTS ${MEMORY_VECTORS_TABLE} (
       actor_id TEXT NOT NULL,
       entry_id TEXT NOT NULL,
@@ -232,7 +262,6 @@ export function ensureMemoryStoreSchema(db) {
     );
   `);
 
-  const tokenizer = detectFtsTokenizer(db);
   const ftsExists = db.prepare(
     `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`,
   ).get(MEMORY_FTS_TABLE);
@@ -244,8 +273,6 @@ export function ensureMemoryStoreSchema(db) {
         content_rowid='rowid',
         tokenize='${tokenizer}'
       );
-    `);
-    db.exec(`
       CREATE TRIGGER IF NOT EXISTS trg_mem_entries_ai AFTER INSERT ON ${MEMORY_ENTRIES_TABLE} BEGIN
         INSERT INTO ${MEMORY_FTS_TABLE}(rowid, haystack) VALUES (new.rowid, new.haystack);
       END;
@@ -258,12 +285,45 @@ export function ensureMemoryStoreSchema(db) {
       END;
     `);
   }
+}
+
+export function ensureMemoryStoreSchema(db) {
+  if (!db) return { tokenizer: 'unicode61' };
+  if (schemaInitialized.has(db)) {
+    return { tokenizer: tokenizerCache.get(db) || DEFAULT_TOKENIZER };
+  }
+
+  const tokenizer = detectFtsTokenizer(db);
+  const needsMigration = hasLegacyPrimaryKey(db);
+
+  if (needsMigration) {
+    // One-time idempotent migration: drop ONLY derived index tables and recreate with
+    // PRIMARY KEY (actor_id, kind, entry_id). rp_kv and memory_vectors_v1 are untouched.
+    db.exec(`
+      DROP TRIGGER IF EXISTS trg_mem_entries_ai;
+      DROP TRIGGER IF EXISTS trg_mem_entries_ad;
+      DROP TRIGGER IF EXISTS trg_mem_entries_au;
+      DROP TABLE IF EXISTS ${MEMORY_FTS_TABLE};
+      DROP TABLE IF EXISTS ${MEMORY_ENTRIES_TABLE};
+      DROP TABLE IF EXISTS ${MEMORY_META_TABLE};
+    `);
+    preparedCache.delete(db);
+  }
+
+  createMemoryEntriesSchema(db, tokenizer);
 
   const state = getBackfillState(db);
   state.tokenizer = tokenizer;
   try {
     db.prepare(`INSERT INTO ${MEMORY_META_TABLE} (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
       .run('tokenizer', tokenizer);
+    db.prepare(`INSERT INTO ${MEMORY_META_TABLE} (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+      .run(SCHEMA_VERSION_KEY, SCHEMA_VERSION_VALUE);
+    if (needsMigration) {
+      db.prepare(`INSERT INTO ${MEMORY_META_TABLE} (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+        .run('backfill_status', 'idle');
+      state.status = 'idle';
+    }
   } catch { /* ignore meta errors */ }
 
   schemaInitialized.add(db);
@@ -276,11 +336,10 @@ function getPrepared(db) {
     stmts = {
       upsertEntry: db.prepare(`
         INSERT INTO ${MEMORY_ENTRIES_TABLE} (
-          actor_id, entry_id, kind, text, caption, speaker, scene,
+          actor_id, kind, entry_id, text, caption, speaker, scene,
           branch, witness, tags_text, visibility, tick, seq, haystack, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(actor_id, entry_id) DO UPDATE SET
-          kind = excluded.kind,
+        ON CONFLICT(actor_id, kind, entry_id) DO UPDATE SET
           text = excluded.text,
           caption = excluded.caption,
           speaker = excluded.speaker,
@@ -293,6 +352,17 @@ function getPrepared(db) {
           seq = excluded.seq,
           haystack = excluded.haystack,
           updated_at = excluded.updated_at
+        WHERE ${MEMORY_ENTRIES_TABLE}.text IS NOT excluded.text
+           OR ${MEMORY_ENTRIES_TABLE}.caption IS NOT excluded.caption
+           OR ${MEMORY_ENTRIES_TABLE}.speaker IS NOT excluded.speaker
+           OR ${MEMORY_ENTRIES_TABLE}.scene IS NOT excluded.scene
+           OR ${MEMORY_ENTRIES_TABLE}.branch IS NOT excluded.branch
+           OR ${MEMORY_ENTRIES_TABLE}.witness IS NOT excluded.witness
+           OR ${MEMORY_ENTRIES_TABLE}.tags_text IS NOT excluded.tags_text
+           OR ${MEMORY_ENTRIES_TABLE}.visibility IS NOT excluded.visibility
+           OR ${MEMORY_ENTRIES_TABLE}.tick IS NOT excluded.tick
+           OR ${MEMORY_ENTRIES_TABLE}.seq IS NOT excluded.seq
+           OR ${MEMORY_ENTRIES_TABLE}.haystack IS NOT excluded.haystack
       `),
       upsertVector: db.prepare(`
         INSERT INTO ${MEMORY_VECTORS_TABLE} (actor_id, entry_id, dim, vector, model, updated_at)
@@ -313,6 +383,8 @@ function getPrepared(db) {
         LIMIT ?
       `),
       deleteActorEntries: db.prepare(`DELETE FROM ${MEMORY_ENTRIES_TABLE} WHERE actor_id = ?`),
+      deleteEntryByKey: db.prepare(`DELETE FROM ${MEMORY_ENTRIES_TABLE} WHERE actor_id = ? AND kind = ? AND entry_id = ?`),
+      selectAllKeys: db.prepare(`SELECT actor_id, kind, entry_id FROM ${MEMORY_ENTRIES_TABLE}`),
       countAll: db.prepare(`SELECT count(*) AS n FROM ${MEMORY_ENTRIES_TABLE}`),
       countActor: db.prepare(`SELECT count(*) AS n FROM ${MEMORY_ENTRIES_TABLE} WHERE actor_id = ?`),
       countVectors: db.prepare(`SELECT count(*) AS n FROM ${MEMORY_VECTORS_TABLE}`),
@@ -351,11 +423,26 @@ export function getMemoryBackfillInfo(db) {
   };
 }
 
+function rowKeyOf(actorId, kind, entryId) {
+  return `${actorId}\u0000${kind}\u0000${entryId}`;
+}
+
+function dedupeMemoryRows(rows) {
+  const map = new Map();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (!row) continue;
+    const key = rowKeyOf(row.actor_id, row.kind, row.entry_id);
+    map.set(key, row);
+  }
+  return map;
+}
+
 function upsertRowWithStmt(stmt, row) {
-  stmt.run(
+  const result = stmt.run(
     row.actor_id,
-    row.entry_id,
     row.kind,
+    row.entry_id,
     row.text,
     row.caption,
     row.speaker,
@@ -369,6 +456,16 @@ function upsertRowWithStmt(stmt, row) {
     row.haystack,
     row.updated_at,
   );
+  return Number(result?.changes) || 0;
+}
+
+/**
+ * Returns the stats from the most recent sync call on `db` without altering
+ * numeric return contracts of syncActorMemoryEntries / syncStudioStateMemories / syncOcGraphMemories.
+ */
+export function getLastMemorySyncStats(db) {
+  if (!db) return { attempted: 0, changed: 0, scope: '', at: 0 };
+  return lastSyncStatsByDb.get(db) || { attempted: 0, changed: 0, scope: '', at: 0 };
 }
 
 /**
@@ -383,6 +480,7 @@ export function syncActorMemoryEntries(db, actorId, entries, { replace = false, 
   const list = Array.isArray(entries) ? entries : [];
   const now = Date.now();
   let written = 0;
+  let changed = 0;
 
   const run = () => {
     if (replace) {
@@ -391,7 +489,7 @@ export function syncActorMemoryEntries(db, actorId, entries, { replace = false, 
     for (let i = 0; i < list.length; i += 1) {
       const row = normalizeMemoryEntryRow(safeActorId, list[i], i, now);
       if (!row) continue;
-      upsertRowWithStmt(stmts.upsertEntry, row);
+      changed += upsertRowWithStmt(stmts.upsertEntry, row);
       written += 1;
     }
   };
@@ -408,6 +506,7 @@ export function syncActorMemoryEntries(db, actorId, entries, { replace = false, 
   } else {
     run();
   }
+  lastSyncStatsByDb.set(db, { attempted: written, changed, scope: 'actor', at: now });
   return written;
 }
 
@@ -420,6 +519,7 @@ export function syncStudioStateMemories(db, nextState, { preset = 'windblume', p
   const actors = nextState.actors && typeof nextState.actors === 'object' ? nextState.actors : {};
   const prevActors = prevState?.actors && typeof prevState.actors === 'object' ? prevState.actors : null;
   let totalWritten = 0;
+  let totalChanged = 0;
   const actorList = Object.values(actors);
   for (let i = 0; i < actorList.length; i += 1) {
     const card = actorList[i];
@@ -438,7 +538,9 @@ export function syncStudioStateMemories(db, nextState, { preset = 'windblume', p
     const merged = mergeTimelineEntries(card, preset);
     if (!merged.length) continue;
     totalWritten += syncActorMemoryEntries(db, card.id, merged, { replace: false, wrapTx: false });
+    totalChanged += getLastMemorySyncStats(db).changed;
   }
+  lastSyncStatsByDb.set(db, { attempted: totalWritten, changed: totalChanged, scope: 'studio', at: Date.now() });
   return totalWritten;
 }
 
@@ -479,10 +581,14 @@ export function syncOcGraphMemories(db, graph, { wrapTx = false } = {}) {
       if (row) rows.push(row);
     }
   }
-  if (!rows.length) return 0;
+  if (!rows.length) {
+    lastSyncStatsByDb.set(db, { attempted: 0, changed: 0, scope: 'oc_graph', at: now });
+    return 0;
+  }
+  let changed = 0;
   const run = () => {
     for (let i = 0; i < rows.length; i += 1) {
-      upsertRowWithStmt(stmts.upsertEntry, rows[i]);
+      changed += upsertRowWithStmt(stmts.upsertEntry, rows[i]);
     }
   };
   if (wrapTx) {
@@ -497,6 +603,7 @@ export function syncOcGraphMemories(db, graph, { wrapTx = false } = {}) {
   } else {
     run();
   }
+  lastSyncStatsByDb.set(db, { attempted: rows.length, changed, scope: 'oc_graph', at: now });
   return rows.length;
 }
 
@@ -577,15 +684,136 @@ function yieldEventLoop() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function rebuildFtsContent(db) {
+  db.exec(`INSERT INTO ${MEMORY_FTS_TABLE}(${MEMORY_FTS_TABLE}) VALUES('rebuild');`);
+}
+
+function pruneStaleIndexRows(db, stmts, authoritativeKeySet) {
+  const existing = stmts.selectAllKeys.all();
+  let deleted = 0;
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    for (let i = 0; i < existing.length; i += 1) {
+      const r = existing[i];
+      if (!r) continue;
+      const key = rowKeyOf(r.actor_id, r.kind, r.entry_id);
+      if (!authoritativeKeySet.has(key)) {
+        stmts.deleteEntryByKey.run(r.actor_id, r.kind, r.entry_id);
+        deleted += 1;
+      }
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+    throw err;
+  }
+  return deleted;
+}
+
+/**
+ * Full authoritative index rebuild (idempotent, testable, NOT for HTTP request path).
+ * Reads authoritative rows from collectAllMemoryRowsFromKv(db), dedupes by (actor_id, kind, entry_id),
+ * deletes stale index rows outside the authoritative set, upserts all authoritative rows, and
+ * forces external-content FTS5 rebuild so content table and FTS table match row-for-row.
+ * Only touches derived index tables; never modifies rp_kv or any other user table.
+ */
+export function rebuildMemoryIndexFull(db, { dbPath = '' } = {}) {
+  if (!db) {
+    return {
+      ok: false,
+      authoritativeTotal: 0,
+      indexedTotal: 0,
+      inserted: 0,
+      changed: 0,
+      deleted: 0,
+      stale: 0,
+      elapsedMs: 0,
+    };
+  }
+  const t0 = Date.now();
+  ensureMemoryStoreSchema(db);
+  if (dbPath && String(dbPath).trim()) {
+    getBackfillState(db).dbPath = String(dbPath).trim();
+  }
+  const stmts = getPrepared(db);
+  const collected = collectAllMemoryRowsFromKv(db);
+  const dedupedMap = dedupeMemoryRows(collected.rows);
+  const authoritativeRows = Array.from(dedupedMap.values());
+  const authoritativeTotal = authoritativeRows.length;
+
+  const existingKeys = stmts.selectAllKeys.all();
+  const staleRows = [];
+  const existingKeySet = new Set();
+  for (let i = 0; i < existingKeys.length; i += 1) {
+    const r = existingKeys[i];
+    if (!r) continue;
+    const key = rowKeyOf(r.actor_id, r.kind, r.entry_id);
+    existingKeySet.add(key);
+    if (!dedupedMap.has(key)) {
+      staleRows.push(r);
+    }
+  }
+  const stale = staleRows.length;
+
+  let inserted = 0;
+  let changed = 0;
+  let deleted = 0;
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    for (let i = 0; i < staleRows.length; i += 1) {
+      const r = staleRows[i];
+      stmts.deleteEntryByKey.run(r.actor_id, r.kind, r.entry_id);
+      deleted += 1;
+    }
+    for (let i = 0; i < authoritativeRows.length; i += 1) {
+      const row = authoritativeRows[i];
+      const key = rowKeyOf(row.actor_id, row.kind, row.entry_id);
+      if (!existingKeySet.has(key)) inserted += 1;
+      changed += upsertRowWithStmt(stmts.upsertEntry, row);
+    }
+    rebuildFtsContent(db);
+    db.exec('COMMIT;');
+  } catch (err) {
+    try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+    throw err;
+  }
+
+  const indexedTotal = Number(stmts.countAll.get()?.n) || 0;
+  const elapsedMs = Date.now() - t0;
+  const state = getBackfillState(db);
+  state.status = 'done';
+  state.indexedTotal = indexedTotal;
+  state.lastBackfillMs = elapsedMs;
+  state.finishedAt = Date.now();
+  try {
+    stmts.upsertMeta.run('indexed_total', String(indexedTotal));
+    stmts.upsertMeta.run('last_backfill_ms', String(elapsedMs));
+    stmts.upsertMeta.run('backfill_status', 'done');
+  } catch { /* ignore meta errors */ }
+
+  return {
+    ok: indexedTotal === authoritativeTotal,
+    authoritativeTotal,
+    indexedTotal,
+    inserted,
+    changed,
+    deleted,
+    stale,
+    elapsedMs,
+  };
+}
+
 function writeRowsWithinBudget(db, stmts, rows, startIdx, maxRows, timeBudgetMs) {
   const endLimit = Math.min(rows.length, startIdx + maxRows);
   const t0 = performance.now();
   let written = 0;
+  let changed = 0;
   let idx = startIdx;
   db.exec('BEGIN IMMEDIATE;');
   try {
     while (idx < endLimit) {
-      upsertRowWithStmt(stmts.upsertEntry, rows[idx]);
+      changed += upsertRowWithStmt(stmts.upsertEntry, rows[idx]);
       idx += 1;
       written += 1;
       if (idx < endLimit && (performance.now() - t0) >= timeBudgetMs) break;
@@ -595,7 +823,7 @@ function writeRowsWithinBudget(db, stmts, rows, startIdx, maxRows, timeBudgetMs)
     try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
     throw err;
   }
-  return { nextIdx: idx, written };
+  return { nextIdx: idx, written, changed };
 }
 
 function runWorkerBackfill(db, dbPath, {
@@ -616,6 +844,7 @@ function runWorkerBackfill(db, dbPath, {
     let writing = false;
     let cancelTimer = null;
     let cancelRequested = false;
+    const seenAuthoritativeKeys = new Set();
 
     const finalize = (fn, val) => {
       if (settled) return;
@@ -682,6 +911,9 @@ function runWorkerBackfill(db, dbPath, {
           return;
         }
         try {
+          const deleted = pruneStaleIndexRows(db, stmts, seenAuthoritativeKeys);
+          rebuildFtsContent(db);
+          const authoritativeTotal = seenAuthoritativeKeys.size;
           const indexedTotal = Number(stmts.countAll.get()?.n) || 0;
           const elapsedMs = Date.now() - t0;
           state.status = 'done';
@@ -691,7 +923,16 @@ function runWorkerBackfill(db, dbPath, {
           stmts.upsertMeta.run('indexed_total', String(indexedTotal));
           stmts.upsertMeta.run('last_backfill_ms', String(elapsedMs));
           stmts.upsertMeta.run('backfill_status', 'done');
-          finalize(resolveRun, { ok: true, indexedTotal, elapsedMs, tokenizer: state.tokenizer, mode: 'worker' });
+          finalize(resolveRun, {
+            ok: indexedTotal === authoritativeTotal,
+            authoritativeTotal,
+            indexedTotal,
+            deleted,
+            stale: deleted,
+            elapsedMs,
+            tokenizer: state.tokenizer,
+            mode: 'worker',
+          });
         } catch (err) {
           finalize(rejectRun, err);
         }
@@ -717,6 +958,10 @@ function runWorkerBackfill(db, dbPath, {
             cleared = true;
           }
           const rows = Array.isArray(msg.rows) ? msg.rows : [];
+          for (let i = 0; i < rows.length; i += 1) {
+            const r = rows[i];
+            if (r) seenAuthoritativeKeys.add(rowKeyOf(r.actor_id, r.kind, r.entry_id));
+          }
           let idx = 0;
           while (idx < rows.length) {
             if (cancelRequested || (typeof isCancelled === 'function' && isCancelled())) {
@@ -818,7 +1063,9 @@ export async function rebuildMemoryStoreAsync(db, {
       const collected = Array.isArray(sourceRows)
         ? { rows: sourceRows }
         : collectAllMemoryRowsFromKv(db);
-      const rows = collected.rows;
+      const dedupedMap = dedupeMemoryRows(collected.rows);
+      const rows = Array.from(dedupedMap.values());
+      const authoritativeTotal = rows.length;
 
       if (clearExisting) {
         db.exec('BEGIN IMMEDIATE;');
@@ -841,6 +1088,9 @@ export async function rebuildMemoryStoreAsync(db, {
         if (idx < rows.length) await yieldEventLoop();
       }
 
+      const deleted = pruneStaleIndexRows(db, stmts, dedupedMap);
+      rebuildFtsContent(db);
+
       const indexedTotal = Number(stmts.countAll.get()?.n) || 0;
       const elapsedMs = Date.now() - t0;
       state.status = 'done';
@@ -850,7 +1100,16 @@ export async function rebuildMemoryStoreAsync(db, {
       stmts.upsertMeta.run('indexed_total', String(indexedTotal));
       stmts.upsertMeta.run('last_backfill_ms', String(elapsedMs));
       stmts.upsertMeta.run('backfill_status', 'done');
-      return { ok: true, indexedTotal, elapsedMs, tokenizer: state.tokenizer, mode: 'chunked' };
+      return {
+        ok: indexedTotal === authoritativeTotal,
+        authoritativeTotal,
+        indexedTotal,
+        deleted,
+        stale: deleted,
+        elapsedMs,
+        tokenizer: state.tokenizer,
+        mode: 'chunked',
+      };
     } catch (err) {
       const elapsedMs = Date.now() - t0;
       state.status = 'error';
@@ -927,10 +1186,6 @@ function buildFilterSql({ actorId = '', viewer = 'self', branch = '', witness = 
   };
 }
 
-function escapeLike(str) {
-  return String(str || '').replace(/[\\%_]/g, '\\$&');
-}
-
 function normalizeLimit(raw, fallback = 50) {
   const n = Number(raw);
   return Number.isSafeInteger(n) && n > 0 ? Math.min(n, MAX_LIMIT) : fallback;
@@ -954,8 +1209,196 @@ function countVectors(db) {
 }
 
 /**
- * Stage-1 synchronous top-k query directly against SQLite FTS5 (+ lightweight LIKE fallback).
- * Never reassembles KV shards, never reads unified_studio_state, never clones large arrays.
+ * Runs a bounded LIKE fallback query inside a background worker_threads worker
+ * (reusing memory_backfill_worker.mjs with mode='like_fallback') so full-table LIKE
+ * scans never execute synchronously on the HTTP request thread.
+ */
+export function runLikeFallbackWorker(dbPath, {
+  tokens = [],
+  filters = {},
+  limit = 50,
+  offset = 0,
+  order = 'desc',
+  scanLimit = FALLBACK_LIKE_SCAN_LIMIT,
+  timeoutMs = FALLBACK_LIKE_TIMEOUT_MS,
+  signal = null,
+} = {}) {
+  const safePath = String(dbPath || '').trim();
+  const safeTokens = Array.isArray(tokens)
+    ? tokens.map((t) => String(t || '').trim()).filter(Boolean)
+    : [];
+  const cap = Number.isSafeInteger(Number(scanLimit)) && Number(scanLimit) > 0
+    ? Number(scanLimit)
+    : FALLBACK_LIKE_SCAN_LIMIT;
+  const timeout = Number.isSafeInteger(Number(timeoutMs)) && Number(timeoutMs) > 0
+    ? Number(timeoutMs)
+    : FALLBACK_LIKE_TIMEOUT_MS;
+
+  if (!safePath || safePath === ':memory:' || !safeTokens.length) {
+    return Promise.resolve({
+      ok: false,
+      rows: [],
+      total: 0,
+      scannedCap: cap,
+      timedOut: false,
+      cancelled: false,
+      reason: !safeTokens.length ? 'no_tokens' : 'no_db_path',
+    });
+  }
+
+  return new Promise((resolveRun) => {
+    let worker = null;
+    let settled = false;
+    let timer = null;
+
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (signal && onAbort) {
+        try { signal.removeEventListener('abort', onAbort); } catch { /* ignore */ }
+      }
+      const w = worker;
+      worker = null;
+      if (w) {
+        w.removeAllListeners('message');
+        w.removeAllListeners('error');
+        w.removeAllListeners('exit');
+        w.terminate().catch(() => {}).finally(() => resolveRun(payload));
+        return;
+      }
+      resolveRun(payload);
+    };
+
+    const onAbort = () => {
+      try { worker?.postMessage({ type: 'cancel' }); } catch { /* ignore */ }
+      finish({ ok: false, rows: [], total: 0, scannedCap: cap, timedOut: false, cancelled: true, reason: 'cancelled' });
+    };
+
+    if (signal?.aborted) {
+      finish({ ok: false, rows: [], total: 0, scannedCap: cap, timedOut: false, cancelled: true, reason: 'cancelled' });
+      return;
+    }
+
+    try {
+      worker = new Worker(DEFAULT_BACKFILL_WORKER_PATH, {
+        workerData: {
+          mode: 'like_fallback',
+          dbPath: safePath,
+          tokens: safeTokens,
+          filters,
+          limit,
+          offset,
+          order,
+          scanLimit: cap,
+          timeoutMs: timeout,
+        },
+      });
+      if (typeof worker.unref === 'function') worker.unref();
+    } catch (err) {
+      finish({
+        ok: false,
+        rows: [],
+        total: 0,
+        scannedCap: cap,
+        timedOut: false,
+        cancelled: false,
+        reason: String(err?.message || err || 'like_worker_spawn_failed').slice(0, 120),
+      });
+      return;
+    }
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    timer = setTimeout(() => {
+      try { worker?.postMessage({ type: 'cancel' }); } catch { /* ignore */ }
+      finish({ ok: false, rows: [], total: 0, scannedCap: cap, timedOut: true, cancelled: true, reason: 'like_worker_timeout' });
+    }, timeout + 250);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    worker.on('message', (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'like_result') {
+        finish({
+          ok: !msg.timedOut && !msg.cancelled,
+          rows: Array.isArray(msg.rows) ? msg.rows : [],
+          total: Number(msg.total) || 0,
+          scannedCap: Number(msg.scannedCap) || cap,
+          timedOut: Boolean(msg.timedOut),
+          cancelled: Boolean(msg.cancelled),
+          reason: msg.timedOut ? 'like_worker_timeout' : (msg.cancelled ? 'cancelled' : ''),
+        });
+        return;
+      }
+      if (msg.type === 'error') {
+        finish({
+          ok: false,
+          rows: [],
+          total: 0,
+          scannedCap: cap,
+          timedOut: false,
+          cancelled: false,
+          reason: String(msg.error || 'like_worker_error').slice(0, 120),
+        });
+      }
+    });
+
+    worker.on('error', (err) => {
+      finish({
+        ok: false,
+        rows: [],
+        total: 0,
+        scannedCap: cap,
+        timedOut: false,
+        cancelled: false,
+        reason: String(err?.message || err || 'like_worker_error').slice(0, 120),
+      });
+    });
+
+    worker.on('exit', (code) => {
+      if (settled) return;
+      finish({
+        ok: false,
+        rows: [],
+        total: 0,
+        scannedCap: cap,
+        timedOut: false,
+        cancelled: code !== 0,
+        reason: code === 0 ? 'like_worker_unexpected_exit' : `like_worker_exit_${code}`,
+      });
+    });
+  });
+}
+
+function scheduleLikeFallbackWorker(db, dbPath, opts) {
+  if (!dbPath || dbPath === ':memory:') return;
+  let active = likeWorkerCache.get(db);
+  if (active?.controller) {
+    try { active.controller.abort(); } catch { /* ignore */ }
+  }
+  const controller = new AbortController();
+  const entry = { controller, timer: null };
+  likeWorkerCache.set(db, entry);
+  const timer = setTimeout(() => {
+    entry.timer = null;
+    runLikeFallbackWorker(dbPath, { ...opts, signal: controller.signal })
+      .catch(() => null)
+      .finally(() => {
+        if (likeWorkerCache.get(db) === entry) {
+          likeWorkerCache.delete(db);
+        }
+      });
+  }, 0);
+  entry.timer = timer;
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
+/**
+ * Stage-1 synchronous top-k query directly against SQLite FTS5.
+ * Never reassembles KV shards, never reads unified_studio_state, never clones large arrays,
+ * and never executes synchronous LIKE table scans on the request thread.
  */
 export function queryMemoryStore(db, opts = {}) {
   const t0 = Date.now();
@@ -992,6 +1435,11 @@ export function queryMemoryStore(db, opts = {}) {
   let stage = 'fts';
   let engine = 'sqlite_fts5';
   let sqlUsed = '';
+  let queryTokens = [];
+  let shortTokens = [];
+  let matchExpr = '';
+  let queryReason = '';
+  let queryDegraded = false;
 
   // Guard against stale 'done' status after an external out-of-band KV write (e.g. direct
   // sqlite test seeding after server.start() completed backfill on an empty DB).
@@ -1008,13 +1456,16 @@ export function queryMemoryStore(db, opts = {}) {
     total = Number(db.prepare(`SELECT count(*) AS n FROM ${MEMORY_ENTRIES_TABLE} m WHERE ${whereSql}`).get(...whereParams)?.n) || 0;
     rows = db.prepare(sqlUsed).all(...whereParams, limit, offset);
   } else if (indexedTotal === 0) {
-    // Table is completely empty during cold-start backfill; skip FTS/LIKE queries.
+    // Table is completely empty during cold-start backfill; skip FTS queries.
     stage = 'backfill_pending';
     engine = 'sqlite_fts5';
     total = 0;
     rows = [];
   } else {
-    const { matchExpr, tokens } = buildFtsMatchTerms(q, tokenizer);
+    const parsed = buildFtsMatchTerms(q, tokenizer);
+    queryTokens = parsed.tokens;
+    shortTokens = parsed.shortTokens;
+    matchExpr = parsed.matchExpr;
     if (matchExpr) {
       try {
         const countSql = [
@@ -1032,32 +1483,36 @@ export function queryMemoryStore(db, opts = {}) {
             'LIMIT ? OFFSET ?',
           ].join(' ');
           rows = db.prepare(sqlUsed).all(matchExpr, ...whereParams, limit, offset);
+        } else {
+          stage = 'fts';
+          engine = 'sqlite_fts5';
+          queryReason = 'fts_no_hit';
         }
       } catch {
         total = 0;
         rows = [];
+        stage = 'fts';
+        engine = 'sqlite_fts5';
+        queryReason = 'fts_no_hit';
       }
-    }
-
-    // Fallback LIKE/substring query so short CJK tokens (<3 chars) or zero FTS hits never produce false total=0.
-    if (total === 0 && tokens.length > 0) {
-      stage = 'like_fallback';
-      engine = 'sqlite_like';
-      const likeParts = tokens.map(() => `m.haystack LIKE ? ESCAPE '\\'`);
-      const likeParams = tokens.map((t) => `%${escapeLike(t)}%`);
-      const likeWhere = `(${likeParts.join(' OR ')}) AND ${whereSql}`;
-      const scanCap = Math.max(limit + offset, FALLBACK_LIKE_SCAN_LIMIT);
-      sqlUsed = [
-        `SELECT m.* FROM ${MEMORY_ENTRIES_TABLE} m WHERE ${likeWhere}`,
-        `ORDER BY m.tick ${orderDir}, m.seq ${orderDir} LIMIT ? OFFSET ?`,
-      ].join(' ');
-      rows = db.prepare(sqlUsed).all(...likeParams, ...whereParams, limit, offset);
-      if (rows.length > 0 || offset > 0) {
-        const countSql = `SELECT count(*) AS n FROM (SELECT 1 FROM ${MEMORY_ENTRIES_TABLE} m WHERE ${likeWhere} LIMIT ?)`;
-        total = Number(db.prepare(countSql).get(...likeParams, ...whereParams, scanCap)?.n) || rows.length;
-      } else {
-        total = 0;
-      }
+    } else if (shortTokens.length > 0) {
+      // Short-only query (<3 chars under trigram): NEVER run synchronous table scan on request thread.
+      stage = 'fts';
+      engine = 'sqlite_fts5';
+      total = 0;
+      rows = [];
+      queryDegraded = true;
+      queryReason = 'short_token_requires_worker';
+      const resolvedPath = resolveDbFilePath(db, opts.dbPath || '');
+      scheduleLikeFallbackWorker(db, resolvedPath, {
+        tokens: shortTokens,
+        filters: { actorId, viewer, branch, witness, kind, excludeKinds },
+        limit,
+        offset,
+        order,
+        scanLimit: FALLBACK_LIKE_SCAN_LIMIT,
+        timeoutMs: FALLBACK_LIKE_TIMEOUT_MS,
+      });
     }
   }
 
@@ -1076,10 +1531,10 @@ export function queryMemoryStore(db, opts = {}) {
   const backfillInProgress = state.status === 'running'
     || (indexedTotal === 0 && state.status !== 'done');
   const vectorStage = vecCount > 0 ? 'ready' : 'pending';
-  const degraded = vectorStage !== 'ready' || backfillInProgress;
+  const degraded = vectorStage !== 'ready' || backfillInProgress || queryDegraded;
   const reason = backfillInProgress
     ? 'fts_backfill_in_progress'
-    : (vectorStage !== 'ready' ? 'vector_stage_not_ready' : '');
+    : (queryReason || (vectorStage !== 'ready' ? 'vector_stage_not_ready' : ''));
 
   return {
     engine,
@@ -1091,6 +1546,9 @@ export function queryMemoryStore(db, opts = {}) {
     backfillStatus: state.status,
     queryMs: Date.now() - t0,
     hybrid: false,
+    tokens: queryTokens,
+    shortTokens,
+    matchExpr,
     routes: {
       lexical: { engine, hits: q ? total : 0 },
       vector: { engine: vectorStage === 'ready' ? 'sqlite_vector' : null, hits: 0 },
