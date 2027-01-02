@@ -27,7 +27,7 @@ export {
 };
 
 export const RENDERER_DELEGATE_SCHEMA = 'p1.renderer_delegate.v1';
-export const RENDERER_IDS = Object.freeze(['rigby2d']);
+export const RENDERER_IDS = Object.freeze(['rigby2d', 'theatre']);
 
 const UPSTREAM_REPO = 'https://github.com/jaisurya-dev-art/rigby2d';
 const UPSTREAM_COMMIT = '60bbd6a070858fc81e3883ea8d541e40a32a5591';
@@ -91,6 +91,9 @@ function buildImageMap(images) {
 export function renderScene(sceneData, { rendererId = 'rigby2d' } = {}) {
   if (!RENDERER_IDS.includes(rendererId)) {
     return { ok: false, code: 'UNKNOWN_RENDERER', rendererId };
+  }
+  if (rendererId !== 'rigby2d') {
+    return { ok: false, code: 'UNSUPPORTED_RENDERER', rendererId };
   }
   if (!isPlain(sceneData) || !isPlain(sceneData.skeleton)) {
     return { ok: false, code: 'INVALID_SCENE_DATA' };

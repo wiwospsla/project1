@@ -218,3 +218,178 @@ export function collectPluginHookTrace(registry, hookName, payload = {}) {
   }
   return hits;
 }
+
+// --- Version negotiation & replaceable plugin slots (host-level declarations only) ---
+
+export const SLOT_SCHEMA = 'p1.plugin_slot.v1';
+
+export const SLOT_CAPABILITIES = Object.freeze([
+  'graph.render',
+  'render.geometry',
+  'render.keyframe',
+  'export.film',
+  'policy.hook',
+]);
+
+export const SLOT_PROVIDERS = Object.freeze({
+  'graph.render': Object.freeze([
+    Object.freeze({
+      id: 'cytoscape',
+      capability: 'graph.render',
+      version: '1.0.0',
+      label: 'Cytoscape 图渲染槽位（声明）',
+      license: 'MIT',
+    }),
+    Object.freeze({
+      id: 'graph_svg',
+      capability: 'graph.render',
+      version: '1.0.0',
+      label: 'SVG 图渲染替代实现（声明）',
+      license: 'MIT(项目自有)',
+    }),
+  ]),
+  'render.geometry': Object.freeze([
+    Object.freeze({
+      id: 'rigby2d',
+      capability: 'render.geometry',
+      version: '4.2.0',
+      label: 'Rigby2D 骨骼几何求值器',
+      license: 'MIT OR Apache-2.0',
+    }),
+  ]),
+  'render.keyframe': Object.freeze([
+    Object.freeze({
+      id: 'theatre',
+      capability: 'render.keyframe',
+      version: '0.7.2',
+      label: 'Theatre.js 关键帧插值器',
+      license: 'Apache-2.0',
+    }),
+  ]),
+  'export.film': Object.freeze([
+    Object.freeze({
+      id: 'p1_film',
+      capability: 'export.film',
+      version: '1.0.0',
+      label: 'P1 离线影像导出器',
+      license: 'MIT(项目自有)',
+    }),
+  ]),
+  'policy.hook': Object.freeze([
+    Object.freeze({
+      id: 'plugin_registry',
+      capability: 'policy.hook',
+      version: '1.0.0',
+      label: 'P1 插件注册表钩子总线',
+      license: 'MIT(项目自有)',
+    }),
+  ]),
+});
+
+function parseSemverParts(version) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/i.exec(String(version ?? '').trim());
+  if (!m) return null;
+  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) };
+}
+
+function resolveSlotEntry(capability, providerId) {
+  const list = SLOT_PROVIDERS[capability];
+  if (!Array.isArray(list)) return null;
+  if (!providerId) return list[0] || null;
+  return list.find((p) => p.id === providerId) || null;
+}
+
+export function negotiateSlot(state, { capability, required = { major: 1, minor: null } } = {}) {
+  if (!SLOT_CAPABILITIES.includes(capability)) {
+    return { ok: false, capability, providerId: '', version: '', code: 'UNKNOWN_CAPABILITY' };
+  }
+  const list = SLOT_PROVIDERS[capability];
+  if (!Array.isArray(list) || !list.length) {
+    return { ok: false, capability, providerId: '', version: '', code: 'NO_PROVIDER' };
+  }
+  const boundId = state?.pluginSlots?.[capability]?.providerId;
+  const entry = boundId ? resolveSlotEntry(capability, boundId) : list[0];
+  if (!entry) {
+    return { ok: false, capability, providerId: String(boundId || ''), version: '', code: 'NO_PROVIDER' };
+  }
+  const pluginEntry = state?.pluginRegistry?.plugins?.[entry.id];
+  if (pluginEntry && pluginEntry.enabled === false) {
+    return { ok: false, capability, providerId: entry.id, version: entry.version, code: 'PLUGIN_DISABLED' };
+  }
+  const parsed = parseSemverParts(entry.version);
+  const reqMajor = required && Number.isInteger(required.major) ? required.major : null;
+  if (reqMajor !== null && (!parsed || parsed.major !== reqMajor)) {
+    return { ok: false, capability, providerId: entry.id, version: entry.version, code: 'INCOMPATIBLE_MAJOR' };
+  }
+  const reqMinor = required && Number.isInteger(required.minor) ? required.minor : null;
+  if (reqMinor !== null && (!parsed || parsed.minor < reqMinor)) {
+    return { ok: false, capability, providerId: entry.id, version: entry.version, code: 'INCOMPATIBLE_MINOR' };
+  }
+  return { ok: true, capability, providerId: entry.id, version: entry.version, code: 'OK' };
+}
+
+export function bindSlot(state, { capability, providerId } = {}) {
+  if (!SLOT_CAPABILITIES.includes(capability)) {
+    return { ok: false, code: 'UNKNOWN_CAPABILITY', capability, providerId: String(providerId || '') };
+  }
+  const target = resolveSlotEntry(capability, providerId);
+  if (!providerId || !target || target.capability !== capability) {
+    return { ok: false, code: 'UNKNOWN_PROVIDER', capability, providerId: String(providerId || '') };
+  }
+  const curId = state?.pluginSlots?.[capability]?.providerId || SLOT_PROVIDERS[capability]?.[0]?.id || '';
+  if (curId === providerId) {
+    return { ok: true, unchanged: true, capability, providerId, state };
+  }
+  const currentEntry = resolveSlotEntry(capability, curId);
+  const curParts = parseSemverParts(currentEntry?.version);
+  const nextParts = parseSemverParts(target.version);
+  if (!curParts || !nextParts || curParts.major !== nextParts.major) {
+    return { ok: false, code: 'INCOMPATIBLE_MAJOR', capability, providerId };
+  }
+  const nextSlots = { ...(state?.pluginSlots || {}), [capability]: { providerId } };
+  const nextState = { ...(state || {}), pluginSlots: nextSlots };
+  return { ok: true, unchanged: false, capability, providerId, version: target.version, state: nextState };
+}
+
+export function disableSlotProvider(state, { capability, providerId } = {}) {
+  const baseReg = ensurePluginRegistry(state);
+  const targetId = providerId || state?.pluginSlots?.[capability]?.providerId || SLOT_PROVIDERS[capability]?.[0]?.id || '';
+  if (!targetId) {
+    return { ok: false, code: 'UNKNOWN_PROVIDER', capability, providerId: '' };
+  }
+  const slotEntry = resolveSlotEntry(capability, targetId);
+  const existing = baseReg.plugins[targetId];
+  const nextEntry = existing
+    ? { ...existing, enabled: false }
+    : {
+      id: targetId,
+      name: slotEntry?.label || targetId,
+      category: '插件槽',
+      version: slotEntry?.version || '1.0.0',
+      enabled: false,
+      custom: true,
+      description: '由 disableSlotProvider 创建的槽位停用记录。',
+      params: {},
+      hooks: [],
+      commands: [],
+    };
+  const nextReg = { ...baseReg, plugins: { ...baseReg.plugins, [targetId]: nextEntry } };
+  return { ok: true, capability, providerId: targetId, enabled: false, state: { ...(state || {}), pluginRegistry: nextReg } };
+}
+
+export function slotReport(state) {
+  const slots = SLOT_CAPABILITIES.map((capability) => {
+    const first = SLOT_PROVIDERS[capability]?.[0];
+    const parsed = parseSemverParts(first?.version);
+    const required = { major: parsed ? parsed.major : 1, minor: null };
+    const res = negotiateSlot(state, { capability, required });
+    return {
+      capability,
+      providerId: res.providerId,
+      version: res.version,
+      ok: res.ok,
+      code: res.code,
+    };
+  });
+  return { schema: SLOT_SCHEMA, slots };
+}

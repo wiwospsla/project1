@@ -178,7 +178,7 @@ test('Rigby2D runtime parses skeleton and RendererDelegate emits 2 mesh draws', 
   assert.equal(sk.bones.length, 3);
 
   assert.equal(RENDERER_DELEGATE_SCHEMA, 'p1.renderer_delegate.v1');
-  assert.deepEqual(RENDERER_IDS, ['rigby2d']);
+  assert.deepEqual(RENDERER_IDS, ['rigby2d', 'theatre']);
   const renderers = listRenderers();
   assert.equal(renderers.length, 1);
   assert.equal(renderers[0].id, 'rigby2d');
