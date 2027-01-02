@@ -108,23 +108,38 @@ function resolveShotMedia(shot) {
   ];
 }
 
+function sampleMemory() {
+  const mu = process.memoryUsage();
+  return { rss: mu.rss, heapUsed: mu.heapUsed };
+}
+
 export function runScaleBenchmark({
   shotCount = BENCH_SHOT_COUNT,
   eventCount = BENCH_EVENT_COUNT,
   stageMaxMs = STAGE_MAX_MS,
   totalMaxMs = TOTAL_MAX_MS,
 } = {}) {
+  const memStart = sampleMemory();
+  let rssPeakBytes = memStart.rss;
+  const trackRss = () => {
+    const cur = process.memoryUsage().rss;
+    if (cur > rssPeakBytes) rssPeakBytes = cur;
+    return cur;
+  };
   const stages = [];
   const board = buildDeterministicBoard(shotCount);
+  trackRss();
   if (board.shots.length !== shotCount) {
     throw new Error(`Expected ${shotCount} shots, got ${board.shots.length}`);
   }
 
   const sBuild = measureStage('buildTimelineFromShots', () => buildTimelineFromShots(board));
+  trackRss();
   const timeline = sBuild.value;
   stages.push({ name: sBuild.name, ms: sBuild.ms });
 
   const sValidate = measureStage('validateTimeline', () => validateTimeline(timeline, board.shots));
+  trackRss();
   const validation = sValidate.value;
   stages.push({ name: sValidate.name, ms: sValidate.ms });
 
@@ -140,6 +155,7 @@ export function runScaleBenchmark({
     'validateTimeline_normalized',
     () => validateTimeline(normalizedTimeline, board.shots),
   );
+  trackRss();
   const validationNorm = sValidateNorm.value;
   stages.push({ name: sValidateNorm.name, ms: sValidateNorm.ms });
   if (!validationNorm.ok) {
@@ -155,6 +171,7 @@ export function runScaleBenchmark({
     }
     return samples;
   });
+  trackRss();
   stages.push({ name: sSampleBoard.name, ms: sSampleBoard.ms });
 
   const tlDur = timelineDuration(normalizedTimeline);
@@ -166,12 +183,14 @@ export function runScaleBenchmark({
     }
     return samples;
   });
+  trackRss();
   stages.push({ name: sSampleTimeline.name, ms: sSampleTimeline.ms });
 
   const sOverlaps = measureStage(
     'detectTimelineOverlaps',
     () => detectTimelineOverlaps(normalizedTimeline),
   );
+  trackRss();
   const overlaps = sOverlaps.value;
   stages.push({ name: sOverlaps.name, ms: sOverlaps.ms });
 
@@ -179,10 +198,12 @@ export function runScaleBenchmark({
     'playbackManifest',
     () => playbackManifest(board, resolveShotMedia),
   );
+  trackRss();
   const manifest = sManifest.value;
   stages.push({ name: sManifest.name, ms: sManifest.ms });
 
   const events = buildDeterministicEvents(eventCount);
+  trackRss();
   if (events.length !== eventCount) {
     throw new Error(`Expected ${eventCount} events, got ${events.length}`);
   }
@@ -191,6 +212,7 @@ export function runScaleBenchmark({
     'gateEventExecution_commit',
     () => gateEventExecution(events, [], { mode: 'commit' }),
   );
+  trackRss();
   const firstRun = sCommit.value;
   stages.push({ name: sCommit.name, ms: sCommit.ms });
 
@@ -199,6 +221,7 @@ export function runScaleBenchmark({
     'gateEventExecution_dedupe_full',
     () => gateEventExecution(events, allKeys, { mode: 'commit' }),
   );
+  trackRss();
   const dedupeFull = sDedupeFull.value;
   stages.push({ name: sDedupeFull.name, ms: sDedupeFull.ms });
 
@@ -206,11 +229,14 @@ export function runScaleBenchmark({
     'gateEventExecution_dedupe_window',
     () => gateEventExecution(events, firstRun.appliedKeys, { mode: 'commit' }),
   );
+  trackRss();
   const dedupeWindow = sDedupeWindow.value;
   stages.push({ name: sDedupeWindow.name, ms: sDedupeWindow.ms });
 
   const claims = buildDeterministicClaims(shotCount);
   const sArbiter = measureStage('arbitrateRenderClaims', () => arbitrateRenderClaims(claims));
+  const memEnd = sampleMemory();
+  if (memEnd.rss > rssPeakBytes) rssPeakBytes = memEnd.rss;
   const arbitration = sArbiter.value;
   stages.push({ name: sArbiter.name, ms: sArbiter.ms });
 
@@ -263,6 +289,11 @@ export function runScaleBenchmark({
     stages,
     totalMs,
     maxStageMs,
+    rssStartBytes: memStart.rss,
+    rssBytes: memEnd.rss,
+    rssPeakBytes,
+    heapUsedStartBytes: memStart.heapUsed,
+    heapUsedBytes: memEnd.heapUsed,
     thresholds: { stageMaxMs, totalMaxMs },
     checks,
     sampleCaption: sSampleBoard.value[0]?.shot?.caption || '',
@@ -281,7 +312,9 @@ if (isDirectRun()) {
   console.log(stageJson);
   console.log(
     `${tag} shots=${result.shots} events=${result.events}`
-    + ` ms=${stageJson} total=${result.totalMs} maxStage=${result.maxStageMs}`,
+    + ` ms=${stageJson} total=${result.totalMs} maxStage=${result.maxStageMs}`
+    + ` rssStart=${result.rssStartBytes} rss=${result.rssBytes}`
+    + ` rssPeak=${result.rssPeakBytes} heapUsed=${result.heapUsedBytes}`,
   );
   if (!result.ok) {
     console.error(`CHECKS_FAILED ${JSON.stringify(result.checks)}`);

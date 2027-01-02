@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>视频导出 · P1 Studio</title>
+<style>
+  :root {
+    --bg: #0f141d;
+    --panel: #171f2c;
+    --border: #2c384e;
+    --text: #e6edf7;
+    --muted: #9aa7bd;
+    --accent: #67b8ff;
+    --ok: #5dd39e;
+    --err: #ff7b72;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+    padding: 24px;
+  }
+  .ve-shell { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  .ve-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+  .ve-head h1 { margin: 0; font-size: 20px; }
+  .ve-meta { font-size: 13px; color: var(--muted); }
+  .ve-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .ve-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .ve-btn {
+    border: 1px solid var(--border);
+    background: #223047;
+    color: var(--text);
+    padding: 8px 16px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .ve-btn:hover:not(:disabled) { background: #2c3f5d; border-color: var(--accent); }
+  .ve-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .ve-btn-primary { background: #1e4b7a; border-color: var(--accent); }
+  .ve-status {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: #101722;
+    border: 1px solid var(--border);
+    font-size: 13px;
+    color: var(--text);
+  }
+  .ve-status[data-kind="ok"] { border-color: var(--ok); color: var(--ok); }
+  .ve-status[data-kind="error"] { border-color: var(--err); color: var(--err); }
+  .ve-canvas {
+    width: 100%;
+    max-width: 640px;
+    aspect-ratio: 16 / 9;
+    background: #0b0f17;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    display: block;
+  }
+  .ve-receipt {
+    margin: 0;
+    padding: 12px;
+    border-radius: 6px;
+    background: #0b0f17;
+    border: 1px solid var(--border);
+    font-size: 12px;
+    overflow: auto;
+    max-height: 280px;
+    color: #cfe1ff;
+  }
+  .ve-link { color: var(--accent); text-decoration: none; font-size: 13px; }
+  .ve-link:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="ve-shell">
+  <header class="ve-head">
+    <h1>真视频导出（WebCodecs VP9）</h1>
+    <span class="ve-meta" id="ve-summary">只读 SceneData / 分镜板 · 导出不修改 studioRev</span>
+  </header>
+
+  <section class="ve-card">
+    <div class="ve-controls">
+      <button type="button" id="btn-export-mp4" class="ve-btn ve-btn-primary">导出 mp4</button>
+      <button type="button" id="btn-export-webm" class="ve-btn">导出 webm</button>
+      <button type="button" id="btn-load-sample" class="ve-btn" hidden>载入示例分镜</button>
+      <span class="ve-meta" id="ve-spec">640×368 · 24 fps · VP9 (vp09.00.10.08)</span>
+    </div>
+    <p id="ve-status" class="ve-status" role="status">正在读取当前分镜数据…</p>
+    <canvas id="ve-canvas" class="ve-canvas" width="640" height="368"></canvas>
+    <div id="ve-download-wrap" hidden>
+      <a id="ve-download-link" class="ve-link" href="#" target="_blank" rel="noopener">打开已导出的视频文件</a>
+    </div>
+    <pre id="ve-receipt" class="ve-receipt" hidden></pre>
+  </section>
+</div>
+<script type="module" src="/video_export.js"></script>
+</body>
+</html>

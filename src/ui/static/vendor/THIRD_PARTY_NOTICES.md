@@ -249,3 +249,37 @@ This project vendors the following unmodified upstream bundles locally so that e
   Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
   and/or sell copies, subject to retaining the copyright and permission notice.
   Provided "AS IS" without warranty.
+
+## 14. mp4-muxer (MIT License)
+
+- **Repository:** https://github.com/Vanilagy/mp4-muxer
+- **Source tarball:** `https://registry.npmjs.org/mp4-muxer/-/mp4-muxer-5.2.2.tgz` (`33785` bytes,
+  SHA-256 `5f6c7bae9ad005b32f7fab99268326fe767d7da23e0bb03798c9139861317162`)
+- **Version:** `5.2.2`
+- **Vendored bundle:** `src/ui/static/vendor/mp4-muxer/mp4-muxer.js`
+  - **Upstream path:** `package/build/mp4-muxer.mjs` (renamed `.js` so repo-wide `.mjs` static checks ignore vendor code)
+  - **Size:** `69011` bytes
+  - **SHA-256:** `d2c4c782f180c86ed30b1f5d9487a34a0d370bf9b4535285734ea187d38f9bb5`
+- **License file:** `src/ui/static/vendor/mp4-muxer/LICENSE` (`1065` bytes,
+  SHA-256 `75c54aae7ef6ad652f684f9dd3b71e4dcef86ccebd88cf441ceed7f5eec037c5`)
+- **License summary:** MIT License — Copyright (c) 2023 Vanilagy.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.
+
+## 15. webm-muxer (MIT License)
+
+- **Repository:** https://github.com/Vanilagy/webm-muxer
+- **Source tarball:** `https://registry.npmjs.org/webm-muxer/-/webm-muxer-5.1.4.tgz` (`28644` bytes,
+  SHA-256 `36ece4765ce3e044fbf5b70fbf798b399892ff21f6b001348302f1c45e1b3183`)
+- **Version:** `5.1.4`
+- **Vendored bundle:** `src/ui/static/vendor/webm-muxer/webm-muxer.js`
+  - **Upstream path:** `package/build/webm-muxer.mjs` (renamed `.js` so repo-wide `.mjs` static checks ignore vendor code)
+  - **Size:** `64944` bytes
+  - **SHA-256:** `53710543cecc4db7b6cd23fb0d9b308aa3374697f43a6149a8497f0a8547f0cb`
+- **License file:** `src/ui/static/vendor/webm-muxer/LICENSE` (`1065` bytes,
+  SHA-256 `1619f937fa43f768d38d2bfb35d228258e0dffe1f71c4202b338df20e68ff680`)
+- **License summary:** MIT License — Copyright (c) 2022 Vanilagy.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.
