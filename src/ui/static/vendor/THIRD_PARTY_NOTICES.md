@@ -398,3 +398,57 @@ This project vendors the following unmodified upstream bundles locally so that e
   Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
   and/or sell copies, subject to retaining the copyright and permission notice.
   Provided "AS IS" without warranty.
+
+## 23. onnxruntime-web (MIT License)
+
+- **Repository:** https://github.com/microsoft/onnxruntime
+- **Source tarball:** `https://registry.npmmirror.com/onnxruntime-web/-/onnxruntime-web-1.31.1.tgz`
+- **Version:** `1.31.1`
+- **Vendored directory:** `src/core/vendor/local_embedder/ort/` (3 files, total `14926949` bytes / `14.24 MB`, runtime library — not model weights):
+  - `ort.wasm.bundle.min.js`: `77024` bytes, SHA-256 `51bd7168175767324ab0acfcfc4ca94a096a3826e3ebac9ccc4f195eb865f8dd` (copied from `dist/ort.wasm.bundle.min.mjs`)
+  - `ort-wasm-simd-threaded.wasm`: `14848852` bytes, SHA-256 `4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d`
+  - `LICENSE`: `1073` bytes, SHA-256 `2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c`
+  - Paired with `src/core/vendor/local_embedder/package.json` (`{ "type": "module" }`, `25` bytes) so repo `.mjs` scans ignore vendor bundles.
+- **License file:** `src/core/vendor/local_embedder/ort/LICENSE`
+- **License:** MIT License
+- **License summary:** MIT License — Copyright (c) Microsoft Corporation.
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.
+
+## 24. @huggingface/tokenizers (Apache License 2.0)
+
+- **Repository:** https://github.com/huggingface/transformers.js
+- **Source tarball:** `https://registry.npmmirror.com/@huggingface/tokenizers/-/tokenizers-0.3.0.tgz`
+- **Version:** `0.3.0`
+- **Vendored directory:** `src/core/vendor/local_embedder/tokenizers/` (2 files, total `66694` bytes / `0.06 MB`, runtime library — not model weights):
+  - `tokenizers.min.js`: `55337` bytes, SHA-256 `4878884d45fb48400e0cdb3c9ba1af906ea737260c7beda874aaae3b3490edd6` (copied from `dist/tokenizers.min.mjs`)
+  - `LICENSE`: `11357` bytes, SHA-256 `c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4`
+- **License file:** `src/core/vendor/local_embedder/tokenizers/LICENSE`
+- **License:** Apache License, Version 2.0
+- **License summary:** Apache License, Version 2.0 — Copyright Hugging Face Inc.
+  Provided on an "AS IS" basis without warranties or conditions of any kind.
+
+## 25. BAAI/bge-small-zh-v1.5 (Xenova ONNX quantized export, MIT License — NOT committed to Git)
+
+- **权重不入库 (Weights excluded from Git):** Model weights and tokenizer JSON files are **not** stored in the Git repository. They are gitignored under `data/models/` (`*.onnx`).
+- **Upstream model:** https://huggingface.co/BAAI/bge-small-zh-v1.5
+- **ONNX export:** https://huggingface.co/Xenova/bge-small-zh-v1.5
+- **Download mirror URL:** `https://hf-mirror.com/Xenova/bge-small-zh-v1.5/resolve/main/<remotePath>`
+- **Local runtime path:** `data/models/bge-small-zh-v1.5/` (overridable via `P1_LOCAL_MODEL_DIR`; 5 files, total `24452155` bytes / `23.32 MB`)
+- **Fetch & verify script:** `scripts/p1_fetch_local_model.mjs`
+  - Verify only (default): `node scripts/p1_fetch_local_model.mjs --verify`
+  - Download & verify: `node scripts/p1_fetch_local_model.mjs --download`
+- **Expected files & SHA-256 checksums:**
+  - `model_quantized.onnx` (remote: `onnx/model_quantized.onnx`, `24010842` bytes): `15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc`
+  - `tokenizer.json` (`439125` bytes): `48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26`
+  - `tokenizer_config.json` (`367` bytes): `e6f3b96db926a37d4039995fbf5ad17de158dfb8f6343d607e4dbaad18d75f5a`
+  - `config.json` (`716` bytes): `d4193ead3a810fd694fa8a31d7fc72fbaebc0668b603e398734bf2f6538ff42f`
+  - `LICENSE` (`1105` bytes): `739026ca178a6fe3bb7d0eec4c0712330e90ad3def80e37f6fc2c4bcbf858fe1`
+- **License file:** `data/models/bge-small-zh-v1.5/LICENSE` (local copy, MIT License)
+- **License:** MIT License
+- **Distribution note:** Excluded from both Git and all `.p1pack` exports (`backup_pack.mjs` only packs `entries/` allowlisted payloads). When weights are absent locally, P1 automatically falls back to `local_hash` with `degraded: true`.
+- **License summary:** MIT License — Copyright (c) 2023 Beijing Academy of Artificial Intelligence (BAAI).
+  Permission is granted free of charge to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies, subject to retaining the copyright and permission notice.
+  Provided "AS IS" without warranty.

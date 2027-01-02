@@ -1,4 +1,4 @@
-﻿node_modules/
+node_modules/
 data/*.sqlite
 data/*.sqlite-wal
 data/*.sqlite-shm
@@ -7,3 +7,7 @@ assets/asset_*
 config/app_config.json
 *.tmp
 .DS_Store
+data/models/
+*.onnx
+src/core/vendor/**/model*.onnx
+src/core/vendor/**/tokenizer*.json

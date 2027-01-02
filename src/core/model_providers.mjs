@@ -538,7 +538,12 @@ export function embedWithProvider(registry, text, opts = {}) {
     prefer: opts.prefer || '',
   });
   const chosen = neg.provider;
-  const transformersImpl = typeof opts.transformersEmbed === 'function' ? opts.transformersEmbed : null;
+  const injectedEmbed = typeof opts.localEmbedder?.embed === 'function'
+    ? (val, o) => opts.localEmbedder.embed(val, o)
+    : null;
+  const transformersImpl = typeof opts.transformersEmbed === 'function'
+    ? opts.transformersEmbed
+    : injectedEmbed;
 
   if (chosen && chosen.id === 'local_transformers' && transformersImpl) {
     try {
@@ -553,6 +558,83 @@ export function embedWithProvider(registry, text, opts = {}) {
           reason: neg.reason || '',
         };
       }
+      if (vec && typeof vec.then === 'function') {
+        return {
+          ok: true,
+          vector: embedText(safeText),
+          providerId: 'local_hash',
+          providerVersion: registry?.providers?.local_hash?.version || '1.0.0',
+          degraded: true,
+          reason: 'transformers_embed_async_requires_embedWithProviderAsync',
+        };
+      }
+    } catch (err) {
+      const errReason = redactProviderSecrets(err?.message || 'transformers_embed_failed');
+      return {
+        ok: true,
+        vector: embedText(safeText),
+        providerId: 'local_hash',
+        providerVersion: registry?.providers?.local_hash?.version || '1.0.0',
+        degraded: true,
+        reason: errReason,
+      };
+    }
+  }
+
+  const fallbackReason = chosen && chosen.id === 'local_transformers' && !transformersImpl
+    ? 'transformers_embed_fn_missing'
+    : (neg.reason || '');
+  const fallbackDegraded = chosen?.id !== 'local_hash' ? true : neg.degraded;
+  return {
+    ok: true,
+    vector: embedText(safeText),
+    providerId: 'local_hash',
+    providerVersion: registry?.providers?.local_hash?.version || '1.0.0',
+    degraded: Boolean(fallbackDegraded),
+    reason: redactProviderSecrets(fallbackReason),
+  };
+}
+
+/**
+ * Async variant of embedWithProvider that supports Promise-returning local ONNX embedders.
+ * Automatically degrades to deterministic local_hash on missing impl, rejection, or invalid vector.
+ */
+export async function embedWithProviderAsync(registry, text, opts = {}) {
+  const safeText = String(text ?? '');
+  const neg = negotiateProvider(registry, {
+    kind: 'embedding',
+    required: opts.required || { major: 1 },
+    prefer: opts.prefer || '',
+  });
+  const chosen = neg.provider;
+  const injectedEmbed = typeof opts.localEmbedder?.embed === 'function'
+    ? (val, o) => opts.localEmbedder.embed(val, o)
+    : null;
+  const transformersImpl = typeof opts.transformersEmbed === 'function'
+    ? opts.transformersEmbed
+    : injectedEmbed;
+
+  if (chosen && chosen.id === 'local_transformers' && transformersImpl) {
+    try {
+      const vec = await transformersImpl(safeText, opts);
+      if (Array.isArray(vec) && vec.length > 0) {
+        return {
+          ok: true,
+          vector: vec,
+          providerId: chosen.id,
+          providerVersion: chosen.version,
+          degraded: neg.degraded,
+          reason: neg.reason || '',
+        };
+      }
+      return {
+        ok: true,
+        vector: embedText(safeText),
+        providerId: 'local_hash',
+        providerVersion: registry?.providers?.local_hash?.version || '1.0.0',
+        degraded: true,
+        reason: 'transformers_embed_empty_vector',
+      };
     } catch (err) {
       const errReason = redactProviderSecrets(err?.message || 'transformers_embed_failed');
       return {

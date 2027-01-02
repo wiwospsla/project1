@@ -8,7 +8,8 @@ import { applyStudioAction, createEmptyStudioState } from '../../core/unified_st
 import { createRpWorldState } from '../../core/rp_engine.mjs';
 import { canViewEntry, lifeWorld, lifeSnapshot, mergeTimelineEntries } from '../../core/life.mjs';
 import { createMemoryIndex, queryMemoryIndex } from '../../core/memory_index.mjs';
-import { resolveModelProviders, embedWithProvider } from '../../core/model_providers.mjs';
+import { resolveModelProviders, embedWithProvider, embedWithProviderAsync } from '../../core/model_providers.mjs';
+import { createLocalEmbedder, isLocalEmbedderAvailable } from '../../infrastructure/local_embedder_node.mjs';
 import { mediaKey } from '../../core/subject_index.mjs';
 import { recordHistoryStep } from '../../core/sharded_history.mjs';
 import { uploadAsset } from './asset_routes.mjs';
@@ -97,18 +98,51 @@ export async function handleMemoryRecall({ method, request, response, ctx }) {
   }
 
   const visibleEntries = entries.filter((e) => e && e.text && canViewEntry(e, viewer));
-  const modelRegistry = resolveModelProviders(process.env);
-  const embedProbe = embedWithProvider(modelRegistry, q || 'recall');
+  const modelRegistry = resolveModelProviders(process.env, {
+    probeTransformers: () => isLocalEmbedderAvailable(ctx?.localEmbedderDir, ctx?.localModelDir),
+  });
+  let localEmbedder = null;
+  let localEmbedErr = '';
+  if (modelRegistry.providers?.local_transformers?.available) {
+    try {
+      const embedderOpts = {};
+      if (ctx?.localEmbedderDir) embedderOpts.vendorDir = ctx.localEmbedderDir;
+      if (ctx?.localModelDir) embedderOpts.modelDir = ctx.localModelDir;
+      localEmbedder = ctx?.localEmbedder || await createLocalEmbedder(embedderOpts);
+    } catch (err) {
+      localEmbedErr = String(err?.message || 'local_embedder_init_failed');
+    }
+  }
+  const embedOpts = localEmbedder
+    ? { localEmbedder }
+    : (localEmbedErr ? { localEmbedder: { embed() { throw new Error(localEmbedErr); } } } : {});
+  const embedProbe = localEmbedder
+    ? await embedWithProviderAsync(modelRegistry, q || 'recall', embedOpts)
+    : embedWithProvider(modelRegistry, q || 'recall', embedOpts);
   const embedProvider = {
     id: embedProbe.providerId,
     version: embedProbe.providerVersion,
     degraded: Boolean(embedProbe.degraded),
     ...(embedProbe.reason ? { reason: embedProbe.reason } : {}),
   };
+  const useRealEmbed = embedProbe.providerId === 'local_transformers' && localEmbedder;
+  const docVectors = new Map();
+  let queryVec = null;
+  if (useRealEmbed) {
+    if (q) queryVec = embedProbe.vector;
+    for (const e of visibleEntries) {
+      const hay = `${e.text || ''} ${e.kind || ''} ${e.sceneName || ''} ${e.branch || ''} ${e.witness || ''} ${(e.tags || []).join(' ')}`
+        .toLowerCase();
+      docVectors.set(hay, await localEmbedder.embed(hay));
+    }
+  }
   const index = createMemoryIndex(visibleEntries, {
     MiniSearch: loadMiniSearchCtor(),
     preset,
-    embed: (value) => embedWithProvider(modelRegistry, value).vector,
+    embed: useRealEmbed
+      ? (value) => docVectors.get(value) || queryVec || []
+      : (value) => embedWithProvider(modelRegistry, value, embedOpts).vector,
+    embedDim: useRealEmbed ? localEmbedder.dim : undefined,
     embedProvider,
   });
   const result = queryMemoryIndex(index, {
