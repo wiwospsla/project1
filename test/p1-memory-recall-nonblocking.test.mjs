@@ -694,3 +694,135 @@ test('memory-recall nonblocking: 9000+ entries indexed completely, 20 old sample
     rmSync(dirs.dir, { recursive: true, force: true });
   }
 });
+
+test('memory-recall cold-start stress: immediate recall + 8 health checks during 9200-row backfill', async () => {
+  const dirs = makeTempDirs('p1-mem-cold-');
+  const prevModel = process.env.P1_LOCAL_MODEL_DIR;
+  const prevCache = process.env.P1_LOCAL_EMBED_CACHE_DIR;
+  process.env.P1_LOCAL_MODEL_DIR = dirs.noModelDir;
+  process.env.P1_LOCAL_EMBED_CACHE_DIR = dirs.cacheDir;
+  resetMemoryRecallWorker();
+
+  const entryCount = 9200;
+  const timeline = Array.from({ length: entryCount }, (_, i) => ({
+    id: `cs_e${i}`,
+    tick: i,
+    lifeTick: i,
+    worldTick: i,
+    text: `第${i}条冷启记忆 独标${String(i).padStart(5, '0')}号 风花节 晨曦酒庄 葡萄园 约定重逢`,
+    kind: i % 5 === 0 ? 'private_note' : 'life',
+    branch: 'windblume',
+    witness: 'self',
+    visibility: i % 3 === 0 ? 'private' : 'public',
+    private: i % 3 === 0,
+    tags: [`tag${i % 10}`, 'cold'],
+  }));
+
+  // First create schema via server init, stop it, then populate 9200 rows into rp_kv
+  // while leaving memory_entries_v1 empty so startup triggers a real full cold backfill.
+  const initServer = createMondstadtRpgServer({
+    configPath: dirs.configPath,
+    dataPath: dirs.dataPath,
+    dbPath: dirs.dbPath,
+    assetsDir: dirs.assetsDir,
+  });
+  await initServer.stop();
+
+  const seeded = seedLargeMemoryDb(dirs.dbPath, 'oc_mem_cold', timeline);
+  assert.equal(seeded.sharded, true, '9.2k cold-start state must be sharded in SQLite');
+
+  const server = createMondstadtRpgServer({
+    configPath: dirs.configPath,
+    dataPath: dirs.dataPath,
+    dbPath: dirs.dbPath,
+    assetsDir: dirs.assetsDir,
+  });
+
+  try {
+    const { port } = await server.start(0, '127.0.0.1');
+    const base = `http://127.0.0.1:${port}`;
+    const recallUrl = `${base}/api/oc/memory-recall?actorId=oc_mem_cold`
+      + `&q=${encodeURIComponent('晨曦酒庄 约定重逢')}&viewer=self&limit=20&offset=0`;
+
+    // Immediately fire 1 recall + 8 consecutive /api/health calls without waiting for backfill.
+    const r1Start = Date.now();
+    const firstRecallPromise = fetch(recallUrl).then(async (res) => ({
+      status: res.status,
+      ms: Date.now() - r1Start,
+      body: await res.json(),
+    }));
+
+    const healthPromise = (async () => {
+      const results = [];
+      for (let i = 0; i < 8; i += 1) {
+        const ht0 = Date.now();
+        const res = await fetch(`${base}/api/health`);
+        await res.json();
+        results.push({ status: res.status, ms: Date.now() - ht0 });
+      }
+      return results;
+    })();
+
+    const [firstRecall, healths] = await Promise.all([firstRecallPromise, healthPromise]);
+    const healthTimes = healths.map((h) => h.ms);
+    const maxHealthMs = Math.max(...healthTimes);
+
+    console.log(
+      `[memory-recall-cold-start] entries=${entryCount} shards=${seeded.shardCount}`
+      + ` healthMs=[${healthTimes.join(',')}] maxHealthMs=${maxHealthMs}`
+      + ` firstRecallStatus=${firstRecall.status} firstRecallMs=${firstRecall.ms}`
+      + ` total=${firstRecall.body?.total} indexedTotal=${firstRecall.body?.indexedTotal}`
+      + ` stage=${firstRecall.body?.stage} degraded=${firstRecall.body?.degraded}`
+      + ` reason=${firstRecall.body?.reason}`,
+    );
+
+    for (let i = 0; i < healths.length; i += 1) {
+      assert.equal(healths[i].status, 200, `/api/health[${i}] status must be 200`);
+      assert.ok(healths[i].ms < 500, `/api/health[${i}] took ${healths[i].ms}ms >= 500ms`);
+    }
+
+    assert.equal(firstRecall.status, 200);
+    assert.equal(firstRecall.body.ok, true);
+    assert.ok(firstRecall.ms < 3000, `cold-start recall must be < 3000ms, got ${firstRecall.ms}ms`);
+    assert.ok((firstRecall.body?.total ?? -1) >= 0, 'total must be >= 0');
+    if (firstRecall.body.total === 0) {
+      assert.equal(firstRecall.body.degraded, true, 'total=0 during backfill must set degraded:true');
+      assert.ok(firstRecall.body.reason && firstRecall.body.reason.length > 0, 'reason must be readable');
+    }
+
+    // Wait for background backfill to finish, then verify full index & recall hits.
+    const warmInfo = await server.waitForRecallWarmup();
+    const r2Start = Date.now();
+    const secondRes = await fetch(recallUrl);
+    const secondRecall = {
+      status: secondRes.status,
+      ms: Date.now() - r2Start,
+      body: await secondRes.json(),
+    };
+    console.log(
+      `[memory-recall-cold-post] warmOk=${warmInfo?.ok} warmMode=${warmInfo?.mode}`
+      + ` warmIndexed=${warmInfo?.indexedTotal} warmElapsedMs=${warmInfo?.elapsedMs}`
+      + ` secondRecallStatus=${secondRecall.status} secondRecallMs=${secondRecall.ms}`
+      + ` total=${secondRecall.body?.total} indexedTotal=${secondRecall.body?.indexedTotal}`
+      + ` stage=${secondRecall.body?.stage} degraded=${secondRecall.body?.degraded}`
+      + ` reason=${secondRecall.body?.reason}`,
+    );
+
+    assert.equal(secondRecall.status, 200);
+    assert.equal(secondRecall.body.ok, true);
+    assert.ok(secondRecall.body.total > 0, `post-backfill recall must return total > 0, got ${secondRecall.body.total}`);
+    assert.ok(
+      (secondRecall.body.indexedTotal ?? 0) >= entryCount,
+      `indexedTotal must be >= ${entryCount}, got ${secondRecall.body.indexedTotal}`,
+    );
+    assert.ok(secondRecall.ms < 3000, `post-backfill recall must be < 3000ms, got ${secondRecall.ms}ms`);
+  } finally {
+    resetMemoryRecallWorker();
+    await server.stop();
+    if (prevModel === undefined) delete process.env.P1_LOCAL_MODEL_DIR;
+    else process.env.P1_LOCAL_MODEL_DIR = prevModel;
+    if (prevCache === undefined) delete process.env.P1_LOCAL_EMBED_CACHE_DIR;
+    else process.env.P1_LOCAL_EMBED_CACHE_DIR = prevCache;
+    rmSync(dirs.dir, { recursive: true, force: true });
+  }
+});

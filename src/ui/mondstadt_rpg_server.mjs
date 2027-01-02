@@ -1125,14 +1125,14 @@ export function createMondstadtRpgServer({
           life.start();
           if (memoryBackfillStarted === false) {
             memoryBackfillStarted = true;
-            memoryBackfill = scheduleMemoryBackfill(db, { delayMs: 25 });
+            memoryBackfill = scheduleMemoryBackfill(db, { delayMs: 25, dbPath });
           }
           resolveStart({ port: server.address().port, host });
         });
       });
     },
     waitForRecallWarmup: () => (memoryBackfill ? memoryBackfill.wait() : Promise.resolve(null)),
-    rebuildMemoryIndex: (opts) => rebuildMemoryStoreAsync(db, opts),
+    rebuildMemoryIndex: (opts) => rebuildMemoryStoreAsync(db, { dbPath, ...(opts || {}) }),
     stop() {
       if (stopPromise) return stopPromise;
       memoryBackfill?.cancel();

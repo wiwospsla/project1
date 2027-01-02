@@ -188,6 +188,10 @@ test('r6 memory recall: live server GET /api/oc/memory-recall returns 200 with i
       db.close();
     }
 
+    // Seed was written directly to sqlite after app.start(); wait for startup/triggered backfill.
+    await app.waitForRecallWarmup();
+    await app.rebuildMemoryIndex();
+
     const pubRes = await fetch(
       `${base}/api/oc/memory-recall?actorId=${oc.id}&q=${encodeURIComponent('清晨之歌')}&viewer=other`,
     );

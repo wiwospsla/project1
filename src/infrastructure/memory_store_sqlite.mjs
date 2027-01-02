@@ -6,6 +6,10 @@
 //          marks degraded:true + reason when vectors are not ready while always returning lexical hits.
 
 import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
+import { performance } from 'node:perf_hooks';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { isShardHeader, joinShards, shardKeyFor } from '../core/kv_shard.mjs';
 import { canViewEntry, lifeWorld, mergeTimelineEntries } from '../core/life.mjs';
 import { createRpWorldState } from '../core/rp_engine.mjs';
@@ -23,9 +27,13 @@ export const MEMORY_FTS_TABLE = 'memory_entries_fts';
 export const MEMORY_VECTORS_TABLE = 'memory_vectors_v1';
 export const MEMORY_META_TABLE = 'memory_index_meta_v1';
 
+const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
+const DEFAULT_BACKFILL_WORKER_PATH = resolve(MODULE_DIR, 'memory_backfill_worker.mjs');
+
 const MAX_LIMIT = 200;
 const FALLBACK_LIKE_SCAN_LIMIT = 500;
-const BACKFILL_CHUNK_SIZE = 250;
+const BACKFILL_CHUNK_SIZE = 50;
+const BACKFILL_TIME_BUDGET_MS = 4;
 const DEFAULT_TOKENIZER = 'trigram';
 
 const tokenizerCache = new WeakMap();
@@ -44,10 +52,29 @@ function getBackfillState(db) {
       startedAt: 0,
       finishedAt: 0,
       promise: null,
+      dbPath: '',
+      cancelFn: null,
     };
     backfillStateByDb.set(db, state);
   }
   return state;
+}
+
+function resolveDbFilePath(db, explicitDbPath = '') {
+  const candidate = String(explicitDbPath || '').trim();
+  if (candidate) return candidate;
+  const state = getBackfillState(db);
+  if (state.dbPath) return state.dbPath;
+  try {
+    const rows = db.prepare('PRAGMA database_list;').all();
+    const main = rows.find((r) => r && r.name === 'main');
+    const file = String(main?.file || '').trim();
+    if (file) {
+      state.dbPath = file;
+      return file;
+    }
+  } catch { /* ignore */ }
+  return '';
 }
 
 export function buildMemoryHaystack(row) {
@@ -547,17 +574,210 @@ function collectAllMemoryRowsFromKv(db) {
 }
 
 function yieldEventLoop() {
-  return new Promise((resolve) => setImmediate(resolve));
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function writeRowsWithinBudget(db, stmts, rows, startIdx, maxRows, timeBudgetMs) {
+  const endLimit = Math.min(rows.length, startIdx + maxRows);
+  const t0 = performance.now();
+  let written = 0;
+  let idx = startIdx;
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    while (idx < endLimit) {
+      upsertRowWithStmt(stmts.upsertEntry, rows[idx]);
+      idx += 1;
+      written += 1;
+      if (idx < endLimit && (performance.now() - t0) >= timeBudgetMs) break;
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+    throw err;
+  }
+  return { nextIdx: idx, written };
+}
+
+function runWorkerBackfill(db, dbPath, {
+  chunkSize = BACKFILL_CHUNK_SIZE,
+  timeBudgetMs = BACKFILL_TIME_BUDGET_MS,
+  clearExisting = false,
+  state,
+  stmts,
+  t0,
+  isCancelled,
+} = {}) {
+  return new Promise((resolveRun, rejectRun) => {
+    const size = Math.max(1, Math.min(50, Math.trunc(Number(chunkSize) || BACKFILL_CHUNK_SIZE)));
+    const budget = Math.max(1, Math.min(4, Number(timeBudgetMs) || BACKFILL_TIME_BUDGET_MS));
+    let worker = null;
+    let settled = false;
+    let cleared = !clearExisting;
+    let writing = false;
+    let cancelTimer = null;
+    let cancelRequested = false;
+
+    const finalize = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      state.cancelFn = null;
+      if (cancelTimer) { clearTimeout(cancelTimer); cancelTimer = null; }
+      const w = worker;
+      worker = null;
+      if (w) {
+        w.removeAllListeners('message');
+        w.removeAllListeners('error');
+        w.removeAllListeners('exit');
+        w.terminate().catch(() => {}).finally(() => fn(val));
+        return;
+      }
+      fn(val);
+    };
+
+    const requestCancel = () => {
+      if (cancelRequested || settled) return;
+      cancelRequested = true;
+      try {
+        worker?.postMessage({ type: 'cancel' });
+      } catch { /* ignore */ }
+      cancelTimer = setTimeout(() => {
+        finalize(resolveRun, {
+          ok: false,
+          cancelled: true,
+          indexedTotal: getIndexedMemoryTotal(db),
+          elapsedMs: Date.now() - t0,
+          reason: 'cancelled',
+        });
+      }, 250);
+      if (typeof cancelTimer.unref === 'function') cancelTimer.unref();
+    };
+
+    state.cancelFn = requestCancel;
+
+    try {
+      worker = new Worker(DEFAULT_BACKFILL_WORKER_PATH, {
+        workerData: { dbPath, batchSize: size },
+      });
+      if (typeof worker.unref === 'function') worker.unref();
+    } catch (err) {
+      finalize(rejectRun, err);
+      return;
+    }
+
+    worker.on('message', async (msg) => {
+      if (settled || !msg || typeof msg !== 'object') return;
+      if (msg.type === 'error') {
+        finalize(rejectRun, new Error(msg.error || 'backfill_worker_error'));
+        return;
+      }
+      if (msg.type === 'done') {
+        if (msg.cancelled || cancelRequested || (typeof isCancelled === 'function' && isCancelled())) {
+          finalize(resolveRun, {
+            ok: false,
+            cancelled: true,
+            indexedTotal: getIndexedMemoryTotal(db),
+            elapsedMs: Date.now() - t0,
+            reason: 'cancelled',
+          });
+          return;
+        }
+        try {
+          const indexedTotal = Number(stmts.countAll.get()?.n) || 0;
+          const elapsedMs = Date.now() - t0;
+          state.status = 'done';
+          state.indexedTotal = indexedTotal;
+          state.lastBackfillMs = elapsedMs;
+          state.finishedAt = Date.now();
+          stmts.upsertMeta.run('indexed_total', String(indexedTotal));
+          stmts.upsertMeta.run('last_backfill_ms', String(elapsedMs));
+          stmts.upsertMeta.run('backfill_status', 'done');
+          finalize(resolveRun, { ok: true, indexedTotal, elapsedMs, tokenizer: state.tokenizer, mode: 'worker' });
+        } catch (err) {
+          finalize(rejectRun, err);
+        }
+        return;
+      }
+      if (msg.type === 'batch') {
+        if (cancelRequested || (typeof isCancelled === 'function' && isCancelled())) {
+          requestCancel();
+          return;
+        }
+        if (writing) return;
+        writing = true;
+        try {
+          if (!cleared) {
+            db.exec('BEGIN IMMEDIATE;');
+            try {
+              db.exec(`DELETE FROM ${MEMORY_ENTRIES_TABLE};`);
+              db.exec('COMMIT;');
+            } catch (err) {
+              try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+              throw err;
+            }
+            cleared = true;
+          }
+          const rows = Array.isArray(msg.rows) ? msg.rows : [];
+          let idx = 0;
+          while (idx < rows.length) {
+            if (cancelRequested || (typeof isCancelled === 'function' && isCancelled())) {
+              requestCancel();
+              return;
+            }
+            const step = writeRowsWithinBudget(db, stmts, rows, idx, size, budget);
+            idx = step.nextIdx;
+            await yieldEventLoop();
+          }
+          if (!settled && !cancelRequested && worker) {
+            worker.postMessage({ type: 'ack' });
+          }
+        } catch (err) {
+          finalize(rejectRun, err);
+        } finally {
+          writing = false;
+        }
+      }
+    });
+
+    worker.on('error', (err) => {
+      finalize(rejectRun, err);
+    });
+
+    worker.on('exit', (code) => {
+      if (settled) return;
+      if (cancelRequested || (typeof isCancelled === 'function' && isCancelled())) {
+        finalize(resolveRun, {
+          ok: false,
+          cancelled: true,
+          indexedTotal: getIndexedMemoryTotal(db),
+          elapsedMs: Date.now() - t0,
+          reason: 'cancelled',
+        });
+        return;
+      }
+      if (code !== 0) {
+        finalize(rejectRun, new Error(`backfill_worker_exit_${code}`));
+        return;
+      }
+      finalize(rejectRun, new Error('backfill_worker_unexpected_exit'));
+    });
+  });
 }
 
 /**
- * Full rebuild (non-blocking chunked batches using setImmediate + BEGIN IMMEDIATE/COMMIT).
+ * Full rebuild (non-blocking).
+ * Prefers a read-only worker_threads reader for file-backed DBs so KV shard reassembly,
+ * JSON.parse, and normalization never touch the main event loop.
+ * Writes are committed in small batches (<= 50 rows and <= 4ms budget) yielding via setTimeout(0).
  * Covers ALL entries (no 6000 cap). Safe to call on startup and explicitly from tests/maintenance.
  */
 export async function rebuildMemoryStoreAsync(db, {
   chunkSize = BACKFILL_CHUNK_SIZE,
+  timeBudgetMs = BACKFILL_TIME_BUDGET_MS,
   clearExisting = false,
   sourceRows = null,
+  dbPath = '',
+  useWorker = true,
+  isCancelled = null,
 } = {}) {
   if (!db) return { ok: false, indexedTotal: 0, elapsedMs: 0, reason: 'no_db' };
   ensureMemoryStoreSchema(db);
@@ -569,14 +789,36 @@ export async function rebuildMemoryStoreAsync(db, {
   state.startedAt = t0;
   state.lastError = '';
 
+  const stmts = getPrepared(db);
+  const size = Math.max(1, Math.min(50, Math.trunc(Number(chunkSize) || BACKFILL_CHUNK_SIZE)));
+  const budget = Math.max(1, Math.min(4, Number(timeBudgetMs) || BACKFILL_TIME_BUDGET_MS));
+  const resolvedPath = useWorker && !Array.isArray(sourceRows) ? resolveDbFilePath(db, dbPath) : '';
+
   const runPromise = (async () => {
     try {
+      if (resolvedPath && resolvedPath !== ':memory:') {
+        try {
+          return await runWorkerBackfill(db, resolvedPath, {
+            chunkSize: size,
+            timeBudgetMs: budget,
+            clearExisting,
+            state,
+            stmts,
+            t0,
+            isCancelled,
+          });
+        } catch (workerErr) {
+          if (typeof isCancelled === 'function' && isCancelled()) {
+            return { ok: false, cancelled: true, indexedTotal: getIndexedMemoryTotal(db), elapsedMs: Date.now() - t0, reason: 'cancelled' };
+          }
+          state.lastError = String(workerErr?.message || workerErr || 'worker_fallback').slice(0, 120);
+        }
+      }
+
       const collected = Array.isArray(sourceRows)
         ? { rows: sourceRows }
         : collectAllMemoryRowsFromKv(db);
       const rows = collected.rows;
-      const stmts = getPrepared(db);
-      const size = Math.max(50, Math.min(1000, Math.trunc(Number(chunkSize) || BACKFILL_CHUNK_SIZE)));
 
       if (clearExisting) {
         db.exec('BEGIN IMMEDIATE;');
@@ -589,19 +831,14 @@ export async function rebuildMemoryStoreAsync(db, {
         }
       }
 
-      for (let i = 0; i < rows.length; i += size) {
-        const end = Math.min(rows.length, i + size);
-        db.exec('BEGIN IMMEDIATE;');
-        try {
-          for (let j = i; j < end; j += 1) {
-            upsertRowWithStmt(stmts.upsertEntry, rows[j]);
-          }
-          db.exec('COMMIT;');
-        } catch (err) {
-          try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
-          throw err;
+      let idx = 0;
+      while (idx < rows.length) {
+        if (typeof isCancelled === 'function' && isCancelled()) {
+          return { ok: false, cancelled: true, indexedTotal: getIndexedMemoryTotal(db), elapsedMs: Date.now() - t0, reason: 'cancelled' };
         }
-        if (end < rows.length) await yieldEventLoop();
+        const step = writeRowsWithinBudget(db, stmts, rows, idx, size, budget);
+        idx = step.nextIdx;
+        if (idx < rows.length) await yieldEventLoop();
       }
 
       const indexedTotal = Number(stmts.countAll.get()?.n) || 0;
@@ -613,7 +850,7 @@ export async function rebuildMemoryStoreAsync(db, {
       stmts.upsertMeta.run('indexed_total', String(indexedTotal));
       stmts.upsertMeta.run('last_backfill_ms', String(elapsedMs));
       stmts.upsertMeta.run('backfill_status', 'done');
-      return { ok: true, indexedTotal, elapsedMs, tokenizer: state.tokenizer };
+      return { ok: true, indexedTotal, elapsedMs, tokenizer: state.tokenizer, mode: 'chunked' };
     } catch (err) {
       const elapsedMs = Date.now() - t0;
       state.status = 'error';
@@ -622,6 +859,7 @@ export async function rebuildMemoryStoreAsync(db, {
       state.finishedAt = Date.now();
       return { ok: false, indexedTotal: getIndexedMemoryTotal(db), elapsedMs, reason: state.lastError };
     } finally {
+      state.cancelFn = null;
       state.promise = null;
     }
   })();
@@ -745,45 +983,36 @@ export function queryMemoryStore(db, opts = {}) {
     actorId, viewer, branch, witness, kind, excludeKinds,
   }, 'm');
 
-  // Keep cold-start lookup lightweight: only when the table is completely empty,
-  // synchronously seed a small initial slice so first query never sees false 0 while
-  // scheduling a full non-blocking async backfill for ALL entries.
+  // Cold-start lookup MUST remain non-blocking and fast: never synchronously reassemble
+  // KV shards or seed 250 rows on the HTTP request path. Query whatever is already indexed;
+  // when the table is empty or backfill is still running, return immediately with
+  // degraded:true + reason:'fts_backfill_in_progress' and ensure async backfill is scheduled.
   let rows = [];
   let total = 0;
   let stage = 'fts';
   let engine = 'sqlite_fts5';
   let sqlUsed = '';
 
-  if (indexedTotal === 0) {
-    try {
-      const collected = collectAllMemoryRowsFromKv(db);
-      if (collected.rows.length > 0) {
-        const seedCap = Math.min(collected.rows.length, 250);
-        db.exec('BEGIN IMMEDIATE;');
-        try {
-          for (let j = 0; j < seedCap; j += 1) {
-            upsertRowWithStmt(stmts.upsertEntry, collected.rows[j]);
-          }
-          db.exec('COMMIT;');
-        } catch (err) {
-          try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
-          throw err;
-        }
-        // Trigger async full backfill for remaining rows if any.
-        if (collected.rows.length > seedCap && !state.promise) {
-          setImmediate(() => {
-            rebuildMemoryStoreAsync(db).catch(() => null);
-          });
-        }
-      }
-    } catch { /* keep querying whatever is already indexed */ }
+  // Guard against stale 'done' status after an external out-of-band KV write (e.g. direct
+  // sqlite test seeding after server.start() completed backfill on an empty DB).
+  const needsBackfill = indexedTotal === 0;
+  if (needsBackfill && !state.promise) {
+    setTimeout(() => {
+      rebuildMemoryStoreAsync(db).catch(() => null);
+    }, 0).unref?.();
   }
-  const effectiveIndexedTotal = Number(stmts.countAll.get()?.n) || 0;
+  const effectiveIndexedTotal = indexedTotal;
 
   if (!q) {
     sqlUsed = `SELECT m.* FROM ${MEMORY_ENTRIES_TABLE} m WHERE ${whereSql} ORDER BY m.tick ${orderDir}, m.seq ${orderDir} LIMIT ? OFFSET ?`;
     total = Number(db.prepare(`SELECT count(*) AS n FROM ${MEMORY_ENTRIES_TABLE} m WHERE ${whereSql}`).get(...whereParams)?.n) || 0;
     rows = db.prepare(sqlUsed).all(...whereParams, limit, offset);
+  } else if (indexedTotal === 0) {
+    // Table is completely empty during cold-start backfill; skip FTS/LIKE queries.
+    stage = 'backfill_pending';
+    engine = 'sqlite_fts5';
+    total = 0;
+    rows = [];
   } else {
     const { matchExpr, tokens } = buildFtsMatchTerms(q, tokenizer);
     if (matchExpr) {
@@ -842,8 +1071,10 @@ export function queryMemoryStore(db, opts = {}) {
   const page = Math.floor(offset / limit) + 1;
   const totalPages = Math.max(1, Math.ceil(total / limit));
   const nextOffset = offset + items.length < total ? offset + items.length : null;
+  // Fast path: when rows exist, read/query synchronously. When the table is empty
+  // and backfill has not completed, return immediately without blocking on KV shards.
   const backfillInProgress = state.status === 'running'
-    || (indexedTotal === 0 && effectiveIndexedTotal > 0 && state.status !== 'done');
+    || (indexedTotal === 0 && state.status !== 'done');
   const vectorStage = vecCount > 0 ? 'ready' : 'pending';
   const degraded = vectorStage !== 'ready' || backfillInProgress;
   const reason = backfillInProgress
@@ -889,16 +1120,21 @@ export function queryMemoryStore(db, opts = {}) {
 /**
  * Convenience helper to backfill from a file-backed DB path without holding main thread.
  */
-export function scheduleMemoryBackfill(db, { delayMs = 20, onComplete = null } = {}) {
+export function scheduleMemoryBackfill(db, { delayMs = 20, dbPath = '', onComplete = null } = {}) {
   if (!db) return { cancel() {}, wait: () => Promise.resolve(null) };
   ensureMemoryStoreSchema(db);
+  const state = getBackfillState(db);
+  if (dbPath && String(dbPath).trim()) {
+    state.dbPath = String(dbPath).trim();
+  }
   let timer = null;
   let cancelled = false;
   let promise = null;
+  const isCancelled = () => cancelled;
   timer = setTimeout(() => {
     timer = null;
     if (cancelled) return;
-    promise = rebuildMemoryStoreAsync(db)
+    promise = rebuildMemoryStoreAsync(db, { dbPath: state.dbPath, isCancelled })
       .then((res) => {
         if (typeof onComplete === 'function') onComplete(res);
         return res;
@@ -910,6 +1146,9 @@ export function scheduleMemoryBackfill(db, { delayMs = 20, onComplete = null } =
     cancel() {
       cancelled = true;
       if (timer) { clearTimeout(timer); timer = null; }
+      if (typeof state.cancelFn === 'function') {
+        try { state.cancelFn(); } catch { /* ignore */ }
+      }
     },
     wait: () => promise || getBackfillState(db).promise || Promise.resolve(null),
   };
