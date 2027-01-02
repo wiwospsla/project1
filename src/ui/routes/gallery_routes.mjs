@@ -1,15 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import vm from 'node:vm';
 import { createActorCard } from '../../core/entity_cards.mjs';
 import { applyStudioAction, createEmptyStudioState } from '../../core/unified_studio_store.mjs';
 import { createRpWorldState } from '../../core/rp_engine.mjs';
 import { canViewEntry, lifeWorld, lifeSnapshot, mergeTimelineEntries } from '../../core/life.mjs';
-import { createMemoryIndex, queryMemoryIndex } from '../../core/memory_index.mjs';
-import { resolveModelProviders, embedWithProvider, embedWithProviderAsync } from '../../core/model_providers.mjs';
-import { createLocalEmbedder, isLocalEmbedderAvailable } from '../../infrastructure/local_embedder_node.mjs';
+import {
+  DEFAULT_MEMORY_RECALL_CACHE_LIMIT,
+  buildDegradedMemoryRecallResult,
+  computeMemoryEntriesHash,
+  getSharedMemoryRecallWorker,
+  resolveMemoryRecallCacheLimit,
+  resolveMemoryRecallTimeoutMs,
+} from '../../infrastructure/memory_recall_node.mjs';
+import {
+  DEFAULT_MODEL_DIR,
+  DEFAULT_VENDOR_DIR,
+  isLocalEmbedderAvailable,
+} from '../../infrastructure/local_embedder_node.mjs';
+import { redactProviderSecrets } from '../../core/model_providers.mjs';
 import { mediaKey } from '../../core/subject_index.mjs';
 import { recordHistoryStep } from '../../core/sharded_history.mjs';
 import { uploadAsset } from './asset_routes.mjs';
@@ -42,8 +49,6 @@ const MAX_TIMELINE_LIMIT = 200;
 const DEFAULT_MEMORY_EMBED_CANDIDATES = 120;
 const MAX_MEMORY_EMBED_CANDIDATES = 200;
 const DEFAULT_MEMORY_EMBED_BUDGET_MS = 3000;
-const MINISEARCH_VENDOR_PATH = resolve(dirname(fileURLToPath(import.meta.url)), '../static/vendor/minisearch/minisearch.min.js');
-let cachedMiniSearchCtor = null;
 
 function resolvePositiveInt(raw, fallback, max = Infinity) {
   const n = Number(raw);
@@ -51,270 +56,203 @@ function resolvePositiveInt(raw, fallback, max = Infinity) {
   return Math.min(n, max);
 }
 
-function buildEntryHaystack(e) {
-  return `${e.text || ''} ${e.kind || ''} ${e.sceneName || ''} ${e.branch || ''} ${e.witness || ''} ${(e.tags || []).join(' ')}`
-    .toLowerCase();
+function formatSafeRecallError(err) {
+  const code = typeof err?.code === 'string' && err.code ? err.code : '';
+  const rawMsg = String(err?.message || err || 'memory_recall_error');
+  const redacted = redactProviderSecrets(rawMsg).replace(/\s+/g, ' ').trim().slice(0, 160);
+  return code ? `${code}: ${redacted || code}` : (redacted || 'memory_recall_error');
 }
 
-function selectEmbedCandidates(entries, query, MiniSearchCtor, preset, maxCandidates) {
-  if (!entries.length) return [];
-  const cap = Math.min(Math.max(1, maxCandidates), entries.length);
-  if (!query) return entries.slice(0, cap);
-  // Pre-filter via pure lexical index (no vector route) so we never embed the entire corpus unboundedly.
-  const lexIndex = createMemoryIndex(entries, {
-    MiniSearch: MiniSearchCtor,
-    preset,
-    disableVector: true,
-  });
-  const lexRes = queryMemoryIndex(lexIndex, {
-    query,
-    viewer: 'self',
-    limit: cap,
-    hybrid: false,
-  });
-  const picked = [];
-  const seen = new Set();
-  for (const item of lexRes.items || []) {
-    if (seen.has(item)) continue;
-    seen.add(item);
-    picked.push(item);
-    if (picked.length >= cap) return picked;
-  }
-  // Fill remaining candidate budget with newest entries so semantic-only recall still has candidates.
-  for (let i = entries.length - 1; i >= 0 && picked.length < cap; i -= 1) {
-    const item = entries[i];
-    if (seen.has(item)) continue;
-    seen.add(item);
-    picked.push(item);
-  }
-  return picked;
-}
-
-function loadMiniSearchCtor() {
-  if (cachedMiniSearchCtor) return cachedMiniSearchCtor;
-  try {
-    const code = readFileSync(MINISEARCH_VENDOR_PATH, 'utf8');
-    const sandbox = { module: { exports: {} }, exports: {} };
-    vm.runInNewContext(code, sandbox, { filename: 'minisearch.min.js', timeout: 2000 });
-    if (typeof sandbox.module.exports === 'function') {
-      cachedMiniSearchCtor = sandbox.module.exports;
-    } else if (typeof sandbox.MiniSearch === 'function') {
-      cachedMiniSearchCtor = sandbox.MiniSearch;
-    }
-  } catch {
-    cachedMiniSearchCtor = null;
-  }
-  return cachedMiniSearchCtor;
+function isEmbedTimeoutError(err) {
+  const code = typeof err?.code === 'string' ? err.code : '';
+  const msg = String(err?.message || '');
+  return code === 'LOCAL_EMBED_TIMEOUT' || code === 'MEMORY_RECALL_TIMEOUT' || /timeout|budget/i.test(msg);
 }
 
 export async function handleMemoryRecall({ method, request, response, ctx }) {
   const send = (status, data) => ctx.sendJson(response, status, data);
   const fail = (code, message, status = 400) => send(status, { ok: false, code, message });
   if (method !== 'GET') return fail('METHOD', '只支持 GET 查询', 405);
-  const url = new URL(String(request?.url || '/api/oc/memory-recall'), 'http://127.0.0.1');
-  const params = url.searchParams;
-  const actorId = text(params.get('actorId') || '', 128);
-  const q = text(params.get('q') || params.get('query') || '', 400);
-  const branch = text(params.get('branch') || '', 64);
-  const witness = text(params.get('witness') || '', 64);
-  const kind = text(params.get('kind') || '', 64);
-  const viewer = text(params.get('viewer') || 'self', 64) || 'self';
-  const order = params.get('order') === 'asc' ? 'asc' : 'desc';
-  const rawLimit = Number(params.get('limit'));
-  const limit = Number.isSafeInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, MAX_TIMELINE_LIMIT) : 50;
-  const rawOffset = Number(params.get('offset'));
-  const rawPage = Number(params.get('page'));
-  const offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : undefined;
-  const page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1;
 
-  const rp = ctx.getKv('rp_mainline_state') || createRpWorldState();
-  const preset = rp.preset || 'windblume';
-  const st = ctx.getKv('unified_studio_state') || createEmptyStudioState();
-  const world = lifeWorld(st, rp);
-  const actors = Object.values(world.actors || {}).filter((a) => a && a.id);
+  let actorId = '';
+  let viewer = 'self';
+  let q = '';
+  let branch = '';
+  let witness = '';
+  let kind = '';
+  let excludeKinds;
+  let order = 'desc';
+  let limit = 50;
+  let offset;
+  let page = 1;
+  let embedBudgetMs = DEFAULT_MEMORY_EMBED_BUDGET_MS;
+  let visibleEntries = [];
 
-  let entries = [];
-  if (actorId) {
-    const card = actors.find((a) => a.id === actorId || a.linkedOcId === actorId);
-    if (!card) return fail('ACTOR_NOT_FOUND', '找不到该角色', 404);
-    entries = mergeTimelineEntries(card, preset).map((e) => ({ ...e, actorId: card.id }));
-  } else {
-    for (const card of actors) {
-      const merged = mergeTimelineEntries(card, preset);
-      for (const e of merged) entries.push({ ...e, actorId: card.id });
+  try {
+    const url = new URL(String(request?.url || '/api/oc/memory-recall'), 'http://127.0.0.1');
+    const params = url.searchParams;
+    actorId = text(params.get('actorId') || '', 128);
+    q = text(params.get('q') || params.get('query') || '', 400);
+    branch = text(params.get('branch') || '', 64);
+    witness = text(params.get('witness') || '', 64);
+    kind = text(params.get('kind') || '', 64);
+    const excludeKindsRaw = params.getAll('excludeKind');
+    excludeKinds = excludeKindsRaw.length
+      ? excludeKindsRaw.map((k) => text(k, 64)).filter(Boolean)
+      : undefined;
+    viewer = text(params.get('viewer') || 'self', 64) || 'self';
+    order = params.get('order') === 'asc' ? 'asc' : 'desc';
+    const rawLimit = Number(params.get('limit'));
+    limit = Number.isSafeInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, MAX_TIMELINE_LIMIT) : 50;
+    const rawOffset = Number(params.get('offset'));
+    const rawPage = Number(params.get('page'));
+    offset = Number.isSafeInteger(rawOffset) && rawOffset >= 0 ? rawOffset : undefined;
+    page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+
+    const rp = ctx.getKv('rp_mainline_state') || createRpWorldState();
+    const preset = rp.preset || 'windblume';
+    const st = ctx.getKv('unified_studio_state') || createEmptyStudioState();
+    const world = lifeWorld(st, rp);
+    const actors = Object.values(world.actors || {}).filter((a) => a && a.id);
+
+    let entries = [];
+    let resolvedActorKey = '__all__';
+    if (actorId) {
+      const card = actors.find((a) => a.id === actorId || a.linkedOcId === actorId);
+      if (!card) return fail('ACTOR_NOT_FOUND', '找不到该角色', 404);
+      resolvedActorKey = card.id;
+      entries = mergeTimelineEntries(card, preset).map((e) => ({ ...e, actorId: card.id }));
+    } else {
+      for (const card of actors) {
+        const merged = mergeTimelineEntries(card, preset);
+        for (const e of merged) entries.push({ ...e, actorId: card.id });
+      }
     }
-  }
 
-  const visibleEntries = entries.filter((e) => e && e.text && canViewEntry(e, viewer));
-  const MiniSearchCtor = loadMiniSearchCtor();
-  const maxEmbedCandidates = resolvePositiveInt(
-    ctx?.memoryEmbedCandidates ?? process.env.P1_MEMORY_EMBED_CANDIDATES,
-    DEFAULT_MEMORY_EMBED_CANDIDATES,
-    MAX_MEMORY_EMBED_CANDIDATES,
-  );
-  const embedBudgetMs = resolvePositiveInt(
-    ctx?.memoryEmbedBudgetMs ?? process.env.P1_MEMORY_EMBED_BUDGET_MS,
-    DEFAULT_MEMORY_EMBED_BUDGET_MS,
-    60000,
-  );
-  const embedDeadlineMs = Date.now() + embedBudgetMs;
+    const maxEmbedCandidates = resolvePositiveInt(
+      ctx?.memoryEmbedCandidates ?? process.env.P1_MEMORY_EMBED_CANDIDATES,
+      DEFAULT_MEMORY_EMBED_CANDIDATES,
+      MAX_MEMORY_EMBED_CANDIDATES,
+    );
+    embedBudgetMs = resolvePositiveInt(
+      ctx?.memoryEmbedBudgetMs ?? process.env.P1_MEMORY_EMBED_BUDGET_MS,
+      DEFAULT_MEMORY_EMBED_BUDGET_MS,
+      60000,
+    );
+    const recallTimeoutMs = resolveMemoryRecallTimeoutMs(ctx?.memoryRecallTimeoutMs);
+    const cacheLimit = resolveMemoryRecallCacheLimit(ctx?.memoryRecallCacheLimit ?? DEFAULT_MEMORY_RECALL_CACHE_LIMIT);
+    const worker = ctx?.memoryRecallWorker || getSharedMemoryRecallWorker();
+    visibleEntries = entries.filter((e) => e && e.text && canViewEntry(e, viewer));
+    const entriesHash = computeMemoryEntriesHash(visibleEntries, preset);
 
-  const modelRegistry = resolveModelProviders(process.env, {
-    probeTransformers: () => isLocalEmbedderAvailable(ctx?.localEmbedderDir, ctx?.localModelDir),
-  });
-  let localEmbedder = null;
-  let localEmbedErr = '';
-  if (modelRegistry.providers?.local_transformers?.available) {
-    try {
-      const embedderOpts = {};
-      if (ctx?.localEmbedderDir) embedderOpts.vendorDir = ctx.localEmbedderDir;
-      if (ctx?.localModelDir) embedderOpts.modelDir = ctx.localModelDir;
-      if (ctx?.localEmbedCacheDir !== undefined) embedderOpts.cacheDir = ctx.localEmbedCacheDir;
-      localEmbedder = ctx?.localEmbedder || await createLocalEmbedder(embedderOpts);
-    } catch (err) {
-      localEmbedErr = String(err?.message || 'local_embedder_init_failed');
-    }
-  }
-  const embedOpts = localEmbedder
-    ? {
-      localEmbedder,
-      transformersEmbed: (val) => localEmbedder.embed(val, {
-        deadlineMs: embedDeadlineMs,
-        timeoutMs: embedBudgetMs,
-      }),
-    }
-    : (localEmbedErr ? { localEmbedder: { embed() { throw new Error(localEmbedErr); } } } : {});
-
-  const fallbackEmbedProvider = () => ({
-    id: 'local_hash',
-    version: modelRegistry?.providers?.local_hash?.version || '1.0.0',
-    degraded: true,
-    reason: 'embed_timeout',
-  });
-
-  const remainingMs = () => Math.max(0, Math.floor(embedDeadlineMs - Date.now()));
-  const embedProbe = localEmbedder
-    ? await embedWithProviderAsync(modelRegistry, q || 'recall', embedOpts)
-    : embedWithProvider(modelRegistry, q || 'recall', embedOpts);
-  let embedProvider = {
-    id: embedProbe.providerId,
-    version: embedProbe.providerVersion,
-    degraded: Boolean(embedProbe.degraded),
-    ...(embedProbe.reason ? { reason: embedProbe.reason } : {}),
-  };
-  const useRealEmbed = embedProbe.providerId === 'local_transformers' && localEmbedder;
-  let finalUseRealEmbed = useRealEmbed;
-  const docVectors = new Map();
-  let queryVec = null;
-  let candidateCount = 0;
-
-  if (finalUseRealEmbed && q) {
-    queryVec = embedProbe.vector;
-    const candidates = selectEmbedCandidates(visibleEntries, q, MiniSearchCtor, preset, maxEmbedCandidates);
-    candidateCount = candidates.length;
-    const haystacks = [...new Set(candidates.map(buildEntryHaystack))];
-    if (haystacks.length > 0) {
-      if (remainingMs() <= 0) {
-        finalUseRealEmbed = false;
-        embedProvider = fallbackEmbedProvider();
-      } else {
+    // Probe injected localEmbedder (e.g. unit test stubs) with timeout/budget so fake
+    // embedders cannot cross the worker boundary and neither sync throws nor rejections escape.
+    let forceLocalEmbedFallbackReason = '';
+    let useInjectedLocalEmbedder = false;
+    if (ctx?.localEmbedder && typeof ctx.localEmbedder.embed === 'function') {
+      const status = isLocalEmbedderAvailable(
+        ctx?.localEmbedderDir || DEFAULT_VENDOR_DIR,
+        ctx?.localModelDir || DEFAULT_MODEL_DIR,
+      );
+      if (status.available || ctx?.forceLocalEmbedProbe === true) {
+        useInjectedLocalEmbedder = true;
         try {
-          const vectors = typeof localEmbedder.embedMany === 'function'
-            ? await localEmbedder.embedMany(haystacks, { deadlineMs: embedDeadlineMs, timeoutMs: embedBudgetMs })
-            : await (async () => {
-              const out = [];
-              for (const h of haystacks) {
-                if (remainingMs() <= 0) {
-                  const e = new Error('local_embed_budget_exhausted');
-                  e.code = 'LOCAL_EMBED_TIMEOUT';
-                  throw e;
-                }
-                out.push(await localEmbedder.embed(h));
-              }
-              return out;
-            })();
-          for (let i = 0; i < haystacks.length; i += 1) {
-            if (Array.isArray(vectors[i]) && vectors[i].length > 0) {
-              docVectors.set(haystacks[i], vectors[i]);
-            }
-          }
+          await Promise.resolve().then(() => ctx.localEmbedder.embed(q || 'recall', {
+            deadlineMs: Date.now() + embedBudgetMs,
+            timeoutMs: embedBudgetMs,
+          }));
         } catch (err) {
-          finalUseRealEmbed = false;
-          docVectors.clear();
-          const isTimeout = err?.code === 'LOCAL_EMBED_TIMEOUT' || /timeout|budget/i.test(String(err?.message || ''));
-          embedProvider = {
-            id: 'local_hash',
-            version: modelRegistry?.providers?.local_hash?.version || '1.0.0',
-            degraded: true,
-            reason: isTimeout ? 'embed_timeout' : String(err?.message || 'embed_failed').slice(0, 120),
-          };
+          forceLocalEmbedFallbackReason = isEmbedTimeoutError(err)
+            ? 'embed_timeout'
+            : formatSafeRecallError(err).slice(0, 120);
         }
       }
     }
-  } else if (finalUseRealEmbed && !q) {
-    // Empty query does not need vector search; skip embedding visible entries entirely.
-    finalUseRealEmbed = false;
-  }
 
-  const indexEntries = finalUseRealEmbed
-    ? visibleEntries.filter((e) => docVectors.has(buildEntryHaystack(e)))
-    : visibleEntries;
-  const fallbackIndex = finalUseRealEmbed
-    ? createMemoryIndex(visibleEntries, { MiniSearch: MiniSearchCtor, preset, disableVector: true })
-    : null;
-  const vecIndex = createMemoryIndex(indexEntries, {
-    MiniSearch: MiniSearchCtor,
-    preset,
-    disableVector: !q,
-    embed: finalUseRealEmbed
-      ? (value) => docVectors.get(value) || (value === q.toLowerCase() ? (queryVec || []) : [])
-      : (value) => embedWithProvider(modelRegistry, value, embedOpts).vector,
-    embedDim: finalUseRealEmbed ? localEmbedder.dim : undefined,
-    embedProvider,
-  });
-  const result = queryMemoryIndex(vecIndex, {
-    query: q,
-    branch,
-    witness,
-    kind,
-    viewer,
-    order,
-    limit,
-    offset,
-    page,
-  });
-  if (fallbackIndex && !result.total) {
-    const lexOnly = queryMemoryIndex(fallbackIndex, {
-      query: q, branch, witness, kind, viewer, order, limit, offset, page, hybrid: false,
+    const result = await worker.recall({
+      actorKey: resolvedActorKey,
+      entries: visibleEntries,
+      entriesHash,
+      preset,
+      viewer,
+      query: q,
+      q,
+      branch,
+      witness,
+      kind,
+      excludeKinds,
+      order,
+      limit,
+      offset,
+      page,
+      maxEmbedCandidates,
+      embedBudgetMs,
+      cacheLimit,
+      localEmbedderDir: ctx?.localEmbedderDir || '',
+      localModelDir: ctx?.localModelDir || '',
+      localEmbedCacheDir: ctx?.localEmbedCacheDir,
+      disableLocalEmbed: Boolean(forceLocalEmbedFallbackReason),
+    }, {
+      timeoutMs: recallTimeoutMs,
+      cacheLimit,
     });
-    if (lexOnly.total > 0) {
-      return send(200, {
-        ok: true, actorId: actorId || null, viewer, q, ...lexOnly,
-        embedProvider, embedCandidates: candidateCount, embedBudgetMs,
-        degraded: Boolean(embedProvider.degraded), reason: embedProvider.reason || '',
-        hybrid: false,
-        routes: lexOnly.routes || { lexical: { engine: lexOnly.engine, hits: 0 }, vector: { engine: null, hits: 0 } },
-      });
-    }
-  }
 
-  return send(200, {
-    ok: true,
-    actorId: actorId || null,
-    viewer,
-    q,
-    ...result,
-    embedProvider,
-    embedCandidates: candidateCount,
-    embedBudgetMs,
-    degraded: Boolean(embedProvider.degraded),
-    reason: embedProvider.reason || '',
-    hybrid: Boolean(result.hybrid),
-    routes: result.routes || {
-      lexical: { engine: result.engine, hits: 0 },
-      vector: { engine: null, hits: 0 },
-    },
-  });
+    const embedProvider = forceLocalEmbedFallbackReason
+      ? {
+        id: 'local_hash',
+        version: '1.0.0',
+        degraded: true,
+        reason: forceLocalEmbedFallbackReason,
+      }
+      : (result.embedProvider || {
+        id: 'local_hash',
+        version: '1.0.0',
+        degraded: Boolean(result.degraded),
+        ...(result.reason ? { reason: result.reason } : {}),
+      });
+
+    return send(200, {
+      ok: true,
+      actorId: actorId || null,
+      viewer,
+      q,
+      ...result,
+      embedProvider,
+      embedCandidates: result.embedCandidates ?? 0,
+      embedBudgetMs: result.embedBudgetMs ?? embedBudgetMs,
+      degraded: Boolean(forceLocalEmbedFallbackReason || result.degraded || embedProvider.degraded),
+      reason: forceLocalEmbedFallbackReason || result.reason || embedProvider.reason || '',
+      hybrid: Boolean(useInjectedLocalEmbedder && forceLocalEmbedFallbackReason ? false : result.hybrid),
+      routes: result.routes || {
+        lexical: { engine: result.engine, hits: 0 },
+        vector: { engine: null, hits: 0 },
+      },
+    });
+  } catch (err) {
+    const safeReason = formatSafeRecallError(err).slice(0, 120);
+    console.error(`[memory-recall] degraded fallback: ${safeReason}`);
+    const fallback = buildDegradedMemoryRecallResult(visibleEntries, {
+      viewer,
+      q,
+      query: q,
+      branch,
+      witness,
+      kind,
+      excludeKinds,
+      order,
+      limit,
+      offset,
+      page,
+      embedBudgetMs,
+    }, safeReason);
+    return send(200, {
+      ok: true,
+      actorId: actorId || null,
+      viewer,
+      q,
+      ...fallback,
+    });
+  }
 }
 
 export async function handlePersona({ method, pathname = '', request, response, ctx }) {

@@ -151,8 +151,15 @@ function resolveOramaApi(options) {
   return candidate;
 }
 
+function describeVectorError(err) {
+  if (!err) return 'vector_error';
+  const code = typeof err.code === 'string' && err.code ? err.code : '';
+  const msg = String(err.message || err || 'vector_error').slice(0, 160);
+  return code ? `${code}: ${msg}` : msg;
+}
+
 function buildVectorIndex(docs, oramaApi, embedFn, dim) {
-  if (!oramaApi || !docs.length) return null;
+  if (!oramaApi || !docs.length) return { vectorIndex: null, vectorError: null };
   try {
     const db = oramaApi.create({
       schema: {
@@ -160,28 +167,50 @@ function buildVectorIndex(docs, oramaApi, embedFn, dim) {
         vec: `vector[${dim}]`,
       },
     });
-    if (!db || typeof db.then === 'function') return null;
-    const vecDocs = docs.map((doc) => ({
-      id: doc.id,
-      vec: embedFn(docHaystack(doc)),
-    }));
+    if (!db || typeof db.then === 'function') return { vectorIndex: null, vectorError: null };
+    const vecDocs = [];
+    for (let i = 0; i < docs.length; i += 1) {
+      const doc = docs[i];
+      let vec;
+      try {
+        vec = embedFn(docHaystack(doc));
+      } catch (err) {
+        return { vectorIndex: null, vectorError: describeVectorError(err) };
+      }
+      if (vec && typeof vec.then === 'function') {
+        vec.catch(() => {});
+        return { vectorIndex: null, vectorError: 'async_embed_in_sync_index' };
+      }
+      vecDocs.push({ id: doc.id, vec });
+    }
     if (typeof oramaApi.insertMultiple === 'function') {
       const res = oramaApi.insertMultiple(db, vecDocs);
-      if (res && typeof res.then === 'function') return null;
+      if (res && typeof res.then === 'function') {
+        res.catch(() => {});
+        return { vectorIndex: null, vectorError: null };
+      }
     } else {
       for (const vd of vecDocs) {
         const res = oramaApi.insert(db, vd);
-        if (res && typeof res.then === 'function') return null;
+        if (res && typeof res.then === 'function') {
+          res.catch(() => {});
+          return { vectorIndex: null, vectorError: null };
+        }
       }
     }
-    return { db, api: oramaApi, embed: embedFn, dim };
-  } catch {
-    return null;
+    return { vectorIndex: { db, api: oramaApi, embed: embedFn, dim }, vectorError: null };
+  } catch (err) {
+    return { vectorIndex: null, vectorError: describeVectorError(err) };
   }
 }
 
 export function createMemoryIndex(actorOrEntries, options = {}) {
-  const entries = toEntries(actorOrEntries, options.preset);
+  let entries = [];
+  try {
+    entries = toEntries(actorOrEntries, options.preset);
+  } catch {
+    entries = [];
+  }
   const MiniSearchCtor = typeof options.MiniSearch === 'function' ? options.MiniSearch : null;
   const rows = [];
   const docs = [];
@@ -226,8 +255,17 @@ export function createMemoryIndex(actorOrEntries, options = {}) {
   const embedDim = Number.isSafeInteger(options.embedDim) && options.embedDim > 0
     ? options.embedDim
     : EMBED_DIM;
-  const oramaApi = resolveOramaApi(options);
-  const vectorIndex = buildVectorIndex(docs, oramaApi, embedFn, embedDim);
+  let vectorIndex = null;
+  let vectorError = null;
+  try {
+    const oramaApi = resolveOramaApi(options);
+    const built = buildVectorIndex(docs, oramaApi, embedFn, embedDim);
+    vectorIndex = built.vectorIndex;
+    vectorError = built.vectorError;
+  } catch (err) {
+    vectorIndex = null;
+    vectorError = describeVectorError(err);
+  }
   const vectorSimilarity = typeof options.vectorSimilarity === 'number' && Number.isFinite(options.vectorSimilarity)
     ? options.vectorSimilarity
     : VECTOR_SIMILARITY_FLOOR;
@@ -236,8 +274,10 @@ export function createMemoryIndex(actorOrEntries, options = {}) {
     ? {
       id: String(options.embedProvider.id || ''),
       version: String(options.embedProvider.version || ''),
-      degraded: Boolean(options.embedProvider.degraded),
-      ...(options.embedProvider.reason ? { reason: String(options.embedProvider.reason) } : {}),
+      degraded: Boolean(options.embedProvider.degraded || vectorError),
+      ...(options.embedProvider.reason
+        ? { reason: String(options.embedProvider.reason) }
+        : (vectorError ? { reason: vectorError } : {})),
     }
     : null;
 
@@ -250,6 +290,7 @@ export function createMemoryIndex(actorOrEntries, options = {}) {
     mini,
     vectorIndex,
     vectorEngine: vectorIndex ? 'orama' : null,
+    vectorError,
     vectorSimilarity,
     rrfK,
     ...(embedProvider ? { embedProvider } : {}),
@@ -258,10 +299,14 @@ export function createMemoryIndex(actorOrEntries, options = {}) {
 
 function runVectorSearch(index, qRaw, visibleById, options) {
   const vIdx = index?.vectorIndex;
-  if (!vIdx || !qRaw) return { ok: false, hits: [] };
+  if (!vIdx || !qRaw) return { ok: false, hits: [], error: index?.vectorError || null };
   try {
     const qVec = vIdx.embed(qRaw.toLowerCase());
-    if (!Array.isArray(qVec) || qVec.length !== vIdx.dim) return { ok: false, hits: [] };
+    if (qVec && typeof qVec.then === 'function') {
+      qVec.catch(() => {});
+      return { ok: false, hits: [], error: 'async_embed_in_sync_search' };
+    }
+    if (!Array.isArray(qVec) || qVec.length !== vIdx.dim) return { ok: false, hits: [], error: null };
     let hasNonZero = false;
     for (let i = 0; i < qVec.length; i += 1) {
       if (qVec[i] !== 0) {
@@ -269,7 +314,7 @@ function runVectorSearch(index, qRaw, visibleById, options) {
         break;
       }
     }
-    if (!hasNonZero) return { ok: true, hits: [] };
+    if (!hasNonZero) return { ok: true, hits: [], error: null };
     const similarity = typeof options.vectorSimilarity === 'number' && Number.isFinite(options.vectorSimilarity)
       ? options.vectorSimilarity
       : (typeof index.vectorSimilarity === 'number' ? index.vectorSimilarity : VECTOR_SIMILARITY_FLOOR);
@@ -281,16 +326,17 @@ function runVectorSearch(index, qRaw, visibleById, options) {
       includeVectors: true,
     });
     if (!res || typeof res.then === 'function' || !Array.isArray(res.hits)) {
-      return { ok: false, hits: [] };
+      if (res && typeof res.then === 'function') res.catch(() => {});
+      return { ok: false, hits: [], error: null };
     }
     const hits = [];
     for (const hit of res.hits) {
       if (!hit || !visibleById.has(hit.id)) continue;
       hits.push({ id: hit.id, score: Number(hit.score) || 0 });
     }
-    return { ok: true, hits };
-  } catch {
-    return { ok: false, hits: [] };
+    return { ok: true, hits, error: null };
+  } catch (err) {
+    return { ok: false, hits: [], error: describeVectorError(err) };
   }
 }
 
@@ -385,6 +431,7 @@ export function queryMemoryIndex(index, options = {}) {
 
   const vectorRes = runVectorSearch(index, qRaw, visibleById, options);
   const vectorHits = vectorRes.ok ? vectorRes.hits : [];
+  const vectorError = vectorRes.error || index?.vectorError || null;
   const lexicalEngine = index.mini ? 'minisearch' : 'fallback';
   const useHybrid = Boolean(index.mini && vectorRes.ok && options.hybrid !== false);
 
@@ -434,6 +481,7 @@ export function queryMemoryIndex(index, options = {}) {
       lexical: { engine: lexicalEngine, hits: index.mini ? lexicalRanked.length : scoreMap.size },
       vector: { engine: vectorRes.ok ? 'orama' : null, hits: vectorHits.length },
     },
+    ...(vectorError ? { vectorError, degraded: true, reason: vectorError } : {}),
     items,
     total,
     offset,

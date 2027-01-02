@@ -131,11 +131,25 @@ function createWorkerEmbedder({
   const memCache = new Map();
 
   function rejectAllPending(err) {
-    for (const [id, entry] of pending.entries()) {
+    const entries = [...pending.entries()];
+    pending.clear();
+    for (const [, entry] of entries) {
       clearTimeout(entry.timer);
+      if (entry.settled) continue;
+      entry.settled = true;
       entry.reject(err);
-      pending.delete(id);
     }
+  }
+
+  function settlePending(id, kind, value) {
+    const entry = pending.get(id);
+    if (!entry || entry.settled) return false;
+    entry.settled = true;
+    clearTimeout(entry.timer);
+    pending.delete(id);
+    if (kind === 'resolve') entry.resolve(value);
+    else entry.reject(value);
+    return true;
   }
 
   function terminateWorker() {
@@ -166,19 +180,34 @@ function createWorkerEmbedder({
     if (typeof w.unref === 'function') w.unref();
 
     w.on('message', (msg) => {
-      const entry = pending.get(msg?.id);
-      if (!entry) return;
-      clearTimeout(entry.timer);
-      pending.delete(msg.id);
       if (msg?.error) {
-        entry.reject(makeTypedError(msg.error.code || 'LOCAL_EMBED_ERROR', msg.error.message || 'local_embed_error'));
+        settlePending(
+          msg?.id,
+          'reject',
+          makeTypedError(msg.error.code || 'LOCAL_EMBED_ERROR', msg.error.message || 'local_embed_error'),
+        );
         return;
       }
       if (!Array.isArray(msg?.vectors)) {
-        entry.reject(makeTypedError('LOCAL_EMBED_INVALID_RESPONSE', 'local_embed_missing_vectors'));
+        settlePending(
+          msg?.id,
+          'reject',
+          makeTypedError('LOCAL_EMBED_INVALID_RESPONSE', 'local_embed_missing_vectors'),
+        );
         return;
       }
-      entry.resolve(msg.vectors);
+      settlePending(msg?.id, 'resolve', msg.vectors);
+    });
+
+    w.on('messageerror', (err) => {
+      if (worker === w) worker = null;
+      rejectAllPending(makeTypedError(err?.code || 'LOCAL_EMBED_MESSAGE_ERROR', err?.message || String(err)));
+      try {
+        const res = w.terminate?.();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch {
+        // ignore termination errors
+      }
     });
 
     w.on('error', (err) => {
@@ -213,21 +242,18 @@ function createWorkerEmbedder({
 
       const timer = setTimeout(() => {
         if (!pending.has(id)) return;
-        pending.delete(id);
         const err = makeTypedError('LOCAL_EMBED_TIMEOUT', `local_embed_timeout_after_${effectiveTimeoutMs}ms`);
+        settlePending(id, 'reject', err);
         terminateWorker();
         rejectAllPending(err);
-        rejectBatch(err);
       }, effectiveTimeoutMs);
       if (typeof timer.unref === 'function') timer.unref();
 
-      pending.set(id, { resolve: resolveBatch, reject: rejectBatch, timer });
+      pending.set(id, { resolve: resolveBatch, reject: rejectBatch, timer, settled: false });
       try {
         w.postMessage({ id, texts, vendorDir, modelDir });
       } catch (err) {
-        clearTimeout(timer);
-        pending.delete(id);
-        rejectBatch(makeTypedError(err?.code || 'LOCAL_EMBED_POST_FAILED', err?.message || String(err)));
+        settlePending(id, 'reject', makeTypedError(err?.code || 'LOCAL_EMBED_POST_FAILED', err?.message || String(err)));
       }
     });
   }
