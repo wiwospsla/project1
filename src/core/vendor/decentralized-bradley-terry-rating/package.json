@@ -1,0 +1,51 @@
+{
+  "name": "decentralized-bradley-terry-rating",
+  "version": "1.0.2",
+  "description": "Decentralized Bradley–Terry rating updates from pairwise match results.",
+  "author": "Calbona",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test \"test/*.test.ts\"",
+    "typecheck": "tsc -p tsconfig.test.json"
+  },
+  "keywords": [
+    "bradley-terry",
+    "rating",
+    "rating-system",
+    "ranking",
+    "leaderboard",
+    "player-rating",
+    "pairwise-comparison",
+    "elo",
+    "skill-rating",
+    "win-probability",
+    "decentralized",
+    "peer-to-peer"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Calbona/decentralized-bradley-terry-rating.git",
+    "directory": "typescript"
+  },
+  "homepage": "https://github.com/Calbona/decentralized-bradley-terry-rating#readme",
+  "bugs": {
+    "url": "https://github.com/Calbona/decentralized-bradley-terry-rating/issues"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  }
+}

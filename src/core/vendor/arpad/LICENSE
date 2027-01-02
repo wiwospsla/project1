@@ -1,0 +1,7 @@
+﻿MIT License
+
+Notice: The npm tarball for arpad@2.0.0 does not ship a standalone LICENSE file.
+Its package.json declares "license": "MIT" and its README.md states:
+"Author: Thomas Hunter II <me@thomashunter.name>"
+"License: MIT"
+Upstream repository: https://github.com/tlhunter/node-arpad

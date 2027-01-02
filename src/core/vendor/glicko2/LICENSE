@@ -1,0 +1,5 @@
+﻿MIT License
+
+Notice: The npm tarball for glicko2@1.2.4 does not ship a standalone LICENSE file.
+Its package.json declares "license": "MIT" and "author": "Henri Bourcereau".
+Upstream repository: https://github.com/mmai/glicko2js

@@ -560,3 +560,53 @@ This project vendors the following unmodified upstream bundles locally so that e
   SHA-256 `6a349742a6cb219d5a2fc8d0844f6d89a6efc62e20c664450d884fc7ff2d6015`)
 - **License:** MIT License
 - **Note:** Replaces unmaintained `dagre` package with actively maintained `@dagrejs/dagre` fork.
+
+## 32. decentralized-bradley-terry-rating (MIT License)
+
+- **Repository:** https://github.com/Calbona/decentralized-bradley-terry-rating
+- **Source tarball:** `npm pack decentralized-bradley-terry-rating@1.0.2` (`5249` bytes,
+  SHA-256 `17e728419c73d9c1949111ad4b443a15b5a1845fda3f98fb6322bfa7ff11e4b3`)
+- **Version:** `1.0.2`
+- **Vendored directory:** `src/core/vendor/decentralized-bradley-terry-rating/` (3 files, `5989` bytes; zero transitive dependencies)
+- **Entry file:** `src/core/vendor/decentralized-bradley-terry-rating/dist/index.js` (ESM, unmodified)
+- **License file:** `src/core/vendor/decentralized-bradley-terry-rating/LICENSE` (`1064` bytes,
+  SHA-256 `3ae357bb5e6326e5a1a43ee4f1a49dba5f45fd8d40b7122fefd3df10c180946c`)
+- **License:** MIT License — Copyright (c) 2026 Calbona.
+
+## 33. arpad (MIT License)
+
+- **Repository:** https://github.com/tlhunter/node-arpad
+- **Source tarball:** `npm pack arpad@2.0.0` (`4675` bytes,
+  SHA-256 `4779b13f404eaa99c09d0eacccfd114d8cfec168831cea24d6b73591052aec40`)
+- **Version:** `2.0.0`
+- **Vendored directory:** `src/core/vendor/arpad/` (3 files, `7549` bytes; zero transitive dependencies)
+- **Entry file:** `src/core/vendor/arpad/index.cjs` (CommonJS, unmodified upstream `index.js` renamed `.cjs`)
+- **License file:** `src/core/vendor/arpad/LICENSE` (`292` bytes,
+  SHA-256 `c9410b7393ccd3bcd9ff11e7ce1244f83e9286e7e7e3b257be9bb563d8dbcc5c`;
+  npm tarball does not ship a standalone `LICENSE` file, `package.json` declares `"license": "MIT"` and `README.md` states `License: MIT`)
+- **License:** MIT License — Author: Thomas Hunter II.
+
+## 34. glicko2 (MIT License)
+
+- **Repository:** https://github.com/mmai/glicko2js
+- **Source tarball:** `npm pack glicko2@1.2.4` (`10151` bytes,
+  SHA-256 `8b7b8196f1f05391bc20d7688d6b9b0e08781e51cdfff4e0f7b346e6f38c8cf0`)
+- **Version:** `1.2.4`
+- **Vendored directory:** `src/core/vendor/glicko2/` (3 files, `21281` bytes; zero transitive dependencies)
+- **Entry file:** `src/core/vendor/glicko2/glicko2.cjs` (CommonJS, unmodified upstream `glicko2.js` renamed `.cjs`)
+- **License file:** `src/core/vendor/glicko2/LICENSE` (`232` bytes,
+  SHA-256 `91cba463bc0a290e58bfa3e16705cdfdc6f54ab16ffc99a43b0aa16becc44519`;
+  npm tarball does not ship a standalone `LICENSE` file, `package.json` declares `"license": "MIT"`)
+- **License:** MIT License — Author: Henri Bourcereau.
+
+## 35. simple-statistics (ISC License)
+
+- **Repository:** https://github.com/simple-statistics/simple-statistics
+- **Source tarball:** `npm pack simple-statistics@8.0.1` (`352004` bytes,
+  SHA-256 `1af2beb51c9a7719b3700d6fca77baa5c511dcf8bc1fe9803c96213b8fef8342`)
+- **Version:** `8.0.1`
+- **Vendored directory:** `src/core/vendor/simple-statistics/` (3 files, `179247` bytes; zero transitive dependencies; pre-bundled CJS only)
+- **Entry file:** `src/core/vendor/simple-statistics/dist/simple-statistics.cjs` (CommonJS, unmodified)
+- **License file:** `src/core/vendor/simple-statistics/LICENSE` (`745` bytes,
+  SHA-256 `63b5b6a85bc21476ebee13febd48d0a52056a695754a73aaed1ed7eafb059f29`)
+- **License:** ISC License — Copyright (c) 2014, Tom MacWright.
